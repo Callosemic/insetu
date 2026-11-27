@@ -7,7 +7,7 @@ created_at: "2026-11-19"
 models:
   - "vfs://insetu/docs/models/card_and_action_model.md"
 coordinates_with:
-  - "docs/plans/agent-briefs/gemini_card_actions_and_r1_handoff.md"
+  - "docs/plans/archived/gemini_card_actions_and_r1_handoff.md"
   - "2026-11-12-lens-contract.md"
   - "2026-11-05-core-extension-sdk-abstractions.md"
   - "2026-11-11-jit-virtual-context-recipes.md"
@@ -84,6 +84,8 @@ During Sprint U2 (`gemini_card_actions_and_r1_handoff.md`), testing multi-part c
   - Fold all remaining extension `headerActionComponent` and view `slot="header-actions"` controls (such as `ext_ingest.js`, `ext_research.js`, and `ext_dev.js`) into declarative `menuActions` / `menuStores` on their `slots:sub-navigation` definitions (per `card_and_action_model.md` §9).
   - Delete `extraContentNodes` from `SutramSubtabMenu` and delete `headerActionComponent` and `slots:sub-navigation-actions` handling from `SutramAppShell` and `ExtensionRegistry.getLayoutSlots`.
   - Add `HEADER_ACTION_COMPONENT_BAN` in `insetu/tests/fitness/rules_javascript.py` and `sutram/tests/sutram_consumer_linter.py` alongside `BANNED_SUB_NAV_ACTIONS_SLOT_BAN`.
+- [ ] **[S3.T4] Retire the `sutram:is-swapping-scope` hook (carried from the archived R1 brief, 2026-11-26):**
+  - insetu's `insetu_sdk.js` still registers it because it also reads `App.isSwappingWorkspace`. Have the workspace swap mark sutram's store transition (`StoreRegistry.isTransitioning()`), so the shell's own check covers it; then delete the hook registration in insetu and the hook lookups in `sutram/js/app_shell.js` in the same change.
 
 ---
 

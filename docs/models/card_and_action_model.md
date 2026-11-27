@@ -147,6 +147,6 @@ What goes to an outside chat is **composed by selection**: select the context an
 - **Rows, the drawer and menus are in sutram** (`SutramEntityActions` and `SutramCard` in `sutram/js/primitives.js`), and the card itself is in yenvui (`yenvui/js/card.js`).
 - **The async button is in yenvui** (`yenvui/js/async-btn.js`). It cycles working, done and error, and takes a `successLabel`.
 - **insetu registers file actions** in `insetu/core/fs/fs.js`. Extensions register theirs in their own manifests.
-- **The R1 slice** (fit-then-overflow rows, width tiers, the variant-set button, confirmation on the button, the Send set, bulk Copy Raw, Core prompts) is specified in `docs/plans/agent-briefs/gemini_card_actions_and_r1_handoff.md`, with the shell's top row as its Sprint U3.
+- **The R1 slice** (fit-then-overflow rows, width tiers, the variant-set button, confirmation on the button, the Send set, bulk Copy Raw, Core prompts) was specified in `docs/plans/archived/gemini_card_actions_and_r1_handoff.md` (done, archived 2026-11-26), with the shell's top row as its Sprint U3.
 - **The shell is in sutram** (`sutram/js/app_shell.js`, with `LayoutStore` in `sutram/js/sutram_sdk.js`). The global repo pin is `AppStore.pinnedRepos` in insetu.
 - **Column bands** (which widths count as narrow, medium, wide and compact) are their own model, `docs/models/column_bands.md`.

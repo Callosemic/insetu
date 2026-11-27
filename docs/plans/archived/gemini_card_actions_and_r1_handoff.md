@@ -1,5 +1,10 @@
 # Lane A Brief: Card Actions and the R1 Handoff
 
+> **Archived 2026-11-26: done.** U1 shipped in sutram 2.10.0, U2 in insetu 0.41.0, U3 in sutram 2.11.0 and insetu 0.42.0; the acceptance checks passed, including Copy Raw on an iPhone, and the R1 clip was recorded on insetu 0.44.0. Section 1 is the model as it stood on 2026-11-18; `docs/models/card_and_action_model.md` is canonical (card width tiers now come from the column band, `docs/models/column_bands.md`, not the card's own width). Where the leftovers went:
+> - Retiring `sutram:is-swapping-scope` (insetu still registers it, because it also reads `App.isSwappingWorkspace`): `docs/plans/2026-11-19-entity-descriptor-and-action-coeffects.md`, Sprint 3.
+> - Folding header action components into the view menu, and declarative action slots: the same plan, Sprints 2 and 3.
+> - Notes and Tracker on the global repo pin (their filter rows remain): Lane B's P20, `gemini_offline_bridge_followup.md`.
+
 **Created:** 2026-11-18
 **Lane:** Gemini Lane A (the standard engineering session), not the Lane B dogfooding session.
 **Why now:** the R1 video (the README clip) needs the core loop to look right on camera, and the owner has ruled that nothing is faked for the video and nothing is built that will need reverting. Every item below is a piece of the settled card and action model, built for real.
