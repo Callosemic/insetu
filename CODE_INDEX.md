@@ -178,12 +178,12 @@ insetu/
 │       ├── agent-briefs/           # Cross-model review briefs and implementation handoff notes.
 │       │   ├── .gitkeep            # Git folder retention.
 │       │   ├── gemini_agent_harness_and_rag_lane.md # Parallel Lane Brief: Agent Harness, 6-Bucket RAG Funnel & Dogfooding Observability
-│       │   ├── gemini_card_actions_and_r1_handoff.md # Lane A brief: card action rows (fit, then the three-dot menu), card width tiers, variant sets with last-used defaults, the Send set, bulk Co...
 │       │   └── gemini_offline_bridge_followup.md # Follow-up for Gemini: after the Nov 9 round
 │       └── archived/               # Superseded and historical ADR documents.
 │           ├── 2026-11-03-s8-confirmed-protected-changes.md # Plan: S8 Confirmed Protected Changes, One Attestation Store, Smoke Test, Last-Good Lifeboat
 │           ├── 2026-11-05-sutram-offline-architecture-plan.md # Sutram Autonomous Offline Kernel & Host Policy Inversion Plan
-│           └── 2026-11-05-yomama-cell-ir-and-inline-timeline-healing.md # Archive completed Yomama PatchCell identity and inline healing plan.
+│           ├── 2026-11-05-yomama-cell-ir-and-inline-timeline-healing.md # Archive completed Yomama PatchCell identity and inline healing plan.
+│           └── gemini_card_actions_and_r1_handoff.md # Archive the R1 card-actions brief: all three sprints shipped and the clip is recorded.
 ├── insetu/                         # Python application package.
 │   ├── .gitkeep                    # Git folder retention.
 │   ├── app.py                      # [Micro-Kernel & Extension Bootloader]
@@ -197,7 +197,7 @@ insetu/
 │   │   ├── def serve_extension_js(ext_name) # ADR 0012: Dynamically serve frontend JS from the bundled extension subdirectory.
 │   │   ├── def sw()                # Serves the root Service Worker script (/sw.js) with no-cache headers.
 │   │   ├── def root_readme()       # Serves the repository README.md over HTTP.
-│   │   ├── def manifest()          # Serves the dynamic Progressive Web App manifest (/manifest.json).
+│   │   ├── def manifest()          # [stale?] Serves the dynamic Progressive Web App manifest (/manifest.json).
 │   │   ├── def intercept_local_static_assets() # Intercepts standard static asset routing routes before Flask's native static file engine serves them, checking the local environment first.
 │   │   ├── def favicon()           # Serves the application favicon asset.
 │   │   ├── def api_system_panic()  # Hard reboot of the OS process, setting the simulated panic flag.
@@ -210,7 +210,7 @@ insetu/
 │   ├── cli.py                      # [Daemon & Process Management]
 │   │   ├── def scaffold_profiles(cwd) # [stale?] Minimal zero-dependency profile bootstrapper for the Immutable Recovery Bootloader.
 │   │   ├── def load_recovery_app(cwd) # The lifeboat's run_recovery_app, or the last-good copy's when the current lifeboat will not import (S8).
-│   │   └── def main()              # CLI entrypoint dispatching serve, init, service, auth, gui, and mcp-stdio subcommands.
+│   │   └── def main()              # [stale?] CLI entrypoint dispatching serve, init, service, auth, gui, and mcp-stdio subcommands.
 │   ├── core/                       # Core frontend SDK and UI components.
 │   │   ├── __init__.py             # Module initialization.
 │   │   ├── agent/                  # Autonomous ReAct agent harness and streaming chat interface.
@@ -847,12 +847,12 @@ insetu/
 │   │   │   │   └── function attemptReconciliation() # [comment required]
 │   │   │   ├── blueprint.py        # Shared `system_bp` InSetuExtension blueprint and `SYSTEM_SETTINGS_SCHEMA` for the `insetu.core.system` package.
 │   │   │   ├── cli_commands.py     # Modular CLI command implementations (init, daemon service, GUI, shortcuts).
-│   │   │   │   ├── def handle_init(cwd, args) # Interactive and headless onboarding wizard for initializing an inSetu workspace.
-│   │   │   │   ├── def handle_service(action, cwd) # Manages the background systemd daemon for inSetu.
+│   │   │   │   ├── def handle_init(cwd, args) # [stale?] Interactive and headless onboarding wizard for initializing an inSetu workspace.
+│   │   │   │   ├── def handle_service(action, cwd) # [stale?] Manages the background systemd daemon for inSetu.
 │   │   │   │   ├── def scaffold_extension(ext_name, bundled) # [stale?] Scaffolds a new extension from the default templates.
 │   │   │   │   ├── def check_daemon_alive(port) # Pings localhost to check if an inSetu daemon is already running.
-│   │   │   │   ├── def launch_gui(cwd) # Launches pywebview desktop shell, attaching to an active daemon or starting an embedded server.
-│   │   │   │   ├── def create_desktop_shortcut(cwd) # Generates a native OS application shortcut for inSetu GUI.
+│   │   │   │   ├── def launch_gui(cwd) # [stale?] Launches pywebview desktop shell, attaching to an active daemon or starting an embedded server.
+│   │   │   │   ├── def create_desktop_shortcut(cwd) # [stale?] Generates a native OS application shortcut for inSetu GUI.
 │   │   │   │   ├── def rotate_session_token_cli(cwd) # `insetu auth rotate`: replaces the durable session token in <cwd>/.insetu/auth/ and prints the new one once.
 │   │   │   │   └── def handle_mcp_stdio(cwd, args) # MCP 2025-03-26 Stdio Bridge: Proxies JSON-RPC messages over stdin/stdout to the running HTTP daemon on 127.0.0.1:<port>, or executes headles...
 │   │   │   ├── components/         # Reusable Lit Web Components for the OS.
@@ -1580,7 +1580,7 @@ insetu/
         ├── test_cartographer_and_bridge_ast.py # Unit tests for Cartographer AST symbol extraction, 3-tier waterfall indexing, and Yomama RELOCATE/RENAME.
         │   └── class TestCartographerAndBridgeAst(unittest.TestCase) # [comment required]
         ├── test_cartographer_file_descriptions.py # Tests that the Cartographer derives file descriptions from docstrings instead of leaving placeholders.
-        │   ├── class TestDescribeSourceFile(unittest.TestCase) # describe_source_file derives a description from the file itself (docstrings, leading comments, frontmatter, metadata), never symbol docs.
+        │   ├── class TestDescribeSourceFile(unittest.TestCase) # [stale?] describe_source_file derives a description from the file itself (docstrings, leading comments, frontmatter, metadata), never symbol docs.
         │   └── class TestMapRepositoriesFileFallback(unittest.TestCase) # [stale?] map_repositories describes a new file from its docstring when the index has no line for it.
         ├── test_cartographer_index_claim.py # Checks the CODE_INDEX.md claim: the first workspace to map claims the index, a workspace with other rules leaves it alone, matching rules ma...
         │   └── class TestIndexClaim(unittest.TestCase) # may_write_index arbitrates CODE_INDEX.md writes through a claim file in the clone's git directory.

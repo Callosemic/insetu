@@ -96,7 +96,7 @@ def handle_init(cwd, args):
     cwd_name = Path(cwd).resolve().name
 
     print("\n============================================================")
-    print("inSetu Developer OS — Workspace Initialization Wizard")
+    print("inSetu Workbench — Workspace Initialization Wizard")
     print("============================================================\n")
 
     if config_path.exists() and not force:
@@ -252,7 +252,7 @@ def handle_service(action, cwd):
 
         systemd_user_dir.mkdir(parents=True, exist_ok=True)
         unit_content = f"""[Unit]
-Description=inSetu Developer OS
+Description=inSetu Workbench
 After=network.target
 
 [Service]
@@ -411,7 +411,7 @@ def launch_gui(cwd):
         server_thread = threading.Thread(target=_run_app, daemon=True)
         server_thread.start()
 
-    title = cfg.get("instance_title", "inSetu Developer OS")
+    title = cfg.get("instance_title", "inSetu Workbench")
     _webview.create_window(
         title=title,
         url=f"http://127.0.0.1:{port}",
@@ -435,8 +435,8 @@ def create_desktop_shortcut(cwd):
 
         content = f"""[Desktop Entry]
 Type=Application
-Name=inSetu Developer OS
-Comment=inSetu Developer OS Desktop Shell
+Name=inSetu Workbench
+Comment=inSetu Workbench Desktop Shell
 Exec={insetu_bin} gui
 Icon={icon_path}
 Terminal=false
@@ -449,7 +449,7 @@ Path={cwd}
 
     elif sys.platform == "darwin":
         apps_dir = Path.home() / "Applications"
-        app_bundle = apps_dir / "inSetu Developer OS.app"
+        app_bundle = apps_dir / "inSetu Workbench.app"
         contents_dir = app_bundle / "Contents"
         macos_dir = contents_dir / "MacOS"
         macos_dir.mkdir(parents=True, exist_ok=True)
@@ -469,9 +469,9 @@ exec "{insetu_bin}" gui
     <key>CFBundleExecutable</key>
     <string>inSetu</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.insetu.developer-os</string>
+    <string>dev.insetu.workbench</string>
     <key>CFBundleName</key>
-    <string>inSetu Developer OS</string>
+    <string>inSetu Workbench</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -484,7 +484,7 @@ exec "{insetu_bin}" gui
     elif sys.platform == "win32":
         start_menu = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
         start_menu.mkdir(parents=True, exist_ok=True)
-        shortcut_path = start_menu / "inSetu Developer OS.lnk"
+        shortcut_path = start_menu / "inSetu Workbench.lnk"
 
         ps_script = f"""
 $WshShell = New-Object -comObject WScript.Shell

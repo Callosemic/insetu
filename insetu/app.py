@@ -676,7 +676,7 @@ def manifest():
         manifest_data = {}
     cfg = load_config()
     settings = SettingsManager('system', "default")
-    instance_title = settings.get("instance_title", "inSetu Developer OS")
+    instance_title = settings.get("instance_title", "inSetu Workbench")
     # Inject the instance title cleanly into the PWA footprint
     manifest_data["name"] = instance_title
     manifest_data["short_name"] = instance_title.split()[0] if instance_title else "inSetu"
@@ -850,7 +850,7 @@ def compute_build_id() -> str:
 def index():
     cfg = load_config()
     settings = SettingsManager('system', "default")
-    instance_title = settings.get("instance_title", "inSetu Developer OS")
+    instance_title = settings.get("instance_title", "inSetu Workbench")
     instance_emoji = settings.get("instance_emoji", "⚙️")
     extensions = cfg.get("extensions", [])
     mounted_extensions = [ext for ext in extensions if ext == "config" or ext in app.blueprints]
@@ -907,7 +907,7 @@ def run_app():
         if "INSETU_PORT" not in os.environ or os.environ["INSETU_PORT"] == "5005":
             os.environ["INSETU_PORT"] = str(resolved_port)
         port = int(os.environ.get("INSETU_PORT", 5005))
-        print(f"🚀 Starting inSetu Developer OS (Port {port})...")
+        print(f"🚀 Starting inSetu Workbench (Port {port})...")
         print(f"👉 Open http://127.0.0.1:{port} in your browser")
         use_reloader = os.environ.get("INSETU_RELOADER", "0") == "1"
         use_debug = os.environ.get("INSETU_DEBUG", "0") == "1" or use_reloader

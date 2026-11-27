@@ -75,7 +75,7 @@ if __name__ == "__main__":
 
     if not quiet_mode:
         print("============================================================")
-        print("         inSetu Developer OS & Akasa Unit Test Suite        ")
+        print("          inSetu Workbench & Akasa Unit Test Suite          ")
         print("============================================================\n")
 
     loader = unittest.TestLoader()

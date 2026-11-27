@@ -3,6 +3,12 @@
 [![PyPI](https://img.shields.io/pypi/v/insetu.svg)](https://pypi.org/project/insetu/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
+[![inSetu: gather context, ask a chat model for a change, review and apply the patch](https://insetu.dev/media/readme-demo-v1.gif)](https://insetu.dev/media/readme-demo-v1.mp4)
+
+Gather your context. Ask for changes. Patch your codebase. A local workbench for coding with the chat AI you already use.
+
+[Watch in full quality](https://insetu.dev/media/readme-demo-v1.mp4) · Install with `pipx install "insetu[all]"`, then run `insetu serve`.
+
 **inSetu turns a set of local repositories into context any LLM can use, applies the model's patches to disk safely, and enforces the architecture with executable rules, so a person stays in charge of every change.**
 
 You run it on your own machine as a small Python daemon with a browser UI. Instead of pasting code back and forth, you:
@@ -13,7 +19,7 @@ You run it on your own machine as a small Python daemon with a browser UI. Inste
 
 The name joins *in situ* ("in place") with *setu* (सेतु, Sanskrit for "bridge").
 
-**Demo:** [3-minute video](https://youtu.be/FDgL6jveMHo?si=h35FuW_WC0VO1Wox) of inSetu editing one of its own extensions: context gathering, the Yomama patcher, the virtual file system and prompt templates.
+**Longer demo:** [3-minute video](https://youtu.be/FDgL6jveMHo?si=h35FuW_WC0VO1Wox) of inSetu editing one of its own extensions: context gathering, the Yomama patcher, the virtual file system and prompt templates.
 
 | | |
 | :--- | :--- |
@@ -294,7 +300,7 @@ INSETU_PORT=8080 insetu serve
 **Persistently, in `.insetu/config.json`:**
 ```json
 {
-    "instance_title": "inSetu Developer OS",
+    "instance_title": "inSetu Workbench",
     "port": 8080
 }
 ```

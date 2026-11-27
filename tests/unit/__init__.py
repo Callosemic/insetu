@@ -1,4 +1,4 @@
 """
-inSetu Developer OS & Akasa Kernel
+inSetu Workbench & Akasa Kernel
 Behavioral Unit & Integration Test Suite.
 """

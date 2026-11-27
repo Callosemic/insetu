@@ -23,7 +23,7 @@ class _FakeCtx:
         self.workspace_id = workspace_id
         self.config = config or {
             "target_repos": [
-                {"repo_dir": "insetu", "title": "inSetu Developer OS"},
+                {"repo_dir": "insetu", "title": "inSetu Workbench"},
                 {"repo_dir": "akasa", "title": "Akasa Kernel"},
             ]
         }

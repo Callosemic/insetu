@@ -340,7 +340,7 @@ HTML_TEMPLATE = """
 <body>
     <div class="banner">
         ⚠️ KERNEL PANIC: INSETU RECOVERY OS (LIFEBOAT FS) ⚠️<br><br>
-        The primary Developer OS failed to boot. You are running on the zero-dependency fallback bridge.
+        The primary workbench failed to boot. You are running on the zero-dependency fallback bridge.
         <div class="panic-trace" id="panic-trace" style="display: none;"></div>
     </div>
 
@@ -437,7 +437,7 @@ HTML_TEMPLATE = """
         }
 
         async function rebootOS() {
-            if (!confirm("Attempt to reboot into the primary Developer OS?")) return;
+            if (!confirm("Attempt to reboot into the primary workbench?")) return;
             // Keep the token: it is durable, and the app and the lifeboat both accept it.
             if ('caches' in window) {
                 try {

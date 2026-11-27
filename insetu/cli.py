@@ -108,7 +108,7 @@ def main():
     cwd = os.getcwd()
 
     if command in ("-h", "--help", "help"):
-        print("inSetu Developer OS CLI")
+        print("inSetu Workbench CLI")
         print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth]")
         sys.exit(0)
 

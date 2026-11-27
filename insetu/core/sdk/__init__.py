@@ -354,7 +354,7 @@ class TemplateOverlayVFSDriver(DefaultVFSDriver):
 
 
 class InSetuContext(_BaseExtensionContext):
-    """Tier 2 Developer OS Extension Context with dual-root Manifest, RAG compilation, and Frontmatter helpers."""
+    """Tier 2 workbench Extension Context with dual-root Manifest, RAG compilation, and Frontmatter helpers."""
 
     def call(self, capability_id: str, wait: bool = True, **kwargs) -> Any:
         res = super().call(capability_id, wait=wait, **kwargs)
@@ -577,7 +577,7 @@ def resolve_external_dependency_spec(dep_str: str) -> Tuple[str, str]:
 
 
 class InSetuExtension(AkasaExtension):
-    """Tier 2 Developer OS Blueprint wrapper supporting declarative VFS volume mounts, dependency contracts, and InSetuContext injection."""
+    """Tier 2 workbench Blueprint wrapper supporting declarative VFS volume mounts, dependency contracts, and InSetuContext injection."""
     context_class = InSetuContext
 
     def __init__(

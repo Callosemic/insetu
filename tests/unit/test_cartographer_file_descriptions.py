@@ -90,7 +90,7 @@ class TestDescribeSourceFile(unittest.TestCase):
             "Apache-2.0 open-source software license.",
         )
         self.assertEqual(
-            describe_source_file("NOTICE", "inSetu Developer OS\nCopyright 2026\n"),
+            describe_source_file("NOTICE", "inSetu Workbench\nCopyright 2026\n"),
             "Copyright notice and third-party software attributions.",
         )
         self.assertEqual(

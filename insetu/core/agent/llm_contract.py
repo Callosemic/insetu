@@ -46,7 +46,7 @@ from insetu.core.utils_core import (
     resolve_context_var_path as _resolve_var_path,
 )
 
-DEFAULT_AGENT_SYSTEM_PROMPT = "You are the inSetu AI Developer OS Agent."
+DEFAULT_AGENT_SYSTEM_PROMPT = "You are the inSetu Workbench agent."
 
 def _accumulate_scout_candidates(
     ctx,
