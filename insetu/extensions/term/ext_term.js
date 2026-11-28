@@ -54,6 +54,16 @@ export class InSetuExtTerm extends InSetuElement {
         this._touchStartY = null;
         this._lastTapTime = 0;
         this._longPressTimer = null;
+
+        // The "Invisible Overlay" (Capture Phase) - Guaranteed to fire before xterm.js. Added once here, not in
+        // connectedCallback: the terminal can be moved between columns, and a listener added on connect would run once
+        // per move. The handlers are class fields, so they exist by now.
+        this.addEventListener('pointerdown', this._trackPointerDown, { capture: true, passive: true });
+        this.addEventListener('touchstart', this._trackPointerDown, { capture: true, passive: true });
+        this.addEventListener('pointermove', this._trackPointerMove, { capture: true, passive: true });
+        this.addEventListener('touchmove', this._trackPointerMove, { capture: true, passive: true });
+        this.addEventListener('pointerup', this._trackPointerUp, { capture: true, passive: true });
+        this.addEventListener('touchend', this._trackPointerUp, { capture: true, passive: true });
     }
     _trackPointerDown = (e) => {
         const cx = e.touches && e.touches.length > 0 ? e.touches[0].clientX : e.clientX;
@@ -121,16 +131,6 @@ export class InSetuExtTerm extends InSetuElement {
         this._checkStatus();
         this.registerGlobalListener('resize', window, this._handleResize);
 
-        // The "Invisible Overlay" (Capture Phase) - Guaranteed to fire before xterm.js
-        this.addEventListener('pointerdown', this._trackPointerDown, { capture: true, passive: true });
-        this.addEventListener('touchstart', this._trackPointerDown, { capture: true, passive: true });
-
-        this.addEventListener('pointermove', this._trackPointerMove, { capture: true, passive: true });
-        this.addEventListener('touchmove', this._trackPointerMove, { capture: true, passive: true });
-
-        this.addEventListener('pointerup', this._trackPointerUp, { capture: true, passive: true });
-        this.addEventListener('touchend', this._trackPointerUp, { capture: true, passive: true });
-
         this._themeObserver = new MutationObserver(() => this._applyTheme());
         this._themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
         // Decouple from static uiHooks DOM sniffing
@@ -195,13 +195,6 @@ export class InSetuExtTerm extends InSetuElement {
     disconnectedCallback() {
         super.disconnectedCallback();
         this._isUnmounted = true;
-
-        this.removeEventListener('pointerdown', this._trackPointerDown, { capture: true });
-        this.removeEventListener('touchstart', this._trackPointerDown, { capture: true });
-        this.removeEventListener('pointermove', this._trackPointerMove, { capture: true });
-        this.removeEventListener('touchmove', this._trackPointerMove, { capture: true });
-        this.removeEventListener('pointerup', this._trackPointerUp, { capture: true });
-        this.removeEventListener('touchend', this._trackPointerUp, { capture: true });
 
         window.removeEventListener('resize', this._handleResize);
         if (this._themeObserver) this._themeObserver.disconnect();

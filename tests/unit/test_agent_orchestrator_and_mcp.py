@@ -1418,10 +1418,9 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
             format_active_plan_meta_projection as _format_plan_meta,
             normalize_active_plan_dict as _norm_plan_dict,
         )
-        from insetu.core.agent.plan_ledger import (
-            complete_and_advance_plan_task as _complete_task,
-            promote_ephemeral_plan_to_file as _promote_plan,
-            record_committed_bridge_transaction as _record_tx,
+        from insetu.core.agent.turn_settlement import (
+            settle_committed_transaction as _record_tx,
+            settle_plan_task_action as _settle_plan_action,
         )
 
         (self.repo_dir / "step1_mod.py").write_text("STEP_1 = True\n", encoding="utf-8")
@@ -1459,7 +1458,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(rec1["active_plan"]["active_task_id"], "T1")
 
         # 2. Clicking 'Mark [T1] Complete & Start [T2]' completes T1 with tx_step1 and advances active_task_id to T2
-        adv1 = _complete_task(agent_ctx, sid)
+        adv1 = _settle_plan_action(agent_ctx, session_id=sid, action="complete_and_advance")
         self.assertEqual(adv1["completed_task"]["id"], "T1")
         self.assertTrue(adv1["completed_task"]["completed"])
         self.assertEqual(adv1["completed_task"]["transaction_id"], "tx_step1")
@@ -1467,7 +1466,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(adv1["active_plan"]["active_task_id"], "T2")
 
         # 3. Promote ephemeral plan to a real docs/plans/*.md file
-        prom = _promote_plan(agent_ctx, sid, repo="alpha")
+        prom = _settle_plan_action(agent_ctx, session_id=sid, action="promote_to_file", repo="alpha")
         self.assertEqual(prom["status"], "success")
         plan_uri = prom["plan_filepath"]
         self.assertTrue(plan_uri.startswith("vfs://alpha/docs/plans/"))
@@ -1487,7 +1486,6 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
 
         # 5. Verify extract_task_manage_directives intercepts both explicit TASK_MANAGE and checkbox-only SEARCH/REPLACE blocks
         from insetu.core.agent.schemas.plan import extract_task_manage_directives as _extract_tm
-        from insetu.core.agent.plan_ledger import apply_task_manage_actions as _apply_tm
         c_open = "<" * 7
         c_sep = "=" * 7
         c_close_rep = ">" * 7 + " REPLACE"
@@ -1504,7 +1502,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertNotIn("TASK_MANAGE", remaining_patches)
         self.assertNotIn("[T4] Final audit check", remaining_patches)
 
-        tm_res = _apply_tm(agent_ctx, sid, tm_actions)
+        tm_res = _settle_plan_action(agent_ctx, session_id=sid, action="apply_task_actions", task_actions=tm_actions)
         self.assertEqual(tm_res["status"], "success")
         self.assertEqual(tm_res["active_plan"]["active_task_id"], "T5")
 

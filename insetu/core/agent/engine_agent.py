@@ -14,23 +14,27 @@ from .commands import (
     parse_slash_command as _parse_slash_command,
 )
 from .envelope import RoutineEnvelope
-from .plan_ledger import (
-    apply_task_manage_actions as _apply_task_manage_actions,
-    complete_and_advance_plan_task as _complete_and_advance_plan_task,
-    ensure_plan_file_payload as _ensure_plan_file_payload,
-    finalize_completed_turn_state,
-    persist_paused_turn_state,
-    process_turn_task_directives as _process_turn_task_directives,
-    promote_ephemeral_plan_to_file as _promote_ephemeral_plan_to_file,
-    record_committed_bridge_transaction as _record_committed_bridge_transaction,
-)
-from .session_ledger import (
-    append_session_message as _append_session_message,
-    compact_session_history as _compact_session_history,
-    delete_session_message_and_invalidate as _delete_session_message_and_invalidate,
-    load_session_messages_state as _load_session_messages_state,
-    reconcile_working_set_ttl as _reconcile_ws_ttl,
-    rewind_session_to_message as _rewind_session_to_message,
+from .plan_ledger import ensure_plan_file_payload as _ensure_plan_file_payload
+from .session_ledger import compact_session_history as _compact_session_history
+from .turn_settlement import (
+    load_session_state,
+    settle_archive_session,
+    settle_bind_active_job,
+    settle_budget_ratchet,
+    settle_cancel_turn,
+    settle_committed_transaction,
+    settle_completed_turn,
+    settle_create_session,
+    settle_delete_message,
+    settle_delete_session,
+    settle_ingested_reply,
+    settle_paused_turn,
+    settle_plan_task_action,
+    settle_prompt_submission,
+    settle_rename_session,
+    settle_rewind,
+    settle_undo,
+    settle_worker_error,
 )
 from .schemas.plan import (
     format_active_plan_meta_projection as _format_active_plan_meta,
@@ -50,8 +54,7 @@ from insetu.core.bridge.bridge_test import (
     resolve_test_command_payload as _resolve_test_command_payload,
     run_repo_test_diagnostics,
 )
-from insetu.core.bridge.parser import strip_yomama_blocks_keep_prose
-from insetu.core.gather.context_assemble import compile_query_quickpack, discover_constitution_files
+from insetu.core.gather.context_assemble import discover_constitution_files
 from insetu.core.step_timer import StepTimer
 from .orchestrator import execute_declarative_routine
 
@@ -167,7 +170,7 @@ def api_record_session_transaction(ctx):
     tx_id = str(data.get("transaction_id") or "").strip()
     if not session_id or not tx_id:
         return {"error": "session_id and transaction_id are required"}, 400
-    return _record_committed_bridge_transaction(ctx, session_id, tx_id, data.get("committed_files") or [])
+    return settle_committed_transaction(ctx, session_id, tx_id, data.get("committed_files") or [])
 
 
 @agent_bp.route('plan_task', methods=['POST'], request_schema=AgentSessionActionPayload, risk="ui_only", mcp_expose=False, docstring="[sync] Marks an active plan task complete and advances to the next step, applies TASK_MANAGE directives, or promotes an ephemeral session plan into a canonical docs/plans/*.md file.")
@@ -177,12 +180,14 @@ def api_agent_plan_task(ctx):
     action = str(data.get("action") or "complete_and_advance").strip().lower()
     if not session_id:
         return {"error": "session_id is required"}, 400
-    if action == "promote_to_file":
-        return _promote_ephemeral_plan_to_file(ctx, session_id, repo=data.get("repo"))
-    if action == "apply_task_actions":
-        return _apply_task_manage_actions(ctx, session_id, data.get("task_actions") or [], reconcile_ws_fn=_reconcile_ws_ttl)
-    return _complete_and_advance_plan_task(
-        ctx, session_id, task_id=data.get("task_id"), transaction_id=data.get("transaction_id")
+    return settle_plan_task_action(
+        ctx,
+        session_id=session_id,
+        action=action,
+        task_id=data.get("task_id"),
+        transaction_id=data.get("transaction_id"),
+        repo=data.get("repo"),
+        task_actions=data.get("task_actions"),
     )
 
 
@@ -270,8 +275,7 @@ def create_session(ctx):
     raw_title = str((ctx.payload or {}).get("title") or "").strip()
     session_id = f"ses_{uuid.uuid4().hex[:12]}"
     title = f"New Conversation ({datetime.now().strftime('%Y-%m-%d %H:%M')})" if (not raw_title or raw_title == "New Conversation") else raw_title
-    ctx.db.insert_or_replace("chat_sessions", {"session_id": session_id, "title": title, "updated_at": time.time(), "archived": 0})
-    return {"status": "success", "session_id": session_id, "title": title}
+    return settle_create_session(ctx, session_id, title)
 
 
 @agent_bp.route('sessions/rename', methods=['POST'], request_schema=ChatSessionManagePayload, risk="ui_only", docstring="[sync] Renames an existing chat session.")
@@ -281,13 +285,10 @@ def api_rename_session(ctx):
     new_title = str(data.get("title") or "").strip()
     if not session_id or not new_title:
         return {"error": "session_id and title are required"}, 400
-    row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
-    if not row:
+    res = settle_rename_session(ctx, session_id, new_title)
+    if res is None:
         return {"error": f"Session '{session_id}' not found."}, 404
-    now = time.time()
-    ctx.db.execute("UPDATE chat_sessions SET title=?, updated_at=? WHERE session_id=?", (new_title, now, session_id))
-    ctx.db.commit()
-    return {"status": "success", "session_id": session_id, "title": new_title, "updated_at": now}
+    return res
 
 
 @agent_bp.route('sessions/archive', methods=['POST'], request_schema=ChatSessionManagePayload, risk="ui_only", docstring="[sync] Archives or unarchives a chat session.")
@@ -296,13 +297,11 @@ def api_archive_session(ctx):
     session_id = str(data.get("session_id") or "").strip()
     if not session_id:
         return {"error": "session_id is required"}, 400
-    row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
-    if not row:
+    archived_arg = data["archived"] if "archived" in data else None
+    res = settle_archive_session(ctx, session_id, archived=archived_arg)
+    if res is None:
         return {"error": f"Session '{session_id}' not found."}, 404
-    target_archived = 1 if data.get("archived", not bool(row.get("archived"))) else 0
-    ctx.db.execute("UPDATE chat_sessions SET archived=? WHERE session_id=?", (target_archived, session_id))
-    ctx.db.commit()
-    return {"status": "success", "session_id": session_id, "archived": target_archived}
+    return res
 
 
 @agent_bp.route('sessions/<session_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Permanently deletes a chat session and its associated transcript messages.")
@@ -310,10 +309,8 @@ def api_delete_session(ctx, session_id):
     clean_sid = str(session_id or "").strip()
     if not clean_sid:
         return {"error": "session_id is required"}, 400
-    ctx.db.delete("chat_messages", "session_id", clean_sid)
-    ctx.db.delete("chat_sessions", "session_id", clean_sid)
-    ctx.db.commit()
-    return {"status": "success", "deleted": clean_sid}
+    return settle_delete_session(ctx, clean_sid)
+
 
 AgentIngestReplyPayload = TypedDict("AgentIngestReplyPayload", {"session_id": str, "role": str, "raw_text": str}, total=False)
 INGEST_REPLY_ROLES = frozenset({"assistant", "user"})
@@ -334,52 +331,14 @@ def api_ingest_reply(ctx):
         return {"error": f"role must be one of {sorted(INGEST_REPLY_ROLES)}."}, 400
     if session_id and not ctx.db.execute("SELECT 1 FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone():
         return {"error": f"Session '{session_id}' not found."}, 404
-
-    quickpack_info = compile_query_quickpack(ctx, raw_text)
-    task_actions, cleaned_patch_text, auto_applied_plan = _process_turn_task_directives(
-        ctx, session_id, raw_text, reconcile_ws_fn=_reconcile_ws_ttl
-    )
-
-    clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
-    common_egress = {
-        "quickpack": quickpack_info,
-        "task_actions": task_actions,
-        "task_manage_actions": task_actions,
-        "cleaned_patch_text": cleaned_patch_text,
-        "unapplied_patches": cleaned_patch_text,
-        "active_plan": auto_applied_plan,
-    }
-    if not clean_prose or not session_id:
-        return {
-            "status": "success" if (quickpack_info or task_actions or auto_applied_plan) else "skipped",
-            "content": "",
-            **common_egress,
-            "reason": "No conversational prose outside patch/query blocks.",
-        }
-    appended = _append_session_message(ctx, session_id, role, clean_prose, raw_content=raw_text)
-    if not appended:
-        return {"status": "skipped", "content": "", **common_egress}
-    ctx.db.execute(
-        "UPDATE chat_sessions SET updated_at=?, checkpoint_json='null' WHERE session_id=?",
-        (appended["timestamp"], session_id),
-    )
-    ctx.db.commit()
-    return {
-        "status": "success",
-        "message_id": appended["message_id"],
-        "seq": appended["seq"],
-        "content": appended["content"],
-        "receipt": appended["receipt"],
-        **common_egress,
-        "timestamp": appended["timestamp"],
-    }
+    return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text)
 
 
 @agent_bp.route('messages/<message_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Removes a specific message bubble from the canonical chat_messages log and invalidates any cold compaction block referencing it.")
 def delete_chat_message(ctx, message_id):
     if not message_id:
         return {"error": "message_id is required"}, 400
-    return _delete_session_message_and_invalidate(ctx, message_id)
+    return settle_delete_message(ctx, message_id)
 
 
 AgentRewindPayload = TypedDict("AgentRewindPayload", {"message_id": str, "session_id": str}, total=False)
@@ -392,12 +351,12 @@ def api_rewind_session(ctx):
     ses_id = str(data.get("session_id") or "").strip() or None
     if not msg_id and not ses_id:
         return {"error": "message_id or session_id is required"}, 400
-    return _rewind_session_to_message(ctx, message_id=msg_id, session_id=ses_id)
+    return settle_rewind(ctx, message_id=msg_id, session_id=ses_id)
 
 
 @agent_bp.route('messages/<session_id>', methods=['GET'], docstring="[sync] Retrieves canonical message history (annotated with active compaction tier), compacted view ledger, working-set state, token ledger, and plan contracts for a specific chat session.")
 def get_messages(ctx, session_id):
-    return _load_session_messages_state(ctx, session_id)
+    return load_session_state(ctx, session_id)
 @agent_bp.route('cancel', methods=['POST'], request_schema=AgentSessionActionPayload, docstring="[sync] Signals an active agent turn to abort before the next LLM call or VFS mutation, and clears any paused handoff checkpoint.")
 def cancel_agent_turn(ctx):
     data = ctx.payload or {}
@@ -414,8 +373,7 @@ def cancel_agent_turn(ctx):
             (row["active_job_id"],),
         )
         w_conn.commit()
-    ctx.db.execute("UPDATE chat_sessions SET active_job_id=NULL, checkpoint_json='null' WHERE session_id=?", (session_id,))
-    ctx.db.commit()
+    settle_cancel_turn(ctx, session_id)
     return {"status": "cancelled", "session_id": session_id}
 
 
@@ -434,13 +392,7 @@ def undo_last_agent_turn(ctx):
     rev_res = {}
     for single_tx in reversed(tx_list):
         rev_res = ctx.call("bridge.revert", transaction_id=single_tx, target_state="initial", wait=True)
-    if session_id:
-        now = time.time()
-        rev_content = f"⏪ Reverted transaction `{tx_id}`: {rev_res.get('message', 'Files restored.')}"
-        _append_session_message(ctx, session_id, "assistant", rev_content, now=now)
-        ctx.db.execute("UPDATE chat_sessions SET last_transaction_id=NULL, updated_at=? WHERE session_id=?", (now, session_id))
-        ctx.db.commit()
-    return {"status": "success", "transaction_id": tx_id, "revert": rev_res}
+    return settle_undo(ctx, session_id=session_id, transaction_id=tx_id, revert_result=rev_res)
 
 
 @agent_bp.route('prompt', methods=['POST'], request_schema=ChatPromptPayload, docstring="Dispatches a new user prompt into the background declarative agent worker chain.")
@@ -482,10 +434,12 @@ def submit_prompt(ctx):
 
     now = time.time()
     is_handoff_resume = isinstance(data.get("handoff_responses"), dict) and len(data["handoff_responses"]) > 0
-    user_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
-    if not is_handoff_resume and not is_checkpoint_resume:
+    is_resume = bool(is_handoff_resume or is_checkpoint_resume)
+    user_env_snap: Optional[Dict[str, Any]] = None
+    auto_title = ""
+    if not is_resume:
         pre_s_row = ctx.db.execute(
-            "SELECT working_set_json, active_plan_json, web_chat_state_json FROM chat_sessions WHERE session_id=?",
+            "SELECT title, working_set_json, active_plan_json, web_chat_state_json FROM chat_sessions WHERE session_id=?",
             (session_id,),
         ).fetchone()
         pre_ws, pre_plan, pre_hashes = [], None, {}
@@ -536,17 +490,9 @@ def submit_prompt(ctx):
             "active_plan": pre_plan,
             "sent_hashes": pre_hashes,
         }
-        u_msg = _append_session_message(
-            ctx, session_id, "user", clean_prompt or raw_prompt,
-            raw_content=raw_prompt, envelope_snapshot=user_env_snap, now=now,
-        )
-        if u_msg:
-            user_msg_id = u_msg["message_id"]
-        cur_ses = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
-        if cur_ses and str(cur_ses.get("title") or "").startswith("New Conversation"):
+        if pre_s_row and str(pre_s_row.get("title") or "").startswith("New Conversation"):
             auto_title = _synthesize_session_title_from_prompt(clean_prompt or raw_prompt)
-            if auto_title:
-                ctx.db.execute("UPDATE chat_sessions SET title=? WHERE session_id=?", (auto_title, session_id))
+
     extra_turn_inputs: Dict[str, Any] = {}
     if parsed_colon["scope"]:
         extra_turn_inputs["scope"] = parsed_colon["scope"]
@@ -573,29 +519,43 @@ def submit_prompt(ctx):
         # Resume from the server's own checkpoint (chat_sessions.checkpoint_json); the browser never sends chain state.
         extra_turn_inputs["resume_checkpoint"] = True
 
-    job_id = ctx.jobs.submit(
-        "agent_turn_task",
-        job_category="ui_blocking",
+    pending_job_token = f"pending_{uuid.uuid4().hex[:12]}"
+    user_msg_id = settle_prompt_submission(
+        ctx,
         session_id=session_id,
-        user_prompt=clean_prompt,
-        mode=resolved_mode,
-        attached_files=attached_files,
-        read_only_files=read_only_files,
-        routine_id=routine_id,
-        extra_inputs=extra_turn_inputs,
-        retry_count=0,
+        is_resume=is_resume,
+        prompt_content=clean_prompt or raw_prompt,
+        raw_prompt=raw_prompt,
+        envelope_snapshot=user_env_snap,
+        auto_title=auto_title,
+        job_id=pending_job_token,
+        now=now,
+    ) or f"msg_{uuid.uuid4().hex[:12]}"
+
+    try:
+        job_id = ctx.jobs.submit(
+            "agent_turn_task",
+            job_category="ui_blocking",
+            session_id=session_id,
+            user_prompt=clean_prompt,
+            mode=resolved_mode,
+            attached_files=attached_files,
+            read_only_files=read_only_files,
+            routine_id=routine_id,
+            extra_inputs=extra_turn_inputs,
+            retry_count=0,
+        )
+    except Exception:
+        settle_worker_error(ctx, session_id)
+        raise
+
+    settle_bind_active_job(
+        ctx,
+        session_id=session_id,
+        job_id=job_id,
+        expected_current=pending_job_token,
+        now=now,
     )
-    if not is_handoff_resume and not is_checkpoint_resume:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET updated_at=?, active_job_id=?, checkpoint_json='null' WHERE session_id=?",
-            (now, job_id, session_id),
-        )
-    else:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET updated_at=?, active_job_id=? WHERE session_id=?",
-            (now, job_id, session_id),
-        )
-    ctx.db.commit()
 
     return {"status": "accepted", "job_id": job_id, "message_id": user_msg_id, "mode": resolved_mode}, 202
 @agent_bp.worker("agent_turn_task")
@@ -634,7 +594,7 @@ def _execute_agent_turn(
             saved_checkpoint = None
 
     cursor = ctx.db.execute(
-        "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id FROM chat_messages WHERE session_id=? ORDER BY timestamp ASC",
+        "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
         (session_id,),
     )
     raw_rows = [dict(r) for r in cursor.fetchall()]
@@ -671,12 +631,8 @@ def _execute_agent_turn(
         ratchet=is_handoff_resume,
         force_ratchet=is_budget_resume,
     )
-    if is_budget_resume or is_handoff_resume:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET token_ledger_json=? WHERE session_id=?",
-            (json.dumps(resolved_budget), session_id),
-        )
-        ctx.db.commit()
+    if (is_budget_resume or is_handoff_resume) and session_id:
+        settle_budget_ratchet(ctx, session_id, resolved_budget)
 
     routine_inputs.setdefault("session_cost_usd", resolved_budget["total_cost_usd"])
     routine_inputs.setdefault("budget_limit_usd", resolved_budget["budget_limit_usd"])
@@ -726,8 +682,7 @@ def _execute_agent_turn(
                 is_cancelled_fn=_is_cancelled,
             )
     except Exception:
-        ctx.db.execute("UPDATE chat_sessions SET active_job_id=NULL WHERE session_id=?", (session_id,))
-        ctx.db.commit()
+        settle_worker_error(ctx, session_id)
         raise
     existing_ws_list: List[Dict[str, Any]] = []
     if s_row and s_row.get("working_set_json"):
@@ -736,35 +691,30 @@ def _execute_agent_turn(
         except Exception:
             existing_ws_list = []
 
-    if routine_result.get("status") == "paused_for_user":
-        return persist_paused_turn_state(
-            ctx, session_id, routine_id, routine_result, existing_ws_list,
-            existing_web_chat_state, attached_files, read_only_files,
-            updated_summary, updated_compacted_view,
+    if routine_result.get("status") in ("paused_for_user", "paused_for_budget"):
+        return settle_paused_turn(
+            ctx,
+            session_id=session_id,
+            routine_id=routine_id,
+            routine_result=routine_result,
+            existing_ws_list=existing_ws_list,
+            existing_web_chat_state=existing_web_chat_state,
+            attached_files=attached_files,
+            read_only_files=read_only_files,
+            updated_summary=updated_summary,
+            updated_compacted_view=updated_compacted_view,
         )
-
-    # P1 Execution Budget Checkpoint
-    if routine_result.get("status") == "paused_for_budget":
-        now = time.time()
-        checkpoint = routine_result.get("checkpoint") or {}
-        ctx.db.execute(
-            "UPDATE chat_sessions SET active_job_id=NULL, checkpoint_json=?, updated_at=? WHERE session_id=?",
-            (json.dumps(checkpoint), now, session_id),
-        )
-        ctx.db.commit()
-        return {
-            "message": routine_result.get("message", "Paused for execution budget checkpoint."),
-            "artifact": {
-                "session_id": session_id,
-                "routine_id": routine_result.get("routine_id", routine_id),
-                "status": "paused_for_budget",
-                "checkpoint": checkpoint,
-                "wavefront_index": routine_result.get("wavefront_index", 0),
-            },
-        }
-    return finalize_completed_turn_state(
-        ctx, session_id=session_id, s_row=s_row, user_prompt=user_prompt, mode=mode,
-        attached_files=attached_files, read_only_files=read_only_files, existing_ws_list=existing_ws_list,
-        existing_web_chat_state=existing_web_chat_state, updated_summary=updated_summary,
-        updated_compacted_view=updated_compacted_view, routine_result=routine_result,
+    return settle_completed_turn(
+        ctx,
+        session_id=session_id,
+        s_row=s_row,
+        user_prompt=user_prompt,
+        mode=mode,
+        attached_files=attached_files,
+        read_only_files=read_only_files,
+        existing_ws_list=existing_ws_list,
+        existing_web_chat_state=existing_web_chat_state,
+        updated_summary=updated_summary,
+        updated_compacted_view=updated_compacted_view,
+        routine_result=routine_result,
     )

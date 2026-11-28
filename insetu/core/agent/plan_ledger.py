@@ -1,14 +1,13 @@
 """
 insetu.core.agent.plan_ledger
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-SQLite (`chat_sessions.active_plan_json`) and VFS (`docs/plans/*.md`) persistence
-for multi-step execution plans, `TASK_MANAGE` directives, and commit-driven step progression.
-Delegates all pure state transitions to `insetu.core.agent.schemas.plan`.
+Pure plan state reductions and VFS plan-file (`docs/plans/*.md`) projection helpers.
+Contains zero SQL writes and zero database commits; session persistence is owned by
+`session_ledger.py` and coordinated atomically by `turn_settlement.py`.
 """
 
 from datetime import datetime
 import json
-import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
@@ -23,7 +22,6 @@ from insetu.core.bridge.parser import (
     parse_blocks,
     serialize_block_chunk,
 )
-from insetu.core.gather.context_assemble import record_affinity_interaction
 from insetu.core.sdk import slugify
 from insetu.core.utils_core import (
     InSetuURI,
@@ -31,120 +29,106 @@ from insetu.core.utils_core import (
     interpolate_mustache_chain as _interpolate_all_syntax,
 )
 
-def apply_task_manage_actions(
-    ctx,
-    session_id: str,
-    actions: List[Dict[str, Any]],
-    reconcile_ws_fn=None,
-) -> Dict[str, Any]:
-    """Applies a batch of `TASK_MANAGE` actions (`complete`, `reopen`, `add`, `drop`, `set_active`) atomically via the pure `reduce_plan_actions` reducer."""
-    from .session_ledger import reconcile_working_set_ttl as _default_reconcile_ws
 
-    s_row = ctx.db.execute(
-        "SELECT active_plan_path, active_plan_json, working_set_json, last_transaction_id FROM chat_sessions WHERE session_id=?",
-        (session_id,),
-    ).fetchone()
-    if not s_row:
-        return {"error": f"Session '{session_id}' not found."}
+def _canon_plan_uri(raw_uri: Any) -> str:
     try:
-        plan_obj = json.loads(s_row.get("active_plan_json") or "{}")
+        return InSetuURI.canonicalize(str(raw_uri)) if raw_uri else ""
     except Exception:
-        plan_obj = {}
-    if not isinstance(plan_obj, dict) or not (plan_obj.get("tasks") or any(a.get("op") == "add" for a in (actions or []))):
-        return {"status": "no_active_plan", "active_plan": None}
+        return str(raw_uri or "")
 
-    next_plan, completed_task, next_task, files_to_tick = reduce_plan_actions(
+
+def apply_task_manage_to_plan(
+    plan_obj: Optional[Dict[str, Any]],
+    actions: List[Dict[str, Any]],
+    *,
+    default_tx_id: Optional[str] = None,
+    fallback_filepath: str = "",
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]], List[Tuple[str, str, Optional[str]]]]:
+    """Pure plan-state reducer wrapper over `reduce_plan_actions` with zero SQL or VFS I/O."""
+    if not isinstance(plan_obj, dict):
+        plan_obj = {}
+    if not (plan_obj.get("tasks") or any(isinstance(a, dict) and a.get("op") == "add" for a in (actions or []))):
+        return None, None, None, []
+    return reduce_plan_actions(
         plan_obj,
         actions,
-        default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
-        fallback_filepath=str(s_row.get("active_plan_path") or ""),
+        default_tx_id=default_tx_id,
+        fallback_filepath=fallback_filepath,
     )
-    def _canon_plan_uri(raw_uri: Any) -> str:
-        try:
-            return InSetuURI.canonicalize(str(raw_uri)) if raw_uri else ""
-        except Exception:
-            return str(raw_uri or "")
 
-    allowed_plan_files = {
-        _canon_plan_uri(p)
-        for p in (s_row.get("active_plan_path"), plan_obj.get("plan_filepath") if isinstance(plan_obj, dict) else None)
-        if p
-    }
-    for target_f, tid, tx_val in files_to_tick:
-        # A file named in a TASK_MANAGE block is ticked only when it is this session's plan file;
-        # any other write goes through the bridge, its topology check and the read-only list.
-        if _canon_plan_uri(target_f) not in allowed_plan_files:
-            continue
-        raw_md = ctx.vfs.read(target_f)
-        if isinstance(raw_md, str) and raw_md:
-            updated_md = tick_task_in_plan_markdown(raw_md, tid, tx_val)
-            if updated_md != raw_md:
-                ctx.vfs.save(target_f, updated_md)
 
-    existing_ws: List[Dict[str, Any]] = []
-    try:
-        existing_ws = json.loads(s_row.get("working_set_json") or "[]")
-    except Exception:
-        existing_ws = []
-    ws_fn = reconcile_ws_fn or _default_reconcile_ws
-    if next_task and next_task.get("targets") and callable(ws_fn):
-        existing_ws = ws_fn(existing_ws, active_plan_targets=list(next_task["targets"]), advance_turn_age=False)
-
-    ctx.db.execute(
-        "UPDATE chat_sessions SET active_plan_json=?, working_set_json=?, updated_at=? WHERE session_id=?",
-        (json.dumps(next_plan), json.dumps(existing_ws), time.time(), session_id),
-    )
-    ctx.db.commit()
-    return {"status": "success", "completed_task": completed_task, "next_task": next_task, "active_plan": next_plan}
-
-def process_turn_task_directives(
-    ctx,
-    session_id: Optional[str],
+def partition_turn_task_directives(
     raw_text: str,
     *,
     preset_actions: Optional[List[Dict[str, Any]]] = None,
-    reconcile_ws_fn=None,
-) -> Tuple[List[Dict[str, Any]], str, Optional[Dict[str, Any]]]:
-    """
-    Canonical LLM Egress Processor for `<<<<<<< TASK_MANAGE` directives:
-    1. Extracts `TASK_MANAGE` actions and strips `TASK_MANAGE` blocks from `raw_text` -> `cleaned_patch_text`.
-    2. Auto-applies `add` / `set_active` plan-creation ops immediately (or all ops when `auto_complete_plan_tasks` is True)
-       via `apply_task_manage_actions` so Turn-1 plans are live immediately across both API and Web-Chat transports.
-    3. Returns `(staged_confirmation_actions, cleaned_patch_text, updated_active_plan)`.
-    """
+    auto_complete: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Extracts `TASK_MANAGE` directives and partitions them into `(immediate_ops, staged_for_ui, cleaned_patch_text)`."""
     extracted_actions, cleaned_patch_text = extract_task_manage_directives(raw_text or "")
     task_actions = list(extracted_actions or preset_actions or [])
-    if not task_actions or not session_id:
-        return task_actions, cleaned_patch_text, None
-    auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
+    if not task_actions:
+        return [], [], cleaned_patch_text
     has_uncommitted_patches = bool(parse_blocks(cleaned_patch_text or ""))
     has_complete_op = any(a.get("op") == "complete" for a in task_actions)
-    # When a turn proposes uncommitted code patches, do not apply 'complete' or a paired 'set_active'
-    # before the user commits the patch stack (otherwise active_task_id advances to T2 before T1's commit is recorded).
     if has_uncommitted_patches and has_complete_op:
         immediate_ops = ("add", "update")
-    elif auto_comp:
+    elif auto_complete:
         immediate_ops = ("add", "update", "set_active", "complete", "reopen", "drop")
     else:
         immediate_ops = ("add", "update") if has_complete_op else ("add", "update", "set_active")
     ops_to_apply = [a for a in task_actions if a.get("op") in immediate_ops]
     staged_for_ui = [a for a in task_actions if a.get("op") not in immediate_ops]
-    updated_plan = None
-    if ops_to_apply:
-        applied_res = apply_task_manage_actions(ctx, session_id, ops_to_apply, reconcile_ws_fn=reconcile_ws_fn)
-        updated_plan = applied_res.get("active_plan")
-    return staged_for_ui, cleaned_patch_text, updated_plan
+    return ops_to_apply, staged_for_ui, cleaned_patch_text
 
-def complete_and_advance_plan_task(
+
+def reconcile_plan_file_ticks_on_disk(
     ctx,
-    session_id: str,
-    task_id: Optional[str] = None,
-    transaction_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Marks the specified (or currently active) PlanTask complete, ticks any backing plan.md file on disk, and advances active_task_id."""
-    return apply_task_manage_actions(
-        ctx, session_id, [{"op": "complete", "task_id": task_id, "transaction_id": transaction_id}]
-    )
+    plan_obj: Optional[Dict[str, Any]],
+    *,
+    fallback_filepath: str = "",
+    files_to_tick: Optional[List[Tuple[str, str, Optional[str]]]] = None,
+) -> None:
+    """Projects completed tasks from authoritative `plan_obj` onto the session's backing Markdown plan file via VFS."""
+    allowed_plan_files = {
+        _canon_plan_uri(p)
+        for p in (fallback_filepath, plan_obj.get("plan_filepath") if isinstance(plan_obj, dict) else None)
+        if p
+    }
+    allowed_plan_files.discard("")
+    if not allowed_plan_files:
+        return
+
+    ticks_by_file: Dict[str, Dict[str, Optional[str]]] = {}
+    for target_f, tid, tx_val in (files_to_tick or []):
+        canon = _canon_plan_uri(target_f)
+        if canon in allowed_plan_files and tid:
+            file_ticks = ticks_by_file.setdefault(canon, {})
+            if tid not in file_ticks or (tx_val and not file_ticks[tid]):
+                file_ticks[tid] = tx_val
+
+    if isinstance(plan_obj, dict):
+        primary_uri = _canon_plan_uri(plan_obj.get("plan_filepath") or fallback_filepath)
+        if primary_uri in allowed_plan_files:
+            file_ticks = ticks_by_file.setdefault(primary_uri, {})
+            for t in (plan_obj.get("tasks") or []):
+                if isinstance(t, dict) and t.get("completed") and t.get("id"):
+                    tid = str(t["id"])
+                    tx_val = t.get("transaction_id")
+                    if tid not in file_ticks or (tx_val and not file_ticks[tid]):
+                        file_ticks[tid] = tx_val
+
+    for target_uri, tick_map in ticks_by_file.items():
+        if not target_uri.startswith("vfs://"):
+            continue
+        raw_md = ctx.vfs.read(target_uri)
+        if not isinstance(raw_md, str) or not raw_md:
+            continue
+        updated_md = raw_md
+        for tid, tx_val in tick_map.items():
+            updated_md = tick_task_in_plan_markdown(updated_md, tid, tx_val)
+        if updated_md != raw_md:
+            ctx.vfs.save(target_uri, updated_md)
+
 
 def resolve_canonical_plan_uri(
     ctx,
@@ -170,6 +154,7 @@ def resolve_canonical_plan_uri(
     slug = slugify(title)[:40] or default_slug
     plan_uri = f"{folder.rstrip('/')}/{datetime.now().strftime('%Y-%m-%d')}-{slug}.md"
     return plan_uri, target_repo
+
 
 def ensure_plan_file_payload(ctx, data: Dict[str, Any]) -> Dict[str, Any]:
     """Resolves or creates a canonical Markdown plan file URI for the `/plan` routine."""
@@ -200,319 +185,26 @@ def ensure_plan_file_payload(ctx, data: Dict[str, Any]) -> Dict[str, Any]:
         existing = init_content
     return {"plan_uri": plan_uri, "existing_content": existing}
 
-def promote_ephemeral_plan_to_file(ctx, session_id: str, repo: Optional[str] = None) -> Dict[str, Any]:
-    """Materializes an ephemeral session active_plan into a canonical vfs://<repo>/docs/plans/<date>-<slug>.md file."""
-    s_row = ctx.db.execute("SELECT active_plan_json, active_plan_path FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
-    if not s_row:
-        return {"error": f"Session '{session_id}' not found."}
-    plan_obj = json.loads(s_row.get("active_plan_json") or "{}") if s_row.get("active_plan_json") else {}
-    if not isinstance(plan_obj, dict) or not plan_obj.get("tasks"):
-        return {"error": "No active session plan to promote."}
+
+def build_promoted_plan_state(
+    ctx,
+    session_id: str,
+    plan_obj: Dict[str, Any],
+    repo: Optional[str] = None,
+) -> Tuple[str, Dict[str, Any], str]:
+    """Computes the promoted plan URI, updated plan dictionary, and canonical Markdown body without writing SQL or VFS."""
     title = str(plan_obj.get("title") or "Execution Plan").strip()
     plan_uri, _ = resolve_canonical_plan_uri(
         ctx, title, repo=repo, tasks=plan_obj.get("tasks"), default_slug="execution-plan"
     )
-    ctx.vfs.save(plan_uri, build_promoted_plan_markdown(plan_obj, session_id))
-    plan_obj.update({"plan_filepath": plan_uri, "is_ephemeral": False, "recommend_file_upgrade": False})
-    ctx.db.execute(
-        "UPDATE chat_sessions SET active_plan_path=?, active_plan_json=?, updated_at=? WHERE session_id=?",
-        (plan_uri, json.dumps(plan_obj), time.time(), session_id),
-    )
-    ctx.db.commit()
-    return {"status": "success", "plan_filepath": plan_uri, "active_plan": plan_obj}
-
-def record_committed_bridge_transaction(
-    ctx,
-    session_id: Optional[str],
-    transaction_id: Optional[str],
-    committed_files: Optional[List[str]] = None,
-) -> Dict[str, Any]:
-    """Updates chat_sessions.last_transaction_id, working_set_json TTL, active_plan task status, and Hebbian affinity edges when a staged stack commits."""
-    from .session_ledger import reconcile_working_set_ttl as _reconcile_ws
-
-    clean_sid, clean_tx = str(session_id or "").strip(), str(transaction_id or "").strip()
-    if not clean_sid or not clean_tx:
-        return {"status": "noop"}
-    s_row = ctx.db.execute("SELECT working_set_json, active_plan_json FROM chat_sessions WHERE session_id=?", (clean_sid,)).fetchone()
-    if not s_row:
-        return {"status": "noop"}
-    try:
-        existing_ws = json.loads(s_row.get("working_set_json") or "[]")
-    except Exception:
-        existing_ws = []
-    files_list = list(committed_files or [])
-    updated_ws = _reconcile_ws(existing_ws, committed_this_turn=files_list, advance_turn_age=False)
-    try:
-        plan_obj = json.loads(s_row.get("active_plan_json") or "{}") if s_row.get("active_plan_json") else None
-    except Exception:
-        plan_obj = None
-
-    auto_complete = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
-    advance_res: Dict[str, Any] = {}
-    if isinstance(plan_obj, dict) and plan_obj.get("tasks") and plan_obj.get("active_task_id"):
-        act_id = plan_obj["active_task_id"]
-        plan_obj, _, _, _ = reduce_plan_actions(plan_obj, [{"op": "stage_commit", "task_id": act_id, "transaction_id": clean_tx}])
-        ctx.db.execute(
-            "UPDATE chat_sessions SET last_transaction_id=?, working_set_json=?, active_plan_json=?, updated_at=? WHERE session_id=?",
-            (clean_tx, json.dumps(updated_ws), json.dumps(plan_obj), time.time(), clean_sid),
-        )
-        ctx.db.commit()
-        if auto_complete:
-            advance_res = complete_and_advance_plan_task(ctx, clean_sid, task_id=act_id, transaction_id=clean_tx)
-            plan_obj = advance_res.get("active_plan") or plan_obj
-    else:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET last_transaction_id=?, working_set_json=?, updated_at=? WHERE session_id=?",
-            (clean_tx, json.dumps(updated_ws), time.time(), clean_sid),
-        )
-        ctx.db.commit()
-
-    if len(files_list) >= 2:
-        try:
-            record_affinity_interaction(ctx, files_list, interaction_type="commit", weight=3.0)
-        except Exception:
-            pass
-    return {
-        "status": "success",
-        "session_id": clean_sid,
-        "transaction_id": clean_tx,
-        "active_plan": plan_obj,
-        "auto_advanced": bool(auto_complete and advance_res.get("status") == "success"),
-        "next_task": advance_res.get("next_task"),
+    updated_plan = {
+        **plan_obj,
+        "plan_filepath": plan_uri,
+        "is_ephemeral": False,
+        "recommend_file_upgrade": False,
     }
-
-def persist_paused_turn_state(
-    ctx,
-    session_id: Optional[str],
-    routine_id: str,
-    routine_result: Dict[str, Any],
-    existing_ws_list: List[Dict[str, Any]],
-    existing_web_chat_state: Dict[str, Any],
-    attached_files: Optional[List[str]],
-    read_only_files: Optional[List[str]],
-    updated_summary: str,
-    updated_compacted_view: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Persists working-set TTL state, web-chat hashes, and resumable checkpoint when a routine pauses for user handoff."""
-    from .session_ledger import reconcile_working_set_ttl as _reconcile_ws
-
-    now = time.time()
-    env = routine_result.get("envelope")
-    pinned_turn = list((env.editable_files if env is not None else None) or attached_files or [])
-    readonly_turn = list((env.readonly_files if env is not None else None) or read_only_files or [])
-    const_turn = list(env.constitution_files if env is not None else [])
-    paused_ws = _reconcile_ws(
-        existing_ws_list,
-        pinned_this_turn=pinned_turn,
-        user_pinned_uris=list(attached_files or []),
-        referenced_this_turn=readonly_turn,
-        advance_turn_age=False,
-    )
-    next_wc_state = {
-        "window_mode": (env.web_chat_window_mode if env is not None else None) or existing_web_chat_state.get("window_mode") or "same_window",
-        "sent_hashes": (env.sent_hashes if env is not None else None) or existing_web_chat_state.get("sent_hashes") or {},
-    }
-    paused_cp_dict = routine_result.get("checkpoint") or {
-        "status": "paused_for_user",
-        "routine_id": routine_result.get("routine_id", routine_id),
-        "routine_title": routine_result.get("routine_title"),
-        "pending_handoff": routine_result.get("pending_handoff"),
-        "wavefronts": routine_result.get("wavefronts", []),
-    }
-    paused_cp = json.dumps(paused_cp_dict)
-    s_row_p = ctx.db.execute("SELECT token_ledger_json FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
-    p_ledger: Dict[str, Any] = {}
-    if s_row_p and s_row_p.get("token_ledger_json"):
-        try:
-            p_ledger = json.loads(s_row_p["token_ledger_json"] or "{}")
-        except Exception:
-            p_ledger = {}
-    if env is not None and env.budget_limit_usd:
-        p_ledger["budget_limit_usd"] = float(env.budget_limit_usd)
-    if env is not None and env.budget_step_usd:
-        p_ledger["budget_step_usd"] = float(env.budget_step_usd)
-    active_plan_obj = env.active_plan if env is not None else None
-    if isinstance(active_plan_obj, dict) and active_plan_obj.get("tasks"):
-        ctx.db.execute(
-            "UPDATE chat_sessions SET active_job_id=NULL, updated_at=?, working_set_json=?, summary=?, compacted_view_json=?, web_chat_state_json=?, checkpoint_json=?, token_ledger_json=?, active_plan_json=? WHERE session_id=?",
-            (now, json.dumps(paused_ws), updated_summary, json.dumps(updated_compacted_view), json.dumps(next_wc_state), paused_cp, json.dumps(p_ledger), json.dumps(active_plan_obj), session_id),
-        )
-    else:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET active_job_id=NULL, updated_at=?, working_set_json=?, summary=?, compacted_view_json=?, web_chat_state_json=?, checkpoint_json=?, token_ledger_json=? WHERE session_id=?",
-            (now, json.dumps(paused_ws), updated_summary, json.dumps(updated_compacted_view), json.dumps(next_wc_state), paused_cp, json.dumps(p_ledger), session_id),
-        )
-    ctx.db.commit()
-    return {
-        "message": "Routine paused for Web-Chat handoff.",
-        "artifact": {
-            "session_id": session_id,
-            "routine_id": routine_result.get("routine_id", routine_id),
-            "status": "paused_for_user",
-            "user_prompt": (env.user_prompt if env is not None else "") or "",
-            "pending_handoff": routine_result.get("pending_handoff"),
-            "wavefronts": routine_result.get("wavefronts", []),
-            "attached_files": pinned_turn,
-            "read_only_files": readonly_turn,
-            "constitution_files": const_turn,
-            "execution_trace": (env.execution_trace if env is not None else []) or [],
-            "file_token_map": (env.file_token_map if env is not None else {}) or {},
-            "active_plan": active_plan_obj,
-        },
-    }
-
-def finalize_completed_turn_state(
-    ctx,
-    *,
-    session_id: Optional[str],
-    s_row: Any,
-    user_prompt: str,
-    mode: str,
-    attached_files: Optional[List[str]],
-    read_only_files: Optional[List[str]],
-    existing_ws_list: List[Dict[str, Any]],
-    existing_web_chat_state: Dict[str, Any],
-    updated_summary: str,
-    updated_compacted_view: Dict[str, Any],
-    routine_result: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Persists assistant message, working-set TTL, Hebbian affinity edges, and session token ledger upon turn completion."""
-    from .session_ledger import append_session_message as _append_msg, reconcile_working_set_ttl as _reconcile_ws
-
-    full_response = routine_result.get("response") or ""
-    raw_full_response = routine_result.get("raw_response") or full_response
-    all_tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
-    tx_id = ",".join(all_tx_ids) if all_tx_ids else None
-    now = time.time()
-    env = routine_result.get("envelope")
-    pinned_final = list((env.editable_files if env is not None else None) or attached_files or [])
-    readonly_final = list((env.readonly_files if env is not None else None) or read_only_files or [])
-    committed_list = list(routine_result.get("committed_files") or [])
-    turn_context_uris = pinned_final + readonly_final + committed_list
-    surviving_ws = _reconcile_ws(
-        existing_ws_list,
-        pinned_this_turn=pinned_final,
-        user_pinned_uris=list(attached_files or []),
-        referenced_this_turn=readonly_final,
-        committed_this_turn=committed_list,
-        advance_turn_age=True,
-    )
-    turn_tok_map = dict((env.file_token_map if env is not None else {}) or {})
-    for ws_item in surviving_ws:
-        fp_ws = ws_item.get("filepath")
-        if fp_ws and fp_ws in turn_tok_map:
-            ws_item["tokens"] = int(turn_tok_map[fp_ws])
-
-    try:
-        if len(committed_list) >= 2:
-            record_affinity_interaction(ctx, committed_list, interaction_type="commit", weight=3.0)
-        if attached_files and len(attached_files) >= 2:
-            record_affinity_interaction(ctx, attached_files, interaction_type="pin", weight=2.0)
-    except Exception:
-        pass
-
-    token_ledger = {"prompt_tokens": 0, "completion_tokens": 0, "saved_by_slicing": 0}
-    if s_row and s_row.get("token_ledger_json"):
-        try:
-            token_ledger.update(json.loads(s_row["token_ledger_json"]))
-        except Exception:
-            pass
-    fetch_ctx_state = (env.get_node("fetch_context") if env is not None else None) or {}
-    ctx_est_tok = int(fetch_ctx_state.get("total_tokens_estimated") or 0)
-    token_ledger["prompt_tokens"] = int(token_ledger.get("prompt_tokens", 0)) + max(1, (len(user_prompt or "") // 4) + ctx_est_tok)
-    token_ledger["completion_tokens"] = int(token_ledger.get("completion_tokens", 0)) + max(1, len(raw_full_response or "") // 4)
-    token_ledger["saved_by_slicing"] = int(token_ledger.get("saved_by_slicing", 0)) + int(fetch_ctx_state.get("saved_by_slicing_tokens") or 0)
-    if turn_tok_map:
-        token_ledger["file_token_map"] = {**(token_ledger.get("file_token_map") or {}), **turn_tok_map}
-    if env is not None and env.budget_limit_usd:
-        token_ledger["budget_limit_usd"] = float(env.budget_limit_usd)
-    if env is not None and env.budget_step_usd:
-        token_ledger["budget_step_usd"] = float(env.budget_step_usd)
-
-    ratified_hashes = (
-        (env.staged_sent_hashes if env is not None else None)
-        or (env.sent_hashes if env is not None else None)
-        or existing_web_chat_state.get("sent_hashes")
-        or {}
-    )
-    final_wc_state = json.dumps({
-        "window_mode": (env.web_chat_window_mode if env is not None else None) or existing_web_chat_state.get("window_mode") or "same_window",
-        "sent_hashes": ratified_hashes,
-    })
-    raw_env_plan = env.active_plan if env is not None else None
-    active_plan_final = raw_env_plan if isinstance(raw_env_plan, dict) and raw_env_plan.get("tasks") else None
-    if active_plan_final is None and s_row and s_row.get("active_plan_json"):
-        try:
-            loaded_p = json.loads(s_row.get("active_plan_json") or "{}")
-            active_plan_final = loaded_p if (isinstance(loaded_p, dict) and loaded_p.get("tasks")) else None
-        except Exception:
-            active_plan_final = None
-    staged_tm_for_ui, cleaned_unapplied, applied_tm_plan = process_turn_task_directives(
-        ctx,
-        session_id,
-        routine_result.get("unapplied_patches") or raw_full_response or "",
-        preset_actions=(env.staged_task_actions if env is not None else None),
-    )
-    if applied_tm_plan:
-        active_plan_final = applied_tm_plan
-        act_t_id = active_plan_final.get("active_task_id")
-        act_t_obj = next((t for t in (active_plan_final.get("tasks") or []) if t.get("id") == act_t_id), None)
-        if act_t_obj and act_t_obj.get("targets"):
-            surviving_ws = _reconcile_ws(
-                surviving_ws, active_plan_targets=list(act_t_obj["targets"]), advance_turn_age=False
-            )
-    asst_snapshot = {
-        "mode": routine_result.get("mode", mode),
-        "routine_id": routine_result.get("routine_id") or (env.routine_id if env is not None else "workspace_turn"),
-        "working_set": surviving_ws,
-        "active_plan": active_plan_final,
-        "sent_hashes": ratified_hashes,
-        "execution_trace": (env.execution_trace if env is not None else []) or [],
-    }
-    appended = _append_msg(
-        ctx,
-        session_id or "default",
-        "assistant",
-        full_response,
-        raw_content=raw_full_response,
-        transaction_id=tx_id,
-        committed_files=committed_list,
-        context_uris=turn_context_uris,
-        envelope_snapshot=asst_snapshot,
-        now=now,
-    )
-    asst_msg_id = appended["message_id"] if appended else f"msg_{int(now)}"
-
-    plan_json_str = json.dumps(active_plan_final) if (isinstance(active_plan_final, dict) and active_plan_final.get("tasks")) else "{}"
-    common_args = (now, json.dumps(surviving_ws), updated_summary, json.dumps(updated_compacted_view), final_wc_state, json.dumps(token_ledger), plan_json_str, session_id)
-    if tx_id:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET last_transaction_id=?, active_job_id=NULL, updated_at=?, working_set_json=?, summary=?, compacted_view_json=?, web_chat_state_json=?, checkpoint_json='null', token_ledger_json=?, active_plan_json=? WHERE session_id=?",
-            (tx_id, *common_args),
-        )
-    else:
-        ctx.db.execute(
-            "UPDATE chat_sessions SET active_job_id=NULL, updated_at=?, working_set_json=?, summary=?, compacted_view_json=?, web_chat_state_json=?, checkpoint_json='null', token_ledger_json=?, active_plan_json=? WHERE session_id=?",
-            common_args,
-        )
-    ctx.db.commit()
-    if tx_id and isinstance(active_plan_final, dict) and active_plan_final.get("tasks"):
-        rec_out = record_committed_bridge_transaction(ctx, session_id, tx_id, committed_list)
-        active_plan_final = rec_out.get("active_plan") or active_plan_final
-    return {
-        "message": "Turn complete.",
-        "artifact": {
-            "message_id": asst_msg_id, "response": full_response,
-            "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
-            "task_manage_actions": staged_tm_for_ui,
-            "task_actions": staged_tm_for_ui,
-            "mode": routine_result.get("mode", mode), "effective_intent": routine_result.get("effective_intent"),
-            "transaction_id": routine_result.get("transaction_id"), "transaction_ids": all_tx_ids,
-            "committed_files": committed_list,
-            "execution_trace": (env.execution_trace if env is not None else []) or [],
-            "file_token_map": turn_tok_map, "active_plan": active_plan_final,
-        },
-    }
+    markdown_body = build_promoted_plan_markdown(updated_plan, session_id)
+    return plan_uri, updated_plan, markdown_body
 
 
 def execute_bridge_sync_and_test_gate(

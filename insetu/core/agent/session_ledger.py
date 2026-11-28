@@ -1,136 +1,77 @@
 """
 insetu.core.agent.session_ledger
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Dual-Track Session Transcript Ledger (`chat_messages` & `chat_sessions.compacted_view_json`):
-- Monotonic sequence counter (`next_session_seq`) and deterministic 1-line turn receipts (`build_message_receipt`).
-- Point-in-time working-set content hash capture (`capture_turn_context_hashes`).
-- Watermarked Hot/Warm/Cold history compaction (`compact_session_history`).
-- Paused and completed turn state persistence (`persist_paused_turn_state`, `finalize_completed_turn_state`).
+Single SQL writer for `chat_sessions` and `chat_messages` and owner of `BEGIN IMMEDIATE`
+transactions (`session_transaction`) on the agent database:
+- Atomic monotonic sequence allocation (`next_session_seq`).
+- Named non-committing session and message ledger writers composed by `turn_settlement.py`.
+- Watermarked Hot/Warm/Cold history compaction (`compact_session_history`) and session hydration.
 """
 
+from contextlib import contextmanager
 import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
+from insetu.core.agent.working_set import (
+    build_message_receipt,
+    capture_turn_context_hashes,
+)
+from insetu.core.sdk import get_connection
+from insetu.core.utils_core import InSetuURI
 from insetu.core.gather.context_assemble import discover_constitution_files
 from insetu.core.gather.rag_proximity import build_context_file_metrics
 from insetu.core.llm.llm_telemetry import resolve_session_budget_state
 
-
-def reconcile_working_set_ttl(
-    existing_ws: List[Dict[str, Any]],
-    *,
-    pinned_this_turn: Optional[List[str]] = None,
-    user_pinned_uris: Optional[List[str]] = None,
-    referenced_this_turn: Optional[List[str]] = None,
-    committed_this_turn: Optional[List[str]] = None,
-    active_plan_targets: Optional[List[str]] = None,
-    advance_turn_age: bool = True,
-) -> List[Dict[str, Any]]:
-    """
-    Single Source of Truth for Session Working-Set Lifecycle (5-Turn TTL Decay & Eviction):
-    - When `advance_turn_age=False` (e.g., mid-turn `paused_for_user`), records active pinned/reference files without aging.
-    - When `advance_turn_age=True` (end of turn), increments `idle_turns` on non-user-pinned items,
-      demotes `pinned` -> `reference` (`full` -> `slice`) at `idle_turns >= 6`, and evicts at `idle_turns >= 9`.
-    """
-    ws_map: Dict[str, Dict[str, Any]] = {}
-    for ws_entry in (existing_ws or []):
-        if not isinstance(ws_entry, dict):
-            continue
-        raw_fp = ws_entry.get("filepath") or ws_entry.get("uri") or ""
-        if not raw_fp:
-            continue
-        try:
-            norm_fp = str(InSetuURI(raw_fp))
-        except Exception:
-            continue
-        ws_map[norm_fp] = {
-            "filepath": norm_fp, "tier": ws_entry.get("tier") or "pinned",
-            "idle_turns": int(ws_entry.get("idle_turns") or 0), "user_pinned": bool(ws_entry.get("user_pinned", False)),
-        }
-
-    if active_plan_targets:
-        target_set = {str(InSetuURI(u)) for u in active_plan_targets if u}
-        for fp_k, ws_entry in ws_map.items():
-            if fp_k not in target_set:
-                ws_entry["tier"] = "reference"
-                ws_entry["user_pinned"] = False
-        pinned_this_turn = list(dict.fromkeys(list(pinned_this_turn or []) + list(target_set)))
-
-    if advance_turn_age:
-        for ws_entry in ws_map.values():
-            if not ws_entry.get("user_pinned"):
-                ws_entry["idle_turns"] = ws_entry.get("idle_turns", 0) + 1
-                if ws_entry["idle_turns"] >= 6 and ws_entry.get("tier") == "pinned":
-                    ws_entry["tier"] = "reference"
-
-    for rf in (referenced_this_turn or []):
-        if not rf:
-            continue
-        try:
-            norm_rf = str(InSetuURI(rf))
-        except Exception:
-            continue
-        if norm_rf not in ws_map:
-            ws_map[norm_rf] = {"filepath": norm_rf, "tier": "reference", "idle_turns": 0, "user_pinned": False}
-
-    explicit_user_pins = {str(InSetuURI(u)) for u in (user_pinned_uris or []) if u}
-    for af in (pinned_this_turn or []):
-        if not af:
-            continue
-        try:
-            norm_af = str(InSetuURI(af))
-        except Exception:
-            continue
-        was_pinned = bool(
-            (norm_af in explicit_user_pins)
-            or ws_map.get(norm_af, {}).get("user_pinned", False)
-        )
-        ws_map[norm_af] = {"filepath": norm_af, "tier": "pinned", "idle_turns": 0, "user_pinned": was_pinned}
-
-    for cf in (committed_this_turn or []):
-        if not cf:
-            continue
-        try:
-            norm_cf = str(InSetuURI(cf))
-        except Exception:
-            continue
-        was_user_pinned = bool(ws_map.get(norm_cf, {}).get("user_pinned", False))
-        ws_map[norm_cf] = {"filepath": norm_cf, "tier": "pinned", "idle_turns": 0, "user_pinned": was_user_pinned}
-
-    return [
-        ws_entry for ws_entry in ws_map.values()
-        if ws_entry.get("user_pinned") or ws_entry.get("idle_turns", 0) < 9
-    ]
+_ALLOWED_SESSION_COLUMNS = frozenset({
+    "title",
+    "updated_at",
+    "last_transaction_id",
+    "active_job_id",
+    "summary",
+    "compacted_view_json",
+    "web_chat_state_json",
+    "working_set_json",
+    "token_ledger_json",
+    "active_plan_path",
+    "active_plan_json",
+    "checkpoint_json",
+    "seq_counter",
+    "archived",
+})
 
 
-def build_message_receipt(
-    role: str,
-    content: str,
-    transaction_id: Optional[str] = None,
-    committed_files: Optional[List[str]] = None,
-) -> str:
-    """Synthesizes a deterministic 1-line micro-receipt for a canonical chat_messages row."""
-    first_line = next((ln.strip() for ln in (content or "").splitlines() if ln.strip()), "")[:180]
-    tx_part = f" [tx: {transaction_id}]" if transaction_id else ""
-    files_part = f" [files: {', '.join(InSetuURI(f).basename for f in committed_files[:4])}]" if committed_files else ""
-    return f"{first_line}{tx_part}{files_part}".strip()
+def _get_agent_raw_conn(ctx):
+    """Returns the underlying thread-local SQLite connection for the agent database."""
+    raw = getattr(ctx.db, "conn", None)
+    if raw is not None:
+        return raw
+    return get_connection("agent", ctx.workspace_id)
 
 
 def next_session_seq(ctx, session_id: str) -> int:
-    """Returns the next message sequence number (1..N) for a chat session, never reusing one."""
+    """Atomically allocates the next monotonic message sequence number (1..N) for a chat session without committing."""
+    ctx.db.execute(
+        "UPDATE chat_sessions "
+        "SET seq_counter = MAX("
+        "    COALESCE(seq_counter, 0), "
+        "    COALESCE((SELECT MAX(seq) FROM chat_messages WHERE session_id=?), 0)"
+        ") + 1 "
+        "WHERE session_id=?",
+        (session_id, session_id),
+    )
     row = ctx.db.execute(
-        "SELECT COALESCE(MAX(seq), COUNT(*)) as max_seq FROM chat_messages WHERE session_id=?",
+        "SELECT seq_counter FROM chat_sessions WHERE session_id=?",
         (session_id,),
     ).fetchone()
-    max_seen = int((row["max_seq"] if row and row["max_seq"] is not None else 0) or 0)
-    s_row = ctx.db.execute("SELECT seq_counter FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
-    counter = int((s_row["seq_counter"] if s_row and s_row["seq_counter"] is not None else 0) or 0)
-    next_seq = max(max_seen, counter) + 1
-    ctx.db.execute("UPDATE chat_sessions SET seq_counter=? WHERE session_id=?", (next_seq, session_id))
-    return next_seq
+    if row and row["seq_counter"] is not None:
+        return int(row["seq_counter"])
+    fallback_row = ctx.db.execute(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM chat_messages WHERE session_id=?",
+        (session_id,),
+    ).fetchone()
+    return int(fallback_row["max_seq"] if fallback_row and fallback_row["max_seq"] is not None else 0) + 1
 
 
 def append_session_message(
@@ -185,14 +126,11 @@ def append_session_message(
 
 
 def delete_session_message_and_invalidate(ctx, message_id: str) -> Dict[str, Any]:
-    """Deletes a message from `chat_messages` and invalidates any cold compaction blocks at or after that message."""
+    """Deletes a message from `chat_messages` and invalidates overlapping cold compaction blocks without rewinding session state or committing."""
     m_row = ctx.db.execute("SELECT session_id, seq FROM chat_messages WHERE message_id=?", (message_id,)).fetchone()
     session_id = m_row["session_id"] if m_row else None
-    max_row = ctx.db.execute("SELECT MAX(seq) as max_seq FROM chat_messages WHERE session_id=?", (session_id,)).fetchone() if session_id else None
-    was_latest = bool(m_row and max_row and int(m_row["seq"] or 0) >= int(max_row["max_seq"] or 0))
-    if was_latest:
-        return rewind_session_to_message(ctx, message_id=message_id, session_id=session_id)
-    ctx.db.delete("chat_messages", "message_id", message_id)
+    # Plain execute, never ctx.db.delete(): the wrapper commits, which would end the settlement's transaction here.
+    ctx.db.execute("DELETE FROM chat_messages WHERE message_id=?", (message_id,))
     if session_id:
         s_row = ctx.db.execute("SELECT compacted_view_json FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
         c_view = None
@@ -224,7 +162,6 @@ def delete_session_message_and_invalidate(ctx, message_id: str) -> Dict[str, Any
                         f"UPDATE chat_messages SET compacted_into_id='' WHERE session_id=? AND message_id IN ({ph})",
                         (session_id, *released_ids),
                     )
-        ctx.db.commit()
     return {"status": "success", "deleted": message_id}
 
 
@@ -387,7 +324,6 @@ def rewind_session_to_message(ctx, message_id: Optional[str] = None, session_id:
             session_id,
         ),
     )
-    ctx.db.commit()
 
     restored_mode = str(target_snap.get("mode") or "auto")
     restored_routine_id = str(target_snap.get("routine_id") or "workspace_turn")
@@ -408,11 +344,67 @@ def rewind_session_to_message(ctx, message_id: Optional[str] = None, session_id:
     }
 
 
+def get_session_row(ctx, session_id: str) -> Optional[Dict[str, Any]]:
+    """Reads a single chat_sessions row as a dict (or None if absent) without committing."""
+    if not session_id:
+        return None
+    row = ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_all_recorded_session_transactions(ctx) -> set:
+    """Returns all transaction_ids currently recorded on chat_sessions.last_transaction_id across the workspace."""
+    recorded = set()
+    rows = ctx.db.execute(
+        "SELECT last_transaction_id FROM chat_sessions WHERE COALESCE(last_transaction_id, '') != ''"
+    ).fetchall()
+    for r in rows:
+        for tid in str(r["last_transaction_id"] or "").split(","):
+            if tid.strip():
+                recorded.add(tid.strip())
+    return recorded
+
+
+def find_unsettled_bridge_commit(
+    ctx,
+    *,
+    since_ts: float,
+    tracked_files: set,
+    excluded_tx_ids: set,
+) -> Tuple[Optional[str], List[str]]:
+    """Queries bridge_ledger for the newest committed transaction since `since_ts` touching `tracked_files` and not in `excluded_tx_ids`."""
+    if not tracked_files:
+        return None, []
+    try:
+        bridge_db = ctx.get_db("bridge")
+        rows = bridge_db.execute(
+            "SELECT transaction_id, filepath FROM bridge_ledger WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 40",
+            (since_ts,),
+        ).fetchall()
+    except Exception:
+        return None, []
+
+    missed_tx_id: Optional[str] = None
+    missed_files: List[str] = []
+    for r in rows:
+        tx_id = str(r["transaction_id"] or "").strip()
+        fp = str(r["filepath"] or "").strip()
+        if not tx_id or tx_id.startswith("tx_rev_") or tx_id in excluded_tx_ids:
+            continue
+        if fp in tracked_files:
+            if missed_tx_id is None:
+                missed_tx_id = tx_id
+            if tx_id == missed_tx_id and fp not in missed_files:
+                missed_files.append(fp)
+    return missed_tx_id, missed_files
+
+
 def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:
-    """Hydrates canonical messages, compaction tiers, working set, token metrics, and budget ledger for a session."""
+    """Hydrates canonical messages (ordered by seq), compaction tiers, working set, token metrics, and budget ledger for a session."""
+    s_row = get_session_row(ctx, session_id)
     cursor = ctx.db.execute(
         "SELECT message_id, session_id, seq, role, content, receipt, transaction_id, compacted_into_id, timestamp, turn_index, context_hashes_json "
-        "FROM chat_messages WHERE session_id=? ORDER BY timestamp ASC",
+        "FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
         (session_id,),
     )
     messages = []
@@ -443,7 +435,6 @@ def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:
             m["receipt"] = build_message_receipt(m.get("role") or "user", m.get("content") or "", m.get("transaction_id"))
         m["compaction_tier"] = "hot" if idx_m >= max(0, total_msgs - 4) else ("warm" if idx_m >= max(0, total_msgs - 12) else "cold")
 
-    s_row = ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
     working_set: List[Dict[str, Any]] = []
     token_ledger: Dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "saved_by_slicing": 0}
     compacted_view: Dict[str, Any] = {"compacted_up_to_seq": 0, "blocks": []}
@@ -524,28 +515,6 @@ def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:
     }
 
 
-def capture_turn_context_hashes(ctx, uris: List[str], limit: int = 64) -> Dict[str, Optional[str]]:
-    """Records the content hash of each file a turn worked with, as it stood when the turn ended."""
-    hashes: Dict[str, Optional[str]] = {}
-    for raw in uris or []:
-        if len(hashes) >= limit:
-            break
-        if not raw:
-            continue
-        try:
-            uri = str(InSetuURI(raw))
-        except Exception:
-            continue
-        if uri in hashes or not uri.startswith(("vfs://", "ctx://")):
-            continue
-        try:
-            content = ctx.vfs.read(uri)
-        except Exception:
-            content = None
-        hashes[uri] = compute_vfs_sha256(content) if content is not None else None
-    return hashes
-
-
 def compact_session_history(
     ctx,
     session_id: str,
@@ -603,12 +572,6 @@ def compact_session_history(
         msg_ids = [m["message_id"] for m in uncompacted_cold]
         blocks.append({"summary_id": sum_id, "seq_range": [seq_start, seq_end], "message_ids": msg_ids, "mode": compaction_mode, "summary_text": block_summary_text})
         watermark_seq = seq_end
-        try:
-            ph = ",".join(["?"] * len(msg_ids))
-            ctx.db.execute(f"UPDATE chat_messages SET compacted_into_id=? WHERE session_id=? AND message_id IN ({ph})", (sum_id, session_id, *msg_ids))
-            ctx.db.commit()
-        except Exception:
-            pass
 
     updated_summary = "\n".join(
         f"[Turns {b.get('seq_range', [0, 0])[0]}..{b.get('seq_range', [0, 0])[1]} · {', '.join((b.get('message_ids') or [])[:4])}]: {b.get('summary_text', '')}"
@@ -627,6 +590,178 @@ def compact_session_history(
     for hm in hot_slice:
         compacted_history.append({"role": hm["role"], "content": f"[Turn #{hm['seq']} · {hm['message_id']}]\n{hm['content']}"})
     return compacted_history, updated_summary, {"compacted_up_to_seq": watermark_seq, "blocks": blocks}
+
+
+@contextmanager
+def session_transaction(ctx):
+    """Owns a single BEGIN IMMEDIATE transaction on the agent database, committing on exit and refusing nested transactions."""
+    raw_conn = _get_agent_raw_conn(ctx)
+    if raw_conn.in_transaction:
+        raise RuntimeError(
+            "Cannot begin session_transaction: agent database connection already has an open transaction."
+        )
+    raw_conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield ctx
+        raw_conn.commit()
+    except Exception:
+        raw_conn.rollback()
+        raise
+
+
+def create_session_record(ctx, session_id: str, title: str, updated_at: Optional[float] = None) -> Dict[str, Any]:
+    """Inserts a new chat_sessions row without committing."""
+    ts = float(updated_at if updated_at is not None else time.time())
+    ctx.db.execute(
+        "INSERT INTO chat_sessions (session_id, title, updated_at, seq_counter, archived) VALUES (?, ?, ?, 0, 0)",
+        (session_id, title, ts),
+    )
+    return {"session_id": session_id, "title": title, "updated_at": ts}
+
+
+def rename_session_record(ctx, session_id: str, title: str, updated_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Updates chat_sessions.title for session_id without committing."""
+    row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
+    if not row:
+        return None
+    ts = float(updated_at if updated_at is not None else time.time())
+    ctx.db.execute("UPDATE chat_sessions SET title=?, updated_at=? WHERE session_id=?", (title, ts, session_id))
+    return {"session_id": session_id, "title": title, "updated_at": ts}
+
+
+def archive_session_record(ctx, session_id: str, archived: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+    """Toggles or sets chat_sessions.archived for session_id without committing."""
+    row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
+    if not row:
+        return None
+    target_archived = 1 if (not bool(row.get("archived")) if archived is None else bool(archived)) else 0
+    ctx.db.execute("UPDATE chat_sessions SET archived=? WHERE session_id=?", (target_archived, session_id))
+    return {"session_id": session_id, "archived": target_archived}
+
+
+def delete_session_record(ctx, session_id: str) -> Dict[str, Any]:
+    """Deletes a chat session and all its messages without committing."""
+    # Plain execute, never ctx.db.delete(): the wrapper commits after each call, so the messages would be gone
+    # (committed) even if deleting the session row then failed.
+    ctx.db.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
+    ctx.db.execute("DELETE FROM chat_sessions WHERE session_id=?", (session_id,))
+    return {"status": "success", "deleted": session_id}
+
+
+def update_session_title(ctx, session_id: str, title: str) -> None:
+    """Updates only chat_sessions.title without committing."""
+    update_session_fields(ctx, session_id, {"title": title})
+
+
+def set_session_active_job(
+    ctx,
+    session_id: str,
+    job_id: str,
+    *,
+    updated_at: Optional[float] = None,
+    clear_checkpoint: bool = False,
+    expected_current: Optional[str] = None,
+) -> None:
+    """Records active_job_id (optionally guarded by expected_current to avoid clobbering fast-settling workers) without committing."""
+    ts = float(updated_at if updated_at is not None else time.time())
+    if expected_current is not None:
+        if clear_checkpoint:
+            ctx.db.execute(
+                "UPDATE chat_sessions SET active_job_id=?, updated_at=?, checkpoint_json='null' WHERE session_id=? AND active_job_id=?",
+                (job_id, ts, session_id, expected_current),
+            )
+        else:
+            ctx.db.execute(
+                "UPDATE chat_sessions SET active_job_id=?, updated_at=? WHERE session_id=? AND active_job_id=?",
+                (job_id, ts, session_id, expected_current),
+            )
+        return
+    fields: Dict[str, Any] = {"updated_at": ts, "active_job_id": job_id}
+    if clear_checkpoint:
+        fields["checkpoint_json"] = "null"
+    update_session_fields(ctx, session_id, fields)
+
+
+def clear_session_active_job(ctx, session_id: str, *, clear_checkpoint: bool = False) -> None:
+    """Clears active_job_id (and optionally checkpoint_json) on chat_sessions without committing."""
+    fields: Dict[str, Any] = {"active_job_id": None}
+    if clear_checkpoint:
+        fields["checkpoint_json"] = "null"
+    update_session_fields(ctx, session_id, fields)
+
+
+def set_session_token_ledger(ctx, session_id: str, token_ledger: Dict[str, Any]) -> None:
+    """Writes chat_sessions.token_ledger_json without committing."""
+    update_session_fields(ctx, session_id, {"token_ledger_json": json.dumps(token_ledger)})
+
+
+def set_session_last_transaction(ctx, session_id: str, transaction_id: Optional[str], updated_at: Optional[float] = None) -> None:
+    """Updates chat_sessions.last_transaction_id without committing."""
+    update_session_fields(ctx, session_id, {"last_transaction_id": transaction_id, "updated_at": float(updated_at if updated_at is not None else time.time())})
+
+
+def set_session_plan_state(
+    ctx,
+    session_id: str,
+    active_plan: Optional[Dict[str, Any]],
+    *,
+    plan_path: Optional[str] = None,
+    working_set: Optional[List[Dict[str, Any]]] = None,
+    updated_at: Optional[float] = None,
+) -> None:
+    """Updates chat_sessions.active_plan_json (and optional active_plan_path/working_set_json) without committing."""
+    fields: Dict[str, Any] = {
+        "active_plan_json": json.dumps(active_plan) if (isinstance(active_plan, dict) and active_plan.get("tasks")) else "{}",
+        "updated_at": float(updated_at if updated_at is not None else time.time()),
+    }
+    if plan_path is not None:
+        fields["active_plan_path"] = plan_path
+    if working_set is not None:
+        fields["working_set_json"] = json.dumps(working_set)
+    update_session_fields(ctx, session_id, fields)
+
+
+def save_session_checkpoint(ctx, session_id: str, checkpoint: Optional[Dict[str, Any]], updated_at: Optional[float] = None) -> None:
+    """Writes chat_sessions.checkpoint_json and clears active_job_id without committing."""
+    update_session_fields(ctx, session_id, {
+        "active_job_id": None,
+        "checkpoint_json": json.dumps(checkpoint) if checkpoint is not None else "null",
+        "updated_at": float(updated_at if updated_at is not None else time.time()),
+    })
+
+
+def clear_session_checkpoint(ctx, session_id: str, updated_at: Optional[float] = None) -> None:
+    """Clears chat_sessions.checkpoint_json without committing."""
+    update_session_fields(ctx, session_id, {"checkpoint_json": "null", "updated_at": float(updated_at if updated_at is not None else time.time())})
+
+
+def mark_messages_compacted(ctx, session_id: str, compacted_view: Optional[Dict[str, Any]]) -> None:
+    """Updates chat_messages.compacted_into_id for all blocks in compacted_view without committing."""
+    if not isinstance(compacted_view, dict):
+        return
+    for block in (compacted_view.get("blocks") or []):
+        if not isinstance(block, dict):
+            continue
+        sum_id = str(block.get("summary_id") or "").strip()
+        msg_ids = [str(m) for m in (block.get("message_ids") or []) if m]
+        if sum_id and msg_ids:
+            ph = ",".join(["?"] * len(msg_ids))
+            ctx.db.execute(
+                f"UPDATE chat_messages SET compacted_into_id=? WHERE session_id=? AND message_id IN ({ph})",
+                (sum_id, session_id, *msg_ids),
+            )
+
+
+def update_session_fields(ctx, session_id: str, fields: Dict[str, Any]) -> None:
+    """Updates a validated subset of columns on chat_sessions without committing."""
+    if not fields:
+        return
+    invalid = set(fields.keys()) - _ALLOWED_SESSION_COLUMNS
+    if invalid:
+        raise ValueError(f"Unknown chat_sessions column(s): {sorted(invalid)}")
+    assignments = ", ".join(f"{col}=?" for col in fields.keys())
+    values = list(fields.values()) + [session_id]
+    ctx.db.execute(f"UPDATE chat_sessions SET {assignments} WHERE session_id=?", tuple(values))
 
 
 

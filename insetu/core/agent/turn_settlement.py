@@ -1,0 +1,782 @@
+"""
+insetu.core.agent.turn_settlement
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Atomic turn settlement coordinator composing `session_ledger` SQL writers and
+`plan_ledger` pure plan reductions. Holds zero SQL writes and zero `ctx.db.commit()`
+calls; every settlement runs in exactly one `session_ledger.session_transaction(ctx)`.
+"""
+
+import json
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from insetu.core.agent import session_ledger
+from insetu.core.agent.plan_ledger import (
+    apply_task_manage_to_plan,
+    build_promoted_plan_state,
+    partition_turn_task_directives,
+    reconcile_plan_file_ticks_on_disk,
+)
+from insetu.core.agent.working_set import reconcile_working_set_ttl
+from insetu.core.bridge.parser import strip_yomama_blocks_keep_prose
+from insetu.core.gather.context_assemble import (
+    compile_query_quickpack,
+    record_affinity_interaction,
+)
+
+
+def _best_effort_tick_plan_files(
+    ctx,
+    plan_obj: Optional[Dict[str, Any]],
+    *,
+    fallback_filepath: str = "",
+    files_to_tick: Optional[List[Tuple[str, str, Optional[str]]]] = None,
+) -> None:
+    """Applies post-commit Markdown plan ticks; failures leave active_plan_json authoritative for next settlement."""
+    try:
+        reconcile_plan_file_ticks_on_disk(
+            ctx,
+            plan_obj,
+            fallback_filepath=fallback_filepath,
+            files_to_tick=files_to_tick,
+        )
+    except Exception:
+        pass
+
+
+def _parse_json_field(row: Any, key: str, default: Any) -> Any:
+    """Safely decodes a JSON column from a chat_sessions row, returning a copy of `default` on missing/invalid JSON."""
+    raw = row.get(key) if row else None
+    if not raw:
+        return dict(default) if isinstance(default, dict) else (list(default) if isinstance(default, list) else default)
+    try:
+        val = json.loads(raw)
+        if type(val) is type(default):
+            return val
+    except Exception:
+        pass
+    return dict(default) if isinstance(default, dict) else (list(default) if isinstance(default, list) else default)
+
+
+def _rotate_ws_for_next_task(
+    ws: List[Dict[str, Any]],
+    next_task: Optional[Dict[str, Any]],
+    ws_fn=None,
+) -> List[Dict[str, Any]]:
+    """Rotates the session working set to pin `next_task['targets']` when a plan step advances."""
+    fn = ws_fn or reconcile_working_set_ttl
+    if next_task and next_task.get("targets") and callable(fn):
+        return fn(ws, active_plan_targets=list(next_task["targets"]), advance_turn_age=False)
+    return ws
+
+
+def _best_effort_record_affinity(ctx, files_list: List[str], interaction_type: str, weight: float) -> None:
+    """Records Hebbian affinity edges post-commit on a best-effort basis."""
+    if len(files_list) < 2:
+        return
+    try:
+        record_affinity_interaction(ctx, files_list, interaction_type=interaction_type, weight=weight)
+    except Exception:
+        pass
+
+
+def _apply_commit_to_plan(
+    plan_obj: Optional[Dict[str, Any]],
+    tx_id: str,
+    *,
+    auto_complete: bool,
+    fallback_filepath: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]], List[Tuple[str, str, Optional[str]]]]:
+    """Shared plan-state transition when a Bridge transaction commits (stage_commit vs. auto-complete)."""
+    if not (isinstance(plan_obj, dict) and plan_obj.get("tasks") and plan_obj.get("active_task_id")):
+        return plan_obj, None, None, []
+    act_id = plan_obj["active_task_id"]
+    ops = [{"op": "complete" if auto_complete else "stage_commit", "task_id": act_id, "transaction_id": tx_id}]
+    next_plan, completed_t, next_task, ticks = apply_task_manage_to_plan(
+        plan_obj, ops, default_tx_id=tx_id, fallback_filepath=fallback_filepath
+    )
+    return (next_plan if next_plan is not None else plan_obj), completed_t, next_task, ticks
+
+
+def settle_completed_turn(
+    ctx,
+    *,
+    session_id: Optional[str],
+    s_row: Any,
+    user_prompt: str,
+    mode: str,
+    attached_files: Optional[List[str]],
+    read_only_files: Optional[List[str]],
+    existing_ws_list: List[Dict[str, Any]],
+    existing_web_chat_state: Dict[str, Any],
+    updated_summary: str,
+    updated_compacted_view: Dict[str, Any],
+    routine_result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction."""
+    full_response = routine_result.get("response") or ""
+    raw_full_response = routine_result.get("raw_response") or full_response
+    all_tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
+    tx_id = ",".join(all_tx_ids) if all_tx_ids else None
+    now = time.time()
+    env = routine_result.get("envelope")
+    pinned_final = list((env.editable_files if env is not None else None) or attached_files or [])
+    readonly_final = list((env.readonly_files if env is not None else None) or read_only_files or [])
+    committed_list = list(routine_result.get("committed_files") or [])
+    turn_context_uris = pinned_final + readonly_final + committed_list
+    turn_tok_map = dict((env.file_token_map if env is not None else {}) or {})
+    fetch_ctx_state = (env.get_node("fetch_context") if env is not None else None) or {}
+    ctx_est_tok = int(fetch_ctx_state.get("total_tokens_estimated") or 0)
+    auto_complete = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
+    ops_to_apply, staged_tm_for_ui, cleaned_unapplied = partition_turn_task_directives(
+        routine_result.get("unapplied_patches") or raw_full_response or "",
+        preset_actions=(env.staged_task_actions if env is not None else None),
+        auto_complete=auto_complete,
+    )
+
+    active_plan_final: Optional[Dict[str, Any]] = None
+    fallback_plan_path = ""
+    files_to_tick: List[Tuple[str, str, Optional[str]]] = []
+    appended = None
+    session_deleted_mid_turn = False
+
+    with session_ledger.session_transaction(ctx):
+        live_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
+        if session_id and s_row is not None and live_row is None:
+            session_deleted_mid_turn = True
+        else:
+            effective_row = live_row if live_row is not None else s_row
+            base_ws = _parse_json_field(live_row, "working_set_json", []) if (live_row is not None and live_row.get("working_set_json")) else existing_ws_list
+            surviving_ws = reconcile_working_set_ttl(
+                base_ws,
+                pinned_this_turn=pinned_final,
+                user_pinned_uris=list(attached_files or []),
+                referenced_this_turn=readonly_final,
+                committed_this_turn=committed_list,
+                advance_turn_age=True,
+            )
+            for ws_item in surviving_ws:
+                fp_ws = ws_item.get("filepath")
+                if fp_ws and fp_ws in turn_tok_map:
+                    ws_item["tokens"] = int(turn_tok_map[fp_ws])
+
+            token_ledger = {"prompt_tokens": 0, "completion_tokens": 0, "saved_by_slicing": 0}
+            token_ledger.update(_parse_json_field(effective_row, "token_ledger_json", {}))
+            token_ledger["prompt_tokens"] = int(token_ledger.get("prompt_tokens", 0)) + max(1, (len(user_prompt or "") // 4) + ctx_est_tok)
+            token_ledger["completion_tokens"] = int(token_ledger.get("completion_tokens", 0)) + max(1, len(raw_full_response or "") // 4)
+            token_ledger["saved_by_slicing"] = int(token_ledger.get("saved_by_slicing", 0)) + int(fetch_ctx_state.get("saved_by_slicing_tokens") or 0)
+            if turn_tok_map:
+                token_ledger["file_token_map"] = {**(token_ledger.get("file_token_map") or {}), **turn_tok_map}
+            if env is not None and env.budget_limit_usd:
+                existing_limit = float(token_ledger.get("budget_limit_usd") or 0.0)
+                token_ledger["budget_limit_usd"] = max(existing_limit, float(env.budget_limit_usd))
+            if env is not None and env.budget_step_usd and not token_ledger.get("budget_step_usd"):
+                token_ledger["budget_step_usd"] = float(env.budget_step_usd)
+
+            live_wc_state = _parse_json_field(live_row, "web_chat_state_json", {}) if live_row is not None else existing_web_chat_state
+            effective_wc_state = live_wc_state if live_wc_state else existing_web_chat_state
+            ratified_hashes = (
+                (env.staged_sent_hashes if env is not None else None)
+                or (env.sent_hashes if env is not None else None)
+                or effective_wc_state.get("sent_hashes")
+                or {}
+            )
+            final_wc_state = json.dumps({
+                "window_mode": (env.web_chat_window_mode if env is not None else None) or effective_wc_state.get("window_mode") or "same_window",
+                "sent_hashes": ratified_hashes,
+            })
+
+            live_plan = _parse_json_field(effective_row, "active_plan_json", {})
+            raw_env_plan = env.active_plan if env is not None else None
+            if isinstance(raw_env_plan, dict) and raw_env_plan.get("tasks"):
+                active_plan_final = dict(raw_env_plan)
+                if live_plan.get("plan_filepath") and not active_plan_final.get("plan_filepath"):
+                    active_plan_final["plan_filepath"] = live_plan["plan_filepath"]
+                    active_plan_final["is_ephemeral"] = False
+                    active_plan_final["recommend_file_upgrade"] = False
+            else:
+                active_plan_final = live_plan if live_plan.get("tasks") else None
+
+            fallback_plan_path = str((effective_row.get("active_plan_path") if effective_row else "") or "")
+            default_tx = tx_id or str((effective_row.get("last_transaction_id") if effective_row else "") or "").strip() or None
+            completed_by_tm = None
+            if ops_to_apply and session_id:
+                reduced_plan, completed_by_tm, next_task, tm_ticks = apply_task_manage_to_plan(
+                    active_plan_final,
+                    ops_to_apply,
+                    default_tx_id=default_tx,
+                    fallback_filepath=fallback_plan_path,
+                )
+                if reduced_plan is not None:
+                    active_plan_final = reduced_plan
+                    files_to_tick.extend(tm_ticks)
+                    surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_task)
+
+            if tx_id and completed_by_tm is None:
+                active_plan_final, _, next_after_tx, tx_ticks = _apply_commit_to_plan(
+                    active_plan_final, tx_id, auto_complete=auto_complete, fallback_filepath=fallback_plan_path
+                )
+                files_to_tick.extend(tx_ticks)
+                if auto_complete:
+                    surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_after_tx)
+
+            asst_snapshot = {
+                "mode": routine_result.get("mode", mode),
+                "routine_id": routine_result.get("routine_id") or (env.routine_id if env is not None else "workspace_turn"),
+                "working_set": surviving_ws,
+                "active_plan": active_plan_final,
+                "sent_hashes": ratified_hashes,
+                "execution_trace": (env.execution_trace if env is not None else []) or [],
+            }
+            session_fields: Dict[str, Any] = {
+                "active_job_id": None,
+                "updated_at": now,
+                "working_set_json": json.dumps(surviving_ws),
+                "summary": updated_summary,
+                "compacted_view_json": json.dumps(updated_compacted_view),
+                "web_chat_state_json": final_wc_state,
+                "checkpoint_json": "null",
+                "token_ledger_json": json.dumps(token_ledger),
+                "active_plan_json": json.dumps(active_plan_final) if (isinstance(active_plan_final, dict) and active_plan_final.get("tasks")) else "{}",
+            }
+            if tx_id:
+                session_fields["last_transaction_id"] = tx_id
+
+            if session_id:
+                session_ledger.update_session_fields(ctx, session_id, session_fields)
+                session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
+            appended = session_ledger.append_session_message(
+                ctx,
+                session_id or "default",
+                "assistant",
+                full_response,
+                raw_content=raw_full_response,
+                transaction_id=tx_id,
+                committed_files=committed_list,
+                context_uris=turn_context_uris,
+                envelope_snapshot=asst_snapshot,
+                now=now,
+            )
+
+    if session_deleted_mid_turn:
+        return {
+            "message": "Session deleted during turn execution; settlement skipped.",
+            "artifact": {
+                "message_id": "",
+                "response": full_response,
+                "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
+                "task_manage_actions": staged_tm_for_ui,
+                "task_actions": staged_tm_for_ui,
+                "mode": routine_result.get("mode", mode),
+                "effective_intent": routine_result.get("effective_intent"),
+                "transaction_id": routine_result.get("transaction_id"),
+                "transaction_ids": all_tx_ids,
+                "committed_files": committed_list,
+                "execution_trace": (env.execution_trace if env is not None else []) or [],
+                "file_token_map": turn_tok_map,
+                "active_plan": None,
+            },
+        }
+
+    asst_msg_id = appended["message_id"] if appended else f"msg_{int(now)}"
+    _best_effort_tick_plan_files(ctx, active_plan_final, fallback_filepath=fallback_plan_path, files_to_tick=files_to_tick)
+    _best_effort_record_affinity(ctx, committed_list, interaction_type="commit", weight=3.0)
+    if attached_files:
+        _best_effort_record_affinity(ctx, list(attached_files), interaction_type="pin", weight=2.0)
+
+    return {
+        "message": "Turn complete.",
+        "artifact": {
+            "message_id": asst_msg_id,
+            "response": full_response,
+            "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
+            "task_manage_actions": staged_tm_for_ui,
+            "task_actions": staged_tm_for_ui,
+            "mode": routine_result.get("mode", mode),
+            "effective_intent": routine_result.get("effective_intent"),
+            "transaction_id": routine_result.get("transaction_id"),
+            "transaction_ids": all_tx_ids,
+            "committed_files": committed_list,
+            "execution_trace": (env.execution_trace if env is not None else []) or [],
+            "file_token_map": turn_tok_map,
+            "active_plan": active_plan_final,
+        },
+    }
+
+
+def settle_paused_turn(
+    ctx,
+    *,
+    session_id: Optional[str],
+    routine_id: str,
+    routine_result: Dict[str, Any],
+    existing_ws_list: Optional[List[Dict[str, Any]]] = None,
+    existing_web_chat_state: Optional[Dict[str, Any]] = None,
+    attached_files: Optional[List[str]] = None,
+    read_only_files: Optional[List[str]] = None,
+    updated_summary: str = "",
+    updated_compacted_view: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction."""
+    now = time.time()
+    if routine_result.get("status") == "paused_for_budget":
+        checkpoint = routine_result.get("checkpoint") or {}
+        with session_ledger.session_transaction(ctx):
+            if session_id:
+                if updated_summary or updated_compacted_view:
+                    session_ledger.update_session_fields(
+                        ctx,
+                        session_id,
+                        {
+                            "summary": updated_summary,
+                            "compacted_view_json": json.dumps(updated_compacted_view or {}),
+                        },
+                    )
+                    session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
+                session_ledger.save_session_checkpoint(ctx, session_id, checkpoint, updated_at=now)
+        return {
+            "message": routine_result.get("message", "Paused for execution budget checkpoint."),
+            "artifact": {
+                "session_id": session_id,
+                "routine_id": routine_result.get("routine_id", routine_id),
+                "status": "paused_for_budget",
+                "checkpoint": checkpoint,
+                "wavefront_index": routine_result.get("wavefront_index", 0),
+            },
+        }
+
+    env = routine_result.get("envelope")
+    pinned_turn = list((env.editable_files if env is not None else None) or attached_files or [])
+    readonly_turn = list((env.readonly_files if env is not None else None) or read_only_files or [])
+    const_turn = list(env.constitution_files if env is not None else [])
+    paused_ws = reconcile_working_set_ttl(
+        existing_ws_list or [],
+        pinned_this_turn=pinned_turn,
+        user_pinned_uris=list(attached_files or []),
+        referenced_this_turn=readonly_turn,
+        advance_turn_age=False,
+    )
+    wc_state = existing_web_chat_state or {}
+    next_wc_state = {
+        "window_mode": (env.web_chat_window_mode if env is not None else None) or wc_state.get("window_mode") or "same_window",
+        "sent_hashes": (env.sent_hashes if env is not None else None) or wc_state.get("sent_hashes") or {},
+    }
+    paused_cp_dict = routine_result.get("checkpoint") or {
+        "status": "paused_for_user",
+        "routine_id": routine_result.get("routine_id", routine_id),
+        "routine_title": routine_result.get("routine_title"),
+        "pending_handoff": routine_result.get("pending_handoff"),
+        "wavefronts": routine_result.get("wavefronts", []),
+    }
+    active_plan_obj = env.active_plan if env is not None else None
+    with session_ledger.session_transaction(ctx):
+        if session_id:
+            s_row_p = session_ledger.get_session_row(ctx, session_id)
+            p_ledger: Dict[str, Any] = _parse_json_field(s_row_p, "token_ledger_json", {})
+            # Same rule as settle_completed_turn: a ceiling raised mid-turn (the budget ratchet) is never lowered back
+            # to the envelope's older value, and an existing step is kept.
+            if env is not None and env.budget_limit_usd:
+                existing_limit = float(p_ledger.get("budget_limit_usd") or 0.0)
+                p_ledger["budget_limit_usd"] = max(existing_limit, float(env.budget_limit_usd))
+            if env is not None and env.budget_step_usd and not p_ledger.get("budget_step_usd"):
+                p_ledger["budget_step_usd"] = float(env.budget_step_usd)
+            pause_fields: Dict[str, Any] = {
+                "updated_at": now,
+                "working_set_json": json.dumps(paused_ws),
+                "summary": updated_summary,
+                "compacted_view_json": json.dumps(updated_compacted_view or {}),
+                "web_chat_state_json": json.dumps(next_wc_state),
+                "token_ledger_json": json.dumps(p_ledger),
+            }
+            if isinstance(active_plan_obj, dict) and active_plan_obj.get("tasks"):
+                pause_fields["active_plan_json"] = json.dumps(active_plan_obj)
+            session_ledger.update_session_fields(ctx, session_id, pause_fields)
+            session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
+            session_ledger.save_session_checkpoint(ctx, session_id, paused_cp_dict, updated_at=now)
+
+    return {
+        "message": "Routine paused for Web-Chat handoff.",
+        "artifact": {
+            "session_id": session_id,
+            "routine_id": routine_result.get("routine_id", routine_id),
+            "status": "paused_for_user",
+            "user_prompt": (env.user_prompt if env is not None else "") or "",
+            "pending_handoff": routine_result.get("pending_handoff"),
+            "wavefronts": routine_result.get("wavefronts", []),
+            "attached_files": pinned_turn,
+            "read_only_files": readonly_turn,
+            "constitution_files": const_turn,
+            "execution_trace": (env.execution_trace if env is not None else []) or [],
+            "file_token_map": (env.file_token_map if env is not None else {}) or {},
+            "active_plan": active_plan_obj,
+        },
+    }
+
+
+def settle_ingested_reply(
+    ctx,
+    *,
+    session_id: str,
+    role: str,
+    raw_text: str,
+) -> Dict[str, Any]:
+    """Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction."""
+    quickpack_info = compile_query_quickpack(ctx, raw_text)
+    auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
+    ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(raw_text, auto_complete=auto_comp)
+    clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
+
+    fallback_path = ""
+    auto_applied_plan = None
+    files_to_tick: List[Tuple[str, str, Optional[str]]] = []
+    appended = None
+
+    if session_id and (ops_to_apply or clean_prose):
+        with session_ledger.session_transaction(ctx):
+            if ops_to_apply:
+                s_row = session_ledger.get_session_row(ctx, session_id)
+                if s_row:
+                    fallback_path = str(s_row.get("active_plan_path") or "")
+                    plan_obj = _parse_json_field(s_row, "active_plan_json", {})
+                    next_plan, _, next_task, files_to_tick = apply_task_manage_to_plan(
+                        plan_obj,
+                        ops_to_apply,
+                        default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
+                        fallback_filepath=fallback_path,
+                    )
+                    if next_plan is not None:
+                        auto_applied_plan = next_plan
+                        existing_ws = _parse_json_field(s_row, "working_set_json", [])
+                        updated_ws = _rotate_ws_for_next_task(existing_ws, next_task)
+                        session_ledger.set_session_plan_state(ctx, session_id, auto_applied_plan, working_set=updated_ws)
+            if clean_prose:
+                appended = session_ledger.append_session_message(ctx, session_id, role, clean_prose, raw_content=raw_text)
+                if appended:
+                    session_ledger.clear_session_checkpoint(ctx, session_id, updated_at=appended["timestamp"])
+
+    common_egress = {
+        "quickpack": quickpack_info,
+        "task_actions": staged_for_ui,
+        "task_manage_actions": staged_for_ui,
+        "cleaned_patch_text": cleaned_patch_text,
+        "unapplied_patches": cleaned_patch_text,
+        "active_plan": auto_applied_plan,
+    }
+
+    if auto_applied_plan is not None:
+        _best_effort_tick_plan_files(ctx, auto_applied_plan, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
+
+    if not clean_prose or not session_id:
+        return {
+            "status": "success" if (quickpack_info or staged_for_ui or auto_applied_plan) else "skipped",
+            "content": "",
+            **common_egress,
+            "reason": "No conversational prose outside patch/query blocks.",
+        }
+    if not appended:
+        return {"status": "skipped", "content": "", **common_egress}
+    return {
+        "status": "success",
+        "message_id": appended["message_id"],
+        "seq": appended["seq"],
+        "content": appended["content"],
+        "receipt": appended["receipt"],
+        **common_egress,
+        "timestamp": appended["timestamp"],
+    }
+
+
+def settle_undo(
+    ctx,
+    *,
+    session_id: Optional[str],
+    transaction_id: str,
+    revert_result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Atomically appends the undo receipt message and clears last_transaction_id in one DB transaction."""
+    if session_id:
+        now = time.time()
+        rev_content = f"⏪ Reverted transaction `{transaction_id}`: {revert_result.get('message', 'Files restored.')}"
+        with session_ledger.session_transaction(ctx):
+            session_ledger.append_session_message(ctx, session_id, "assistant", rev_content, now=now)
+            session_ledger.set_session_last_transaction(ctx, session_id, None, updated_at=now)
+    return {"status": "success", "transaction_id": transaction_id, "revert": revert_result}
+
+
+def settle_committed_transaction(
+    ctx,
+    session_id: Optional[str],
+    transaction_id: Optional[str],
+    committed_files: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Atomically records a committed Bridge transaction (last_transaction_id, working-set TTL, and plan stage/advance) in one DB transaction."""
+    clean_sid, clean_tx = str(session_id or "").strip(), str(transaction_id or "").strip()
+    if not clean_sid or not clean_tx:
+        return {"status": "noop"}
+
+    files_list = list(committed_files or [])
+    auto_complete = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
+    plan_obj: Optional[Dict[str, Any]] = None
+    fallback_path = ""
+    files_to_tick: List[Tuple[str, str, Optional[str]]] = []
+    next_task = None
+    auto_advanced = False
+
+    with session_ledger.session_transaction(ctx):
+        s_row = session_ledger.get_session_row(ctx, clean_sid)
+        if not s_row:
+            return {"status": "noop"}
+        existing_ws = _parse_json_field(s_row, "working_set_json", [])
+        updated_ws = reconcile_working_set_ttl(
+            existing_ws, committed_this_turn=files_list, advance_turn_age=False
+        )
+        loaded_plan = _parse_json_field(s_row, "active_plan_json", {})
+        plan_obj = loaded_plan if loaded_plan else None
+
+        fallback_path = str(s_row.get("active_plan_path") or "")
+        plan_obj, completed_t, next_task, files_to_tick = _apply_commit_to_plan(
+            plan_obj, clean_tx, auto_complete=auto_complete, fallback_filepath=fallback_path
+        )
+        auto_advanced = bool(auto_complete and completed_t is not None)
+        if auto_advanced:
+            updated_ws = _rotate_ws_for_next_task(updated_ws, next_task)
+
+        now = time.time()
+        session_ledger.set_session_last_transaction(ctx, clean_sid, clean_tx, updated_at=now)
+        if isinstance(plan_obj, dict) and plan_obj.get("tasks"):
+            session_ledger.set_session_plan_state(ctx, clean_sid, plan_obj, working_set=updated_ws, updated_at=now)
+        else:
+            session_ledger.update_session_fields(
+                ctx, clean_sid, {"working_set_json": json.dumps(updated_ws), "updated_at": now}
+            )
+
+    _best_effort_tick_plan_files(ctx, plan_obj, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
+    _best_effort_record_affinity(ctx, files_list, interaction_type="commit", weight=3.0)
+
+    return {
+        "status": "success",
+        "session_id": clean_sid,
+        "transaction_id": clean_tx,
+        "active_plan": plan_obj,
+        "auto_advanced": auto_advanced,
+        "next_task": next_task,
+    }
+
+
+def settle_plan_task_action(
+    ctx,
+    *,
+    session_id: str,
+    action: str = "complete_and_advance",
+    task_id: Optional[str] = None,
+    transaction_id: Optional[str] = None,
+    repo: Optional[str] = None,
+    task_actions: Optional[List[Dict[str, Any]]] = None,
+    reconcile_ws_fn=None,
+) -> Dict[str, Any]:
+    """Atomically settles plan_task actions (`promote_to_file`, `apply_task_actions`, `complete_and_advance`) with post-commit VFS ticks."""
+    if action == "promote_to_file":
+        s_row_pre = session_ledger.get_session_row(ctx, session_id)
+        if not s_row_pre:
+            return {"error": f"Session '{session_id}' not found."}
+        plan_pre = _parse_json_field(s_row_pre, "active_plan_json", {})
+        if not plan_pre.get("tasks"):
+            return {"error": "No active session plan to promote."}
+        plan_uri, updated_plan, markdown_body = build_promoted_plan_state(ctx, session_id, plan_pre, repo=repo)
+        # Write the new file before committing the DB pointer so a VFS failure never leaves a dangling path.
+        ctx.vfs.save(plan_uri, markdown_body)
+        with session_ledger.session_transaction(ctx):
+            session_ledger.set_session_plan_state(ctx, session_id, updated_plan, plan_path=plan_uri)
+        return {"status": "success", "plan_filepath": plan_uri, "active_plan": updated_plan}
+
+    actions = (
+        list(task_actions or [])
+        if action == "apply_task_actions"
+        else [{"op": "complete", "task_id": task_id, "transaction_id": transaction_id}]
+    )
+    fallback_path = ""
+    next_plan = None
+    completed_task = None
+    next_task = None
+    files_to_tick: List[Tuple[str, str, Optional[str]]] = []
+
+    with session_ledger.session_transaction(ctx):
+        s_row = session_ledger.get_session_row(ctx, session_id)
+        if not s_row:
+            return {"error": f"Session '{session_id}' not found."}
+        plan_obj = _parse_json_field(s_row, "active_plan_json", {})
+        fallback_path = str(s_row.get("active_plan_path") or "")
+        next_plan, completed_task, next_task, files_to_tick = apply_task_manage_to_plan(
+            plan_obj,
+            actions,
+            default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
+            fallback_filepath=fallback_path,
+        )
+        if next_plan is None:
+            return {"status": "no_active_plan", "active_plan": None}
+        existing_ws = _parse_json_field(s_row, "working_set_json", [])
+        existing_ws = _rotate_ws_for_next_task(existing_ws, next_task, ws_fn=reconcile_ws_fn)
+        session_ledger.set_session_plan_state(ctx, session_id, next_plan, working_set=existing_ws)
+
+    _best_effort_tick_plan_files(ctx, next_plan, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
+    return {"status": "success", "completed_task": completed_task, "next_task": next_task, "active_plan": next_plan}
+
+
+def settle_create_session(ctx, session_id: str, title: str) -> Dict[str, Any]:
+    """Creates a new session in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        rec = session_ledger.create_session_record(ctx, session_id, title)
+    return {"status": "success", "session_id": rec["session_id"], "title": rec["title"]}
+
+
+def settle_rename_session(ctx, session_id: str, title: str) -> Optional[Dict[str, Any]]:
+    """Renames a session in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        rec = session_ledger.rename_session_record(ctx, session_id, title)
+    if not rec:
+        return None
+    return {"status": "success", **rec}
+
+
+def settle_archive_session(ctx, session_id: str, archived: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+    """Archives or unarchives a session in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        rec = session_ledger.archive_session_record(ctx, session_id, archived=archived)
+    if not rec:
+        return None
+    return {"status": "success", **rec}
+
+
+def settle_delete_session(ctx, session_id: str) -> Dict[str, Any]:
+    """Deletes a session and its messages in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        return session_ledger.delete_session_record(ctx, session_id)
+
+
+def settle_delete_message(ctx, message_id: str) -> Dict[str, Any]:
+    """Deletes a single message and invalidates overlapping cold compaction blocks in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        return session_ledger.delete_session_message_and_invalidate(ctx, message_id)
+
+
+def settle_rewind(ctx, *, message_id: Optional[str] = None, session_id: Optional[str] = None):
+    """Rewinds a session to immediately before message_id in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        return session_ledger.rewind_session_to_message(ctx, message_id=message_id, session_id=session_id)
+
+
+def settle_cancel_turn(ctx, session_id: str) -> None:
+    """Clears active_job_id and checkpoint_json on cancel in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        session_ledger.clear_session_active_job(ctx, session_id, clear_checkpoint=True)
+
+
+def settle_prompt_submission(
+    ctx,
+    *,
+    session_id: str,
+    is_resume: bool,
+    prompt_content: str,
+    raw_prompt: str,
+    envelope_snapshot: Optional[Dict[str, Any]],
+    auto_title: str,
+    job_id: str,
+    now: float,
+) -> Optional[str]:
+    """Atomically appends the user message (for new turns), updates auto-title, and binds active_job_id."""
+    user_msg_id: Optional[str] = None
+    with session_ledger.session_transaction(ctx):
+        if not is_resume:
+            u_msg = session_ledger.append_session_message(
+                ctx,
+                session_id,
+                "user",
+                prompt_content,
+                raw_content=raw_prompt,
+                envelope_snapshot=envelope_snapshot,
+                now=now,
+            )
+            if u_msg:
+                user_msg_id = u_msg["message_id"]
+            if auto_title:
+                session_ledger.update_session_title(ctx, session_id, auto_title)
+        session_ledger.set_session_active_job(
+            ctx, session_id, job_id, updated_at=now, clear_checkpoint=(not is_resume)
+        )
+    return user_msg_id
+
+
+def settle_bind_active_job(
+    ctx,
+    *,
+    session_id: str,
+    job_id: str,
+    expected_current: Optional[str] = None,
+    now: Optional[float] = None,
+) -> None:
+    """Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement."""
+    with session_ledger.session_transaction(ctx):
+        session_ledger.set_session_active_job(
+            ctx,
+            session_id,
+            job_id,
+            updated_at=now,
+            expected_current=expected_current,
+        )
+
+
+def settle_budget_ratchet(ctx, session_id: str, resolved_budget: Dict[str, Any]) -> None:
+    """Persists a ratcheted session budget ceiling in one DB transaction."""
+    with session_ledger.session_transaction(ctx):
+        session_ledger.set_session_token_ledger(ctx, session_id, resolved_budget)
+
+
+def settle_worker_error(ctx, session_id: Optional[str]) -> None:
+    """Clears active_job_id on worker exception in one DB transaction."""
+    if not session_id:
+        return
+    with session_ledger.session_transaction(ctx):
+        session_ledger.clear_session_active_job(ctx, session_id)
+
+
+def reconcile_missed_bridge_commit(ctx, session_id: str, s_row: Any) -> None:
+    """Checks bridge_ledger for an unclaimed committed transaction touching this session's active plan targets and settles it."""
+    if not s_row:
+        return
+    plan_obj = _parse_json_field(s_row, "active_plan_json", {})
+    if not (plan_obj.get("tasks") and plan_obj.get("active_task_id")):
+        return
+    if plan_obj.get("pending_commit_tx"):
+        return
+
+    act_id = plan_obj.get("active_task_id")
+    tracked_files = {
+        u
+        for t in (plan_obj.get("tasks") or [])
+        if isinstance(t, dict) and t.get("id") == act_id and not t.get("completed")
+        for u in (t.get("targets") or [])
+        if isinstance(u, str) and u
+    }
+    if not tracked_files:
+        return
+
+    excluded_txs = session_ledger.list_all_recorded_session_transactions(ctx)
+    for t in (plan_obj.get("tasks") or []):
+        if isinstance(t, dict) and t.get("transaction_id"):
+            excluded_txs.add(str(t["transaction_id"]).strip())
+
+    missed_tx_id, missed_files = session_ledger.find_unsettled_bridge_commit(
+        ctx,
+        since_ts=float(s_row.get("updated_at") or 0.0),
+        tracked_files=tracked_files,
+        excluded_tx_ids=excluded_txs,
+    )
+    if missed_tx_id:
+        settle_committed_transaction(ctx, session_id, missed_tx_id, missed_files)
+
+
+def load_session_state(ctx, session_id: str) -> Dict[str, Any]:
+    """Reconciles any missed bridge commit for the session, then hydrates full session state via session_ledger."""
+    s_row = session_ledger.get_session_row(ctx, session_id)
+    reconcile_missed_bridge_commit(ctx, session_id, s_row)
+    return session_ledger.load_session_messages_state(ctx, session_id)

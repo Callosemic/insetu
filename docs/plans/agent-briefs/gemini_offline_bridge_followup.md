@@ -43,6 +43,19 @@ Replace the single `helper_mode` choice with three: `deterministic`, `ai_assiste
 
 The Yomama (Bridge) page's repair mode is a separate setting and stays separate: `helper_mode` must never change it, and the Bridge page must never read `helper_mode`. Read the three effective values in one place on the server (one helper that returns them, used by `orchestrator.py` and `engine_agent.py`), not with three `if helper_mode in (...)` fallbacks as now. The orchestrator currently falls back to `ai_assisted` while compaction falls back to empty; one function fixes that. The default is `ai_assisted` (decided 2026-11-09). With no API key or provider configured it must short-circuit to deterministic: put that in the same helper, so every caller gets it, and show it in the settings ("Deterministic: no API key") rather than leaving a silent difference between the setting and what runs. Add a test for the no-key case. A key that hits its quota or rate limit also falls back to deterministic for that turn, with a notice, instead of failing the turn.
 
+## 3a. First test-first run: issue #41 (added 2026-11-27, before P20)
+
+A small, safe first run of the review loop with tests first (`claude/paircoding-review-loop.md`, steps 1a and 1b), run through the agent. It touches nothing the agent runs on, so a failed run costs nothing.
+
+**The bug (#41).** `test_sutram_offline_kernel_has_zero_host_route_leaks` (`tests/unit/test_offline_resilience.py`) reads sutram's source when a sutram checkout sits beside insetu, and otherwise the vendored copy in `insetu/static/vendor/sutram/js/`. The vendored `sw-core.js` is minified, so its status list reads `[502,503,504,511]` and `assertIn("502, 503, 504", sw_src)` fails. Without the sibling checkout (an sdist, a contributor who cloned insetu alone, a fresh worktree) the suite has one red test that says nothing about the code.
+
+**How to run it:**
+- **1a.** Decide whether tests come first and say why (they do: this is a bug fix). The test plan names the behaviour to prove: the test checks the service worker's behaviour or names that survive minification, and passes against both the sibling source and the vendored minified copy.
+- **1b.** Reproduce first: force the test onto the vendored copy (point it at the vendored file, or run it with no sibling checkout) and show it failing on the `502, 503, 504` assert. Then the fix. Prefer behaviour over text: run the vendored `sw-core.js` in Node, as the neighbouring tests already do through `js_loader.mjs`, and check that a 502, 503 or 504 response falls back to the cached copy. If a text check stays, make it whitespace-tolerant (`502,\s*503,\s*504`), and check the test's other string asserts against the minified copy too (`APP_SHELL_KEY` and the function names pass today only because the minifier keeps top-level names).
+- **Done when:** the test passes with and without a sibling sutram checkout, and it fails if the 502–504 fallback is removed from `sw-core.js`.
+
+**What to send back, besides the diff:** a short log of the loop as it actually ran. Whether 1a chose tests first, and what it said; the test's first failure and its message; what the self-review and the blind review caught; every place a person had to step in or correct the agent. That log is input for turning the loop into the `/code` routine.
+
 ## 4. P20: the tracker on md-db (first big item)
 
 `docs/plans/2026-11-09-mddb-and-tracker-streamlining.md`, Sprints 1 to 4. Its "Roadmap placement" section was empty; Claude filled it (demo ready, first on your track). The minimum demo needs Sprints 1 to 3; Sprint 4's full verification suite can follow. The point: the tracker had fallen back to an after-the-fact change log, and a clear md-db contract should make it a daily tool again. Notes from the review:

@@ -166,6 +166,81 @@ Item 4 (the dual-track message log) is built and reviewed. Claude fixed four thi
     - Extract `compile_ai_telemetry_context` and `api_bridge_compile_telemetry` from `engine_bridge.py` into `insetu/core/bridge/bridge_telemetry.py` (paying back the `engine_bridge.py` line ceiling from `gemini_offline_bridge_followup.md` §2.6).
     - `POST bridge/compile_telemetry` pulls directly from `project_resource_lens("msg://<session_id>", "slice")` + `project_resource_lens("msg://<latest_or_selected_msg_id>", "full")` to compile `ctx://contexts/ai_telemetry_context.txt` for 1-click Copy/Share in Gather, and supports `format="zip"` (or `GET/POST bridge/telemetry_zip`) to stream a `session_<session_id>_telemetry.zip` containing `00_session_overview.txt` alongside one `turn_<NNN>_<mode>_dossier.txt` file per turn in the conversation.
 
+### Sprint A2.9: One Writer per Session Table & Atomic Turn Settlement (Done 2026-11-27)
+*(Implements greenfield plan Sprint 7 and Decisions 2026-11-17, "The ledgers split by meaning, with one writer per table". Runs before A2.8.)*
+
+**Why (read of `engine_agent.py`, `plan_ledger.py` and `session_ledger.py` on 2026-11-27):**
+- `chat_sessions` is written from three modules: about 11 statements in `engine_agent.py` (create, rename, archive and delete routes, `ingest_reply`, `cancel`, `undo`, `submit_prompt`, and the worker's budget, failure and pause paths), 8 in `plan_ledger.py` and 5 in `session_ledger.py`. `chat_messages` is also deleted directly by the session-delete route.
+- Checked 2026-11-27: `bridge_telemetry.py`, `context_assemble.py`, `msg_lens.py` and `llm_telemetry.py` also name these tables, but only read them (dossiers, `msg://` recall, checkpoint healing, the telemetry turn id). Their own writes go to `bridge.db` and `llm.db`. The three agent modules are the whole list of writers.
+- `persist_paused_turn_state` and `finalize_completed_turn_state` live in `plan_ledger.py`, although A2 item 0 above assigns them to `session_ledger.py`.
+- One completed turn commits up to three separate transactions: `apply_task_manage_actions` (inside `process_turn_task_directives`), the finalize update, then `record_committed_bridge_transaction`. A failure between them leaves the plan, the message log and the session row disagreeing.
+- `next_session_seq` reads `seq_counter` and writes it back. Two appends to one session on different threads (an `ingest_reply` while a turn finalizes) can both get the same `seq`, which breaks the message-log rule that a `seq` means one message.
+
+1. **`session_ledger.py` is the only SQL writer of `chat_sessions` and `chat_messages`.** Every INSERT, UPDATE and DELETE on those tables moves behind named `session_ledger` functions: create, rename, archive and delete a session; set and clear the active job; save and clear the checkpoint; write the plan state, working set, web-chat state, token ledger and last transaction; append, delete and compact messages; rewind. Reads may stay where they are. These writer functions never commit.
+2. **`plan_ledger.py` keeps plan semantics only:** the reductions in `schemas/plan.py` plus the plan-file VFS writes (ticking a step, promoting a plan to a file). It takes the current plan state, returns the new state, and writes no SQL. `execute_bridge_sync_and_test_gate` does not touch the session tables and stays where it is for this sprint; its move into routine nodes or capabilities belongs to the shared-engine constraints, not here.
+3. **New `insetu/core/agent/turn_settlement.py` composes the two and holds no SQL.** One function per outcome: completed turn, paused turn (web-chat handoff and budget pause), ingested reply, undo, and committed transaction. Each runs in exactly one database transaction: `session_ledger` exposes one transaction context (`BEGIN IMMEDIATE`, commit on success, rollback on error), and it is the only place that commits. Plan-file ticks run after the commit; if a tick fails, `active_plan_json` stays authoritative and the next settlement re-applies the tick, since the file is a projection of it. The routes and the worker call `turn_settlement`, never the ledgers' writers directly.
+   - **The transaction context refuses to start inside another transaction.** akasa gives each thread its own connection with Python's default (legacy) transaction handling, so any earlier write on that thread has already opened an implicit transaction. `BEGIN IMMEDIATE` would then fail, and committing first would silently commit someone else's half-finished work. On entry, if `conn.in_transaction` is true, raise (it is a bug in the caller), and do not commit or roll back what is there. Settlements do not nest: a settlement that calls another runs the inner one's steps inside the outer transaction (pass the open context down), never a second `BEGIN`.
+   - **The committed-transaction path spans two databases, so order it.** The bridge commit (files on disk and `bridge.db`) and the affinity edges are not in the agent database and cannot join its transaction. The bridge commit happens first and is authoritative; `turn_settlement` then records it on the session (`last_transaction_id`, the plan's `stage_commit`, the working-set TTL) in one agent-database transaction; affinity edges are written after that commit and are best-effort. If the session settlement fails after a bridge commit, the next load of the session sees a committed `transaction_id` in `bridge_ledger` that the session does not record and settles it then, so the plan never stays behind the files.
+4. **Sequence numbers are allocated atomically.** Backfill `seq_counter` once to `MAX(seq)` per session; then `next_session_seq` is a single `UPDATE ... SET seq_counter = seq_counter + 1` followed by a read, inside the settlement transaction. Message reads order by `seq`, not `timestamp` (`load_session_messages_state` and the worker's history read).
+5. **Fitness rules:**
+   - `SESSION_TABLE_SINGLE_WRITER`: SQL that writes `chat_sessions` or `chat_messages` (INSERT, UPDATE, DELETE or REPLACE in a string literal, or `ctx.db.insert_or_replace` / `delete` / `update` naming those tables) is allowed only in `session_ledger.py`. Reads are not matched. Tests are exempt. Match f-strings and concatenated strings too, not only plain literals: several of today's writes are f-strings that build an `IN (...)` list (`f"DELETE FROM chat_messages WHERE session_id=? AND message_id IN ({ph})"`), and a rule that reads only `ast.Constant` would miss them.
+   - `SESSION_COMMIT_SINGLE_OWNER`: `ctx.db.commit()` does not appear in `engine_agent.py`, `plan_ledger.py` or `turn_settlement.py`.
+6. **Tests** (in `tests/unit/test_agent_orchestrator_and_mcp.py` or a new `test_turn_settlement.py`):
+   - For each settlement path, a failure injected after the plan update and before the message append leaves the plan, the message log and the session row exactly as they were.
+   - Two threads appending to one session get distinct, consecutive `seq` values.
+   - Opening a settlement on a connection that already has an open transaction raises, and leaves that transaction's writes uncommitted.
+   - A session settlement that fails after a bridge commit is settled on the next session load: `last_transaction_id` and the plan's `stage_commit` match `bridge_ledger`.
+   - A fitness-rule test catches a planted `UPDATE chat_sessions` in `engine_agent.py` and a planted commit in `plan_ledger.py`.
+   - The existing message-log, plan-stepper and rewind tests pass unchanged.
+
+7. **Order of work: tests first.** Before moving any SQL:
+   - **Test plan.** List each behaviour above next to the test that proves it, and send the list for approval.
+   - **Pin today's behaviour.** If a settlement path has no test yet (undo, a budget pause, the committed-transaction path), add one that passes on today's code first, so the move cannot change it unnoticed.
+   - **Failing tests.** Stub `turn_settlement.py` and the transaction context (names and signatures, no behaviour), then write the new tests and run them on today's code. Each must fail for its stated reason: the injected fault leaves the plan updated but no message (three transactions today); the two-thread append yields a duplicate `seq` (force the interleaving, for example a barrier between the read and the write, rather than relying on timing); `SESSION_TABLE_SINGLE_WRITER` reports today's write sites in `engine_agent.py` and `plan_ledger.py` (that report is this sprint's work list); the open-transaction test and the bridge-recovery test fail on the stubs, not with an import error. Report each test's first failure.
+   - Then implement. A test from this step that changes later needs a stated reason in the summary.
+
+**Done when:** writes to `chat_sessions` and `chat_messages` appear only in `session_ledger.py`; `plan_ledger.py` writes no SQL; all five settlement paths go through `turn_settlement.py`; both fitness rules and the new tests pass; no module ceiling rises (`engine_agent.py` should shrink).
+
+**Out of scope:** schema changes; rewind semantics; moving `execute_bridge_sync_and_test_gate`.
+
+**Corrected 2026-11-27 (the user's decision):** deleting a message is a forward rewind. It brings the session back to its state before that message, recorded as the newest entry in the ledger, and deletes no rows. A2.9 shipped an interim rule instead (a delete removes the row and leaves session state alone); Sprint A2.10 below replaces it. Nothing is released between the two.
+
+**Cross-Repo / Cross-Lane Handoffs Logged From A2.9 (Tracked in Greenfield Plan Sprint 7):**
+- **`akasa` (`akasa/db.py`, `akasa/vfs.py`):** Lift `session_transaction` (`BEGIN IMMEDIATE` + `in_transaction` nesting guard) into `DatabaseWrapper.transaction(mode="IMMEDIATE")`, and make `sync_vfs_barrier` fail loudly on timeout (see `2026-11-11-test-legitimacy-quiescence-and-mutation-gates.md` 2026-11-27 flake log).
+- **Lane B (`bridge` schema):** Add `session_id` (from `ExecutionFrame` baggage) to `bridge_ledger` so cross-DB missed-commit recovery queries by `session_id` instead of active-plan filepath matching.
+- **Lane C (`insetu/core/protected_changes.py`):** Call `sync_vfs_barrier(workspace_id)` at the end of `_guarded_write()` so confirmed/editor recovery-file writes are durable on disk before returning (fixes the 2026-11-27 full-suite flake in `test_protected_changes.py:212`).
+- **Future Lane A / Fitness:** Add `NO_INTRA_PACKAGE_IMPORT_CYCLES` in `rules_python.py`; consolidate remaining `SELECT` reads on `chat_sessions`/`chat_messages` behind `session_ledger.py` readers (prerequisite for Rewind-Forward); move LLM cold compaction off synchronous turn startup into post-settlement background consolidation.
+
+### Sprint A2.10: Forward Rewind (Delete and Rewind Append, Never Remove)
+*(Decided 2026-11-27 by the user. Runs right after A2.9 and before A2.8; nothing is released between A2.9 and this sprint. Builds on A2.9's single writer.)*
+
+**The rule.** Deleting a message brings the session back to its state before that message, as the newest entry in the ledger. No row is deleted: the message and everything after it stay in `chat_messages`, marked superseded, so `msg://` addresses keep their meaning. Rewinding (`POST agent/rewind`) is the same operation; it also restores the composer (the `/mode` trigger and the prompt), and a delete does not.
+
+**Why it changes A2.9:** A2.9's delete removes the row and leaves `working_set_json`, `active_plan_json` and `web_chat_state_json` as they were, and `rewind_session_to_message` still truncates `chat_messages` from the target onward. Both break the user's rule and the message-log rules above (a `message_id` and a `seq` each mean one message for life).
+
+1. **Schema (the sprint's one schema change):** `chat_messages` gains `superseded_by` (`TEXT`, nullable): the `message_id` of the rewind event that superseded the row. A rewind event is a new row with `role` `event`, a one-line receipt as `content` ("Rewound to before #k"), its own `seq`, and the restored state as its `__envelope__` snapshot in `context_hashes_json`. `ingest_reply` keeps refusing any role but `assistant` and `user`; only `session_ledger` writes `event` rows.
+2. **One writer, one settlement:** `session_ledger.supersede_from_message(ctx, message_id)` marks the target row and every later live row with the event's id and appends the event row; `turn_settlement.settle_forward_rewind(ctx, message_id, restore_composer)` restores the session columns from the target's pre-turn snapshot (as rewind does today) and calls it, in one transaction. `DELETE agent/messages/<id>` calls it with `restore_composer=False`, `POST agent/rewind` with `True`. `rewind_session_to_message`'s row deletion and `delete_session_message_and_invalidate` go.
+3. **Reads skip superseded rows, through `session_ledger` readers:** the procession, the LLM history, compaction and `seq`-ordered loads read live rows only (`superseded_by IS NULL`); `msg://<message_id>` still resolves a superseded row and says it was superseded. Move the remaining raw `SELECT`s on the two tables (`engine_agent.py`, `msg_lens.py`, `bridge_telemetry.py`, `llm_telemetry.py`) behind those readers, so no reader can forget the filter; a fitness rule bans reads of `chat_messages` outside `session_ledger.py` (the read half of `SESSION_TABLE_SINGLE_WRITER`).
+4. **Compaction follows the live rows:** a block that holds a superseded message is dropped and the watermark lowered, as delete does today; summaries are rebuilt from live rows only.
+5. **Sequence numbers keep counting:** the event row and the turns after it take new numbers; a superseded row keeps its own.
+6. **The chat view (decided 2026-11-27):** the superseded messages collapse into one small message at the point of the rewind ("3 messages rewound"), which expands to show them. The agent store gets the superseded rows with the procession (grouped under their rewind entry), so expanding needs no extra request.
+
+7. **Tests first** (the review loop's 1a and 1b), each failing on A2.9's code for its stated reason:
+   - Deleting message *k* restores the working set, plan and web-chat state to *k*'s pre-turn snapshot (fails today: delete leaves state alone).
+   - After a delete or a rewind, every row from *k* on still exists, marked with the event's id, and the event row is the newest (fails today: rows are deleted).
+   - The procession and the next turn's LLM history exclude superseded rows; `msg://` of a superseded message still returns it.
+   - A rewind restores the composer and a delete does not.
+   - The chat view collapses the superseded messages into one rewind message that expands to show them.
+   - Two forward rewinds in a row supersede the right rows; `seq` never repeats.
+   - A failure mid-settlement leaves the ledger and the session row exactly as they were.
+   - The read rule catches a planted `SELECT ... FROM chat_messages` in `engine_agent.py`.
+
+**Done when:** no code path deletes a `chat_messages` row except deleting a whole session; delete and rewind both go through `settle_forward_rewind`; superseded rows are hidden from the procession, history and compaction but reachable by `msg://`; the tests and the read rule pass.
+
+**Out of scope:** reverting files (still the bridge's `/undo` and git); a purge, the full delete of a message's content, which is a separate action and not needed yet (decided 2026-11-27).
+
+The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 2026-11-27 to forward rewind.
+
 ### Sprint A2.8: Polyglot Step-State Reduction (`EpistemicMode` $\times$ `Scope` $\times$ `ActiveDomains`), `<<<<<<< ASK_USER` Decision Probes & Post-Plan Transitions
 *(Implements `docs/models/agent_orchestrator_and_rag.md` §4.1–4.3, §7.3, §13.5 and `2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md` Sprint 6.)*
 

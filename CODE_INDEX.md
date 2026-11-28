@@ -66,6 +66,7 @@ insetu/
 │   │   ├── 0104-wave-3-decompositions-three-tier-bridge-repair-markdown-ast-and-build-versioned-offline-boot.md # 0104: Wave 3 Decompositions, Three-Tier Bridge Repair & Sandwich Anchor Healer, Markdown AST Provider, S8 Human-Origin Allowlist, and Build-...
 │   │   ├── 0105-six-bucket-routine-envelope-lens-projector-dual-track-session-ledger-and-index-claims.md # ADR 0105: Six-Bucket RoutineEnvelope, Multi-Scheme Lens Projector, Dual-Track Session Ledger, Shared-Clone Index Claims, and Python Floor Ga...
 │   │   ├── 0106-pure-routine-envelope-two-sided-llm-contract-msg-lens-and-akasa-adapter.md # ADR 0106: Pure Zero-I/O RoutineEnvelope, Two-Sided LLM Compute Contract, msg:// Turn Dossiers, Conversation Rewind, AkasaBackendAdapter Transport Unifi...│   │   ├── archived/               # Superseded and historical ADR documents.
+│   │   ├── 0107-one-writer-session-ledger-atomic-turn-settlement-and-forward-rewind.md # ADR 0107, replacing Gemini's draft: the single writer and atomic settlement, the committing-wrapper rule, the cross-store ordering, and forw...
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -242,8 +243,8 @@ insetu/
 │   │   │   │   ├── def parse_colon_command_tokens(raw_prompt) # Parses universal colon-scoped slash commands (/code, /upkeep:docs, /upkeep:docs:apply, /user:upkeep:docs).
 │   │   │   │   └── def parse_slash_command(raw_prompt, explicit_mode, routine) # Parses leading colon-scoped slash commands (/code, /plan, /ask, /yomama, /upkeep:docs, /user:<id>:<scope>, /undo).
 │   │   │   ├── engine_agent.py     # ReAct agent execution loop, prompt packing, and self-healing patch retry logic.
-│   │   │   │   ├── def api_record_session_transaction(ctx) # Records a committed Yomama Bridge transaction and its modified files on the active chat session.
-│   │   │   │   ├── def api_agent_plan_task(ctx) # Marks an active plan task complete, applies TASK_MANAGE directives, or promotes an ephemeral plan to docs/plans/*.md.
+│   │   │   │   ├── def api_record_session_transaction(ctx) # [stale?] Records a committed Yomama Bridge transaction and its modified files on the active chat session.
+│   │   │   │   ├── def api_agent_plan_task(ctx) # [stale?] Marks an active plan task complete, applies TASK_MANAGE directives, or promotes an ephemeral plan to docs/plans/*.md.
 │   │   │   │   ├── def get_routines(ctx) # [stale?] Lists all available declarative Markdown-as-Code and YAML routines with step timings, problems, and context options.
 │   │   │   │   ├── def api_save_routine(ctx) # [stale?] Validates and saves a declarative routine in ctx://routines/.
 │   │   │   │   ├── def api_delete_routine(ctx) # [stale?] Deletes a workspace or user-template routine override.
@@ -252,12 +253,12 @@ insetu/
 │   │   │   │   ├── def api_agent_run_test(ctx) # Executes an approved repository test command with shell=False.
 │   │   │   │   ├── def get_sessions(ctx) # [stale?] Retrieves all chat sessions for the active workspace.
 │   │   │   │   ├── def create_session(ctx) # [stale?] Creates a new chat session record in SQLite.
-│   │   │   │   ├── def api_rename_session(ctx) # Renames an existing chat session.
-│   │   │   │   ├── def api_archive_session(ctx) # Archives or unarchives a chat session.
-│   │   │   │   ├── def api_delete_session(ctx, session_id) # Permanently deletes a chat session and its associated transcript messages.
-│   │   │   │   ├── def api_ingest_reply(ctx) # Unified reply ingestion pipeline: compiles a standalone Quickpack for QUERY_CONTEXT blocks, strips patch/probe blocks, and inserts prose into chat_messages.
-│   │   │   │   ├── def delete_chat_message(ctx, message_id) # Removes a specific message bubble from chat_messages and invalidates cold compaction blocks from that point forward.
-│   │   │   │   ├── def api_rewind_session(ctx) # Rewinds a chat session's conversation state to immediately before a target message without reverting files on disk.
+│   │   │   │   ├── def api_rename_session(ctx) # [stale?] Renames an existing chat session.
+│   │   │   │   ├── def api_archive_session(ctx) # [stale?] Archives or unarchives a chat session.
+│   │   │   │   ├── def api_delete_session(ctx, session_id) # [stale?] Permanently deletes a chat session and its associated transcript messages.
+│   │   │   │   ├── def api_ingest_reply(ctx) # [stale?] Unified reply ingestion pipeline: compiles a standalone Quickpack for QUERY_CONTEXT blocks, strips patch/probe blocks, and inserts prose into chat_messages.
+│   │   │   │   ├── def delete_chat_message(ctx, message_id) # [stale?] Removes a specific message bubble from chat_messages and invalidates cold compaction blocks from that point forward.
+│   │   │   │   ├── def api_rewind_session(ctx) # [stale?] Rewinds a chat session's conversation state to immediately before a target message without reverting files on disk.
 │   │   │   │   ├── def get_messages(ctx, session_id) # [stale?] Retrieves canonical message history (annotated with compaction tier), compacted view, working-set metrics, and per-tier cost ledger.
 │   │   │   │   ├── def cancel_agent_turn(ctx) # [stale?] Signals an active agent turn to abort before the next LLM or VFS step.
 │   │   │   │   ├── def undo_last_agent_turn(ctx) # [stale?] Reverts the most recent Yomama Bridge transaction for the session.
@@ -279,16 +280,13 @@ insetu/
 │   │   │   │   └── def execute_llm_dag_node(ctx, node, routine, routine_id, ...) # [stale?] Executes a `type: llm` node under the Unified Ingress/Egress Compute Contract.
 │   │   │   ├── orchestrator.py     # Declarative YAML routine DAG interpreter, conditional evaluator, and 256KB scratch vaulter.
 │   │   │   │   └── def execute_declarative_routine(ctx, **kwargs) # Runs a declarative routine with origin 'routine' (S8): every tool call, file write and job it starts is marked as machine work, so protected...
-│   │   │   ├── plan_ledger.py      # SQLite and VFS persistence for multi-step execution plans, TASK_MANAGE directives, and commit-driven step progression.
-│   │   │   │   ├── def apply_task_manage_actions(ctx, session_id, actions, reconcile_ws_fn) # [stale?] Applies a list of `TASK_MANAGE` operations (`complete`, `reopen`, `add`, `drop`, `set_active`) to `active_plan_json` and any backing plan `....
-│   │   │   │   ├── def process_turn_task_directives(ctx, session_id, raw_text) # [stale?] Canonical LLM Egress Processor for `<<<<<<< TASK_MANAGE` directives: 1.
-│   │   │   │   ├── def complete_and_advance_plan_task(ctx, session_id, task_id, transaction_id) # [stale?] Marks the specified (or currently active) PlanTask complete, ticks any backing plan.md file on disk, and advances active_task_id.
+│   │   │   ├── plan_ledger.py      # Pure plan state reductions and VFS plan-file projection helpers for multi-step execution plans and TASK_MANAGE directives.
+│   │   │   │   ├── def apply_task_manage_to_plan(plan_obj, actions) # Pure plan-state reducer wrapper over `reduce_plan_actions` with zero SQL or VFS I/O.
+│   │   │   │   ├── def partition_turn_task_directives(raw_text) # Extracts `TASK_MANAGE` directives and partitions them into `(immediate_ops, staged_for_ui, cleaned_patch_text)`.
+│   │   │   │   ├── def reconcile_plan_file_ticks_on_disk(ctx, plan_obj) # [stale?] Projects completed tasks from authoritative `plan_obj` onto the session's backing Markdown plan file via VFS.
 │   │   │   │   ├── def resolve_canonical_plan_uri(ctx, title, repo, tasks, ...) # Single Source of Truth resolver for canonical `vfs://<repo>/docs/plans/<date>-<slug>.md` URIs.
 │   │   │   │   ├── def ensure_plan_file_payload(ctx, data) # Resolves or creates a canonical Markdown plan file URI for the `/plan` routine.
-│   │   │   │   ├── def promote_ephemeral_plan_to_file(ctx, session_id, repo) # [stale?] Materializes an ephemeral session active_plan into a canonical vfs://<repo>/docs/plans/<date>-<slug>.md file.
-│   │   │   │   ├── def record_committed_bridge_transaction(ctx, session_id, transaction_id, committed_files) # [stale?] Updates chat_sessions.last_transaction_id, working_set_json TTL, and Hebbian affinity edges when a staged stack commits.
-│   │   │   │   ├── def persist_paused_turn_state(ctx, session_id, routine_id, routine_result, ...) # [stale?] Persists working-set TTL state, web-chat hashes, and resumable checkpoint when a routine pauses for user handoff.
-│   │   │   │   ├── def finalize_completed_turn_state(ctx) # [stale?] Persists assistant message, working-set TTL, Hebbian affinity edges, and session token ledger upon turn completion.
+│   │   │   │   ├── def build_promoted_plan_state(ctx, session_id, plan_obj, repo) # Computes the promoted plan URI, updated plan dictionary, and canonical Markdown body without writing SQL or VFS.
 │   │   │   │   └── def execute_bridge_sync_and_test_gate(ctx, node, routine, routine_id, ...) # [stale?] Executes the `bridge.sync` verification/commit step with bounded `n-1` test-failure self-healing and transactional rollback under `strict_te...
 │   │   │   ├── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │   │   ├── routine_authoring_guide.md # Authoring guide for declarative Markdown-as-Code (ctx://routines/*.md) wavefront routines.
@@ -364,16 +362,55 @@ insetu/
 │   │   │   │       ├── def validate_macro_scout_response(raw_text) # Validates an LLM output against the MacroScoutSchema contract.
 │   │   │   │       ├── def get_context_slice_directive() # Returns the prompt instruction directive for fine-grained context slicing.
 │   │   │   │       └── def validate_context_slice_response(raw_text) # Validates an LLM output against the ContextSliceSchema contract.
-│   │   │   └── session_ledger.py   # Extract dual-track session transcript compaction, monotonic sequence numbering, and turn session persistence into session_ledger.py (alignin...
+│   │   │   ├── session_ledger.py   # Single SQL writer for chat_sessions and chat_messages, BEGIN IMMEDIATE transaction owner, and dual-track history compaction.
+│   │   │   │   ├── def next_session_seq(ctx, session_id) # [stale?] Returns the next monotonic message sequence number (1..N) for a chat session without reusing deleted numbers.
+│   │   │   │   ├── def append_session_message(ctx, session_id, role, content) # [stale?] Single Source of Truth append-only writer for `chat_messages`.
+│   │   │   │   ├── def delete_session_message_and_invalidate(ctx, message_id) # [stale?] Deletes a message from `chat_messages` and invalidates any cold compaction blocks at or after that message.
+│   │   │   │   ├── def rewind_session_to_message(ctx, message_id, session_id) # [stale?] Rewinds a chat session's conversation state back to the exact point immediately before `message_id` was sent (or the latest user message in...
+│   │   │   │   ├── def get_session_row(ctx, session_id) # Reads a single chat_sessions row as a dict (or None if absent) without committing.
+│   │   │   │   ├── def list_all_recorded_session_transactions(ctx) # Returns all transaction_ids currently recorded on chat_sessions.last_transaction_id across the workspace.
+│   │   │   │   ├── def find_unsettled_bridge_commit(ctx) # Queries bridge_ledger for the newest committed transaction since `since_ts` touching `tracked_files` and not in `excluded_tx_ids`.
+│   │   │   │   ├── def load_session_messages_state(ctx, session_id) # [stale?] Hydrates canonical messages, compaction tiers, working set, token metrics, and budget ledger for a session.
+│   │   │   │   ├── def compact_session_history(ctx, session_id, rows, existing_summary, ...) # [stale?] Watermarked Dual-Track History Compaction preserving canonical message_id and monotonic seq coordinates.
+│   │   │   │   ├── def session_transaction(ctx) # Owns a single BEGIN IMMEDIATE transaction on the agent database, committing on exit and refusing nested transactions.
+│   │   │   │   ├── def create_session_record(ctx, session_id, title, updated_at) # Inserts a new chat_sessions row without committing.
+│   │   │   │   ├── def rename_session_record(ctx, session_id, title, updated_at) # Updates chat_sessions.title for session_id without committing.
+│   │   │   │   ├── def archive_session_record(ctx, session_id, archived) # Toggles or sets chat_sessions.archived for session_id without committing.
+│   │   │   │   ├── def delete_session_record(ctx, session_id) # [stale?] Deletes a chat session and all its messages without committing.
+│   │   │   │   ├── def update_session_title(ctx, session_id, title) # [stale?] Updates only chat_sessions.title without committing.
+│   │   │   │   ├── def set_session_active_job(ctx, session_id, job_id) # [stale?] Records active_job_id (and optionally clears checkpoint_json) on chat_sessions without committing.
+│   │   │   │   ├── def clear_session_active_job(ctx, session_id) # [stale?] Clears active_job_id (and optionally checkpoint_json) on chat_sessions without committing.
+│   │   │   │   ├── def set_session_token_ledger(ctx, session_id, token_ledger) # [stale?] Writes chat_sessions.token_ledger_json without committing.
+│   │   │   │   ├── def set_session_last_transaction(ctx, session_id, transaction_id, updated_at) # Updates chat_sessions.last_transaction_id without committing.
+│   │   │   │   ├── def set_session_plan_state(ctx, session_id, active_plan) # Updates chat_sessions.active_plan_json (and optional active_plan_path/working_set_json) without committing.
+│   │   │   │   ├── def save_session_checkpoint(ctx, session_id, checkpoint, updated_at) # Writes chat_sessions.checkpoint_json and clears active_job_id without committing.
+│   │   │   │   ├── def clear_session_checkpoint(ctx, session_id, updated_at) # Clears chat_sessions.checkpoint_json without committing.
+│   │   │   │   ├── def mark_messages_compacted(ctx, session_id, compacted_view) # Updates chat_messages.compacted_into_id for all blocks in compacted_view without committing.
+│   │   │   │   └── def update_session_fields(ctx, session_id, fields) # Updates a validated subset of columns on chat_sessions without committing.
+│   │   │   ├── turn_settlement.py  # Atomic turn settlement coordinator composing session_ledger SQL writers and plan_ledger pure reductions in one BEGIN IMMEDIATE transaction.
+│   │   │   │   ├── def settle_completed_turn(ctx) # Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction.
+│   │   │   │   ├── def settle_paused_turn(ctx) # [stale?] Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction.
+│   │   │   │   ├── def settle_ingested_reply(ctx) # Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction.
+│   │   │   │   ├── def settle_undo(ctx) # Atomically appends the undo receipt message and clears last_transaction_id in one DB transaction.
+│   │   │   │   ├── def settle_committed_transaction(ctx, session_id, transaction_id, committed_files) # Atomically records a committed Bridge transaction (last_transaction_id, working-set TTL, and plan stage/advance) in one DB transaction.
+│   │   │   │   ├── def settle_plan_task_action(ctx) # Atomically settles plan_task actions (promote_to_file, apply_task_actions, complete_and_advance) with post-commit VFS ticks.
+│   │   │   │   ├── def settle_create_session(ctx, session_id, title) # Creates a new session in one DB transaction.
+│   │   │   │   ├── def settle_rename_session(ctx, session_id, title) # Renames a session in one DB transaction.
+│   │   │   │   ├── def settle_archive_session(ctx, session_id, archived) # Archives or unarchives a session in one DB transaction.
+│   │   │   │   ├── def settle_delete_session(ctx, session_id) # Deletes a session and its messages in one DB transaction.
+│   │   │   │   ├── def settle_delete_message(ctx, message_id) # Deletes a single message and invalidates overlapping cold compaction blocks in one DB transaction.
+│   │   │   │   ├── def settle_rewind(ctx) # Rewinds a session to immediately before message_id in one DB transaction.
+│   │   │   │   ├── def settle_cancel_turn(ctx, session_id) # Clears active_job_id and checkpoint_json on cancel in one DB transaction.
+│   │   │   │   ├── def settle_prompt_submission(ctx) # Atomically appends the user message (for new turns), updates auto-title, and binds active_job_id.
+│   │   │   │   ├── def settle_bind_active_job(ctx) # Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement.
+│   │   │   │   ├── def settle_budget_ratchet(ctx, session_id, resolved_budget) # Persists a ratcheted session budget ceiling in one DB transaction.
+│   │   │   │   ├── def settle_worker_error(ctx, session_id) # Clears active_job_id on worker exception in one DB transaction.
+│   │   │   │   ├── def reconcile_missed_bridge_commit(ctx, session_id, s_row) # Checks bridge_ledger for an unclaimed committed transaction touching this session's active plan targets and settles it.
+│   │   │   │   └── def load_session_state(ctx, session_id) # Reconciles any missed bridge commit for the session, then hydrates full session state via session_ledger.
+│   │   │   └── working_set.py      # Pure working-set TTL lifecycle, message micro-receipt synthesis, and point-in-time context hash capture helpers extracted from session_ledge...
 │   │   │       ├── def reconcile_working_set_ttl(existing_ws) # [stale?] Single Source of Truth for Session Working-Set Lifecycle (5-turn TTL decay and eviction).
 │   │   │       ├── def build_message_receipt(role, content, transaction_id, committed_files) # Synthesizes a deterministic 1-line micro-receipt for a canonical chat_messages row.
-│   │   │       ├── def next_session_seq(ctx, session_id) # Returns the next monotonic message sequence number (1..N) for a chat session without reusing deleted numbers.
-│   │   │       ├── def append_session_message(ctx, session_id, role, content) # [stale?] Single Source of Truth append-only writer for `chat_messages`.
-│   │   │       ├── def delete_session_message_and_invalidate(ctx, message_id) # [stale?] Deletes a message from `chat_messages` and invalidates any cold compaction blocks at or after that message.
-│   │   │       ├── def rewind_session_to_message(ctx, message_id, session_id) # Rewinds a chat session's conversation state back to the exact point immediately before `message_id` was sent (or the latest user message in...
-│   │   │       ├── def load_session_messages_state(ctx, session_id) # [stale?] Hydrates canonical messages, compaction tiers, working set, token metrics, and budget ledger for a session.
-│   │   │       ├── def capture_turn_context_hashes(ctx, uris, limit) # Records the content hash of each file a turn worked with, as it stood when the turn ended.
-│   │   │       └── def compact_session_history(ctx, session_id, rows, existing_summary, ...) # [stale?] Watermarked Dual-Track History Compaction preserving canonical message_id and monotonic seq coordinates.
+│   │   │       └── def capture_turn_context_hashes(ctx, uris, limit) # Records the content hash of each file a turn worked with, as it stood when the turn ended.
 │   │   ├── attestations.py         # The attestation store (S8): one place for every grant a person makes that stays in force.
 │   │   │   ├── class AttestationRefused(PermissionError) # Raised when code running for a model, an MCP client or a routine tries to record an approval.
 │   │   │   ├── def control_dir_path() # The daemon's control directory, which holds host.json, this store, pending protected changes and the audit log.
@@ -1709,6 +1746,8 @@ insetu/
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # [stale?] Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
+        ├── test_turn_settlement.py # Unit and fitness tests for Sprint A2.9 atomic turn settlement, single SQL writer per session table, concurrent seq allocation, cross-DB comm...
+        │   └── class TestTurnSettlement(unittest.TestCase) # [stale?] Verifies atomic turn settlement, concurrent seq allocation, cross-DB recovery, and session-table fitness rules.
         ├── test_vendor_lock.py     # Tests sutram.lock.json and codemirror.lock.json provenance, stale-file pruning, drift detection, and the committed vendor trees.
         │   └── class TestVendorLock(unittest.TestCase) # [stale?] sutram.lock.json and codemirror.lock.json record vendored builds and catch drift between the locks and the committed files.
         ├── test_vfs_three_way_merge.py # Unit tests for 3-way OCC text merging, ancestor ring buffers, and conflict fallback files.

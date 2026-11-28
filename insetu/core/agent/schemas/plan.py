@@ -660,9 +660,12 @@ def reduce_plan_actions(
     if "is_ephemeral" not in state:
         state["is_ephemeral"] = not bool(default_file)
     state["tasks"] = tasks
+    has_stage_only = any(a.get("op") == "stage_commit" for a in (actions or [])) and not any(
+        a.get("op") in ("complete", "reopen", "drop", "add") for a in (actions or [])
+    )
     if explicit_active_id and any(t.get("id") == explicit_active_id for t in tasks):
         state["active_task_id"] = explicit_active_id
-    elif not any(a.get("op") == "stage_commit" for a in (actions or [])):
+    elif not has_stage_only:
         state["active_task_id"] = next((t["id"] for t in tasks if not t.get("completed")), None)
     state["recommend_file_upgrade"] = should_recommend_file_upgrade(
         tasks, is_ephemeral=bool(state.get("is_ephemeral", not default_file))
