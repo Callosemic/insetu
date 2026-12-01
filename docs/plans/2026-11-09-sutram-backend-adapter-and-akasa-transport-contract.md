@@ -67,7 +67,7 @@ Encapsulates the standard `akasa` kernel wire protocol so any `akasa` + `sutram`
 * **Auth & Header Membrane:** Manages `<namespace>_boot_token`, injects `X-Akasa-Token` (and configurable host alias `X-InSetu-Token`) + `X-Workspace-ID`, and performs single-flight `/auth/bootstrap` re-authentication on `401`.
 * **Passive Build-ID Header Sniffing:** Reads `X-Akasa-Build-ID` (or host-configured `buildIdHeader`) from every `fetchRaw` response. When a new build ID is observed on a live response or `426` status, notifies `ensureSutramAppShellCached` / `onBuildMismatch`.
 * **Unified Health Probe:** Implements `probeHealth()` using the authenticated transport, shared by both `OfflineHttpProvider` and `NetworkHysteresisManager` (eliminating unauthenticated `HEAD /api/system/openapi.json` probes).
-* **Scoped Dispatch & Job Polling:** Maps `<module>/<verb>` to `/api/<scope>/<module>/<verb>`, handles `202 Accepted` `{ job_id }` responses via `createJobPoller`, and deduplicates progress updates when the SSE stream is connected.
+* **Scoped Dispatch & Two-Phase Job Handshake (`onAccepted` + Polling):** Maps `<module>/<verb>` to `/api/<scope>/<module>/<verb>`, invokes `options.onAccepted(acceptPayload)` immediately upon `202 Accepted` receipt (allowing callers such as `agent.js` to stamp server-minted `message_id`s onto optimistic entries before background execution completes), polls `{ job_id }` via `createJobPoller`, and deduplicates progress updates when the SSE stream is connected.
 
 ### Reference Implementation 2: `RestBackendAdapter` (Template for Non-Akasa Backends)
 * Demonstrates how `sutram` mounts against a generic Bearer-token REST API or a pure local IndexedDB backend with zero `akasa` conventions.

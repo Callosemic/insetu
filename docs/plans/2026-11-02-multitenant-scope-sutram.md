@@ -121,6 +121,7 @@ Phase 2: Ring-0 Scope Router & Subscriber Valve in Sutram (sutram_sdk.js & app_s
 * [ ] 2.2 sutram/sutram/js/sutram_sdk.js (SutramContextMixin.subscribe) & app_shell.js:
     * Gate component subscriber callbacks on tenant-scoped stores while StoreRegistry.isTransitioning() is true, flushing once on sutram:scope-transition-end.
     * Simplify SutramAppShell._compileLayout() to check StoreRegistry.isTransitioning() directly instead of invoking the legacy sutram:is-swapping-scope / sutram:is-swapping-workspace UI hooks.
+    * Harden `registerGlobalListener(type, target, fn)` to guard against `target === this` (or add a declarative `static hostListeners` map wired once in `SutramElement`'s constructor) so components never accidentally re-bind self-targeted listeners on reparenting (`SELF_LISTENER_IN_CONSTRUCTOR`).
 Phase 3: Zero-Cruft DaemonStore Split & SessionOrchestrator Purification (store.js, api.js, insetu_sdk.js, system.js, ui_primitives.js, ui_system_settings.js)
 * [ ] 3.1 insetu/insetu/core/system/store.js:
     * Define DaemonStore (scope: 'global') for process-level state (authToken, workspaces, isOffline, isReconciling, isRebooting, rebootType, quarantinedModules, degradedCore, extensionDependencyMeta) and expose window.inSetu.stores.Daemon = DaemonStore.

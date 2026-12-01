@@ -588,6 +588,7 @@ export class InSetuExtConfig extends InSetuElement {
         if (this._showHostBrowser) {
             return html`
                 <insetu-host-dir-picker
+                    ?flex=${true}
                     .titleText=${`Select Host Directory for '${repo.title || repo.repo_dir || 'Repository'}'`}
                     confirmLabel="Select Current Path"
                     .initialPath=${repo.physical_path || ''}

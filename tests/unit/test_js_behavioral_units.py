@@ -467,6 +467,105 @@ assert.equal(lState.focusedColumn, 'center');
 const appliedSecondTime = ensureDefaultWorkspaceLayout({ hasExplicitHashTarget: false });
 assert.equal(appliedSecondTime, false, 'Saved layout must never be replaced');
 
+// 10. Sprint A2.10: Forward Rewind collapsed event rendering & delete-vs-rewind composer parity
+const { AgentStore, InSetuCoreAgent } = await import('/static/extensions/agent/agent.js');
+const flattenLitResult = (val) => {
+    if (val === null || val === undefined || val === false) return '';
+    if (typeof val === 'string' || typeof val === 'number') return String(val);
+    if (Array.isArray(val)) return val.map(flattenLitResult).join('');
+    if (typeof val === 'object' && Array.isArray(val.strings) && Array.isArray(val.values)) {
+        let out = '';
+        for (let i = 0; i < val.strings.length; i++) {
+            out += val.strings[i];
+            if (i < val.values.length) out += flattenLitResult(val.values[i]);
+        }
+        return out;
+    }
+    return '';
+};
+const origAgentApiGet = window.inSetu.api.get;
+let agentMessagesFetchCount = 0;
+window.inSetu.api.get = async (path) => {
+    if (path === 'agent/messages/ses_rewind_ui') {
+        agentMessagesFetchCount++;
+        return new Response(JSON.stringify({
+            messages: [
+                { message_id: 'msg_u1', seq: 1, role: 'user', content: 'Keep this turn', compaction_tier: 'hot' },
+                {
+                    message_id: 'msg_evt_1',
+                    seq: 4,
+                    role: 'event',
+                    content: 'Rewound to before #2',
+                    superseded_count: 2,
+                    superseded_messages: [
+                        { message_id: 'msg_u2', seq: 2, role: 'user', content: 'Superseded prompt body' },
+                        { message_id: 'msg_a2', seq: 3, role: 'assistant', content: 'Superseded reply body' }
+                    ]
+                }
+            ],
+            working_set: [],
+            file_token_map: {},
+            token_ledger: { prompt_tokens: 0, completion_tokens: 0, saved_by_slicing: 0, by_tier: {}, total_cost_usd: 0 },
+            constitution_files: []
+        }), { status: 200 });
+    }
+    return origAgentApiGet ? origAgentApiGet(path) : new Response('{}', { status: 200 });
+};
+try {
+    await AgentStore.getState().selectSession('ses_rewind_ui');
+    assert.equal(agentMessagesFetchCount, 1, 'selectSession must hydrate superseded_messages in a single request');
+    const stMessages = AgentStore.getState().messages;
+    assert.equal(stMessages.length, 2);
+    assert.equal(stMessages[1].role, 'event');
+    assert.equal(stMessages[1].superseded_messages?.length, 2);
+
+    const agentEl = new InSetuCoreAgent();
+    agentEl.activeSessionId = 'ses_rewind_ui';
+    agentEl.messages = stMessages;
+    agentEl.promptInput = 'Untouched composer draft';
+    const renderedHtml = flattenLitResult(agentEl.render());
+    assert.match(renderedHtml, /<sutram-collapsible[\\s\\S]*2 messages rewound/i, 'Rewind event must render as a collapsed sutram-collapsible showing "2 messages rewound"');
+    assert.ok(renderedHtml.includes('Superseded prompt body'), 'Expanded rewind collapsible must include superseded user message without extra fetch');
+    assert.ok(renderedHtml.includes('Superseded reply body'), 'Expanded rewind collapsible must include superseded assistant message without extra fetch');
+    assert.equal(agentMessagesFetchCount, 1, 'Rendering/expanding superseded messages must not trigger an extra network request');
+
+    // Optimistic ID-less last bubble removal forwards to agent/rewind with restore_composer: false and resets transient trace state
+    const origAgentPost = window.inSetu.api.post;
+    const origAgentPostJson = window.inSetu.api.postJson;
+    let capturedRewindPayload = null;
+    window.inSetu.api.post = async (path, payload) => {
+        if (path === 'agent/rewind') {
+            capturedRewindPayload = payload;
+            return new Response(JSON.stringify({ status: 'success', restore_composer: false }), { status: 200 });
+        }
+        return origAgentPost ? origAgentPost(path, payload) : new Response('{}', { status: 200 });
+    };
+    window.inSetu.api.postJson = async (path, payload) => {
+        if (path === 'agent/rewind') {
+            capturedRewindPayload = payload;
+            return { status: 'success', restore_composer: false };
+        }
+        return origAgentPostJson ? origAgentPostJson(path, payload) : {};
+    };
+    try {
+        AgentStore.setState({
+            messages: [...stMessages, { role: 'user', content: 'Optimistic in-flight prompt' }],
+            executionTrace: [{ id: 'scout_targets', status: 'running' }],
+            stagedTaskActions: [{ op: 'complete', task_id: 'T1' }]
+        });
+        agentEl.messages = AgentStore.getState().messages;
+        await agentEl._removeMessageBubble(agentEl.messages[2], 2);
+        assert.deepEqual(capturedRewindPayload, { session_id: 'ses_rewind_ui', restore_composer: false });
+        assert.deepEqual(AgentStore.getState().executionTrace, []);
+        assert.deepEqual(AgentStore.getState().stagedTaskActions, []);
+    } finally {
+        window.inSetu.api.post = origAgentPost;
+        window.inSetu.api.postJson = origAgentPostJson;
+    }
+} finally {
+    window.inSetu.api.get = origAgentApiGet;
+}
+
 console.log('JS_BEHAVIORAL_UNITS_OK');
 """
         res = execute_binary(

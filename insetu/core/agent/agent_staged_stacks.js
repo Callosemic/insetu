@@ -20,6 +20,92 @@ export function hasYomamaPatchBlocks(text) {
     return /^[ \t]*(?:<[ \t]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT)\b/m.test(text);
 }
 
+/** Renders a live user/assistant message bubble or a collapsible forward-rewind event group. */
+export function renderAgentMessageItem(comp, m, mIdx) {
+    if (m.role === 'event') {
+        const supList = m.superseded_messages || [];
+        const supCount = m.superseded_count || supList.length;
+        return html`
+            <sutram-collapsible
+                ?compact=${true}
+                ?open=${false}
+                intent="neutral"
+                .titleText=${`⏪ ${supCount} ${supCount === 1 ? 'message' : 'messages'} rewound`}>
+                <sutram-stack direction="col" gap="xs" padding="xs">
+                    ${supList.map(sm => html`
+                        <sutram-surface variant="inset" padding="xs" gap="xs">
+                            <sutram-stack direction="row" align="center" gap="xs">
+                                <sutram-label .text=${sm.role === 'user' ? 'You' : (sm.role === 'event' ? 'Rewind' : 'Yomama Agent')}></sutram-label>
+                                ${sm.seq ? html`<sutram-tag .text=${`#${sm.seq}`} intent="neutral" title=${sm.message_id || ''}></sutram-tag>` : ''}
+                            </sutram-stack>
+                            <sutram-label intent="neutral" ?multiline=${true} .text=${sm.content}></sutram-label>
+                        </sutram-surface>
+                    `)}
+                </sutram-stack>
+            </sutram-collapsible>
+        `;
+    }
+    return html`
+        <sutram-surface
+            variant="bubble"
+            intent=${m.role === 'user' ? 'primary' : 'neutral'}>
+            <sutram-stack direction="row" justify="between" align="center" gap="sm">
+                <sutram-stack direction="row" align="center" gap="xs">
+                    <sutram-label .text=${m.role === 'user' ? 'You' : 'Yomama Agent'}></sutram-label>
+                    ${m.seq ? html`<sutram-tag .text=${`#${m.seq}`} intent="neutral" title=${m.message_id || ''}></sutram-tag>` : ''}
+                    ${m.role === 'user' && (m.command_pill || (m.mode && m.mode !== 'auto')) ? html`
+                        <sutram-tag
+                            .text=${m.command_pill || `/${m.mode}`}
+                            intent="warning"
+                            title=${`Routine: ${m.routine_id || m.mode}`}>
+                        </sutram-tag>
+                    ` : ''}
+                    ${m.compaction_tier ? html`
+                        <sutram-tag
+                            .text=${m.compaction_tier === 'hot' ? 'Hot' : (m.compaction_tier === 'warm' ? 'Warm' : 'Cold')}
+                            intent=${m.compaction_tier === 'hot' ? 'success' : (m.compaction_tier === 'warm' ? 'highlight' : 'neutral')}
+                            title=${m.receipt ? `Receipt: ${m.receipt}` : ''}>
+                        </sutram-tag>
+                    ` : ''}
+                </sutram-stack>
+                <sutram-stack direction="row" align="center" gap="xs">
+                    <sutram-btn
+                        ?compact=${true}
+                        intent="neutral"
+                        icon="clipboard"
+                        title="Copy message text"
+                        @click=${() => {
+                            const rawTxt = String(m.content || '').trim();
+                            const pillPrefix = (m.role === 'user' && !rawTxt.startsWith('/'))
+                                ? (m.command_pill || (m.mode && m.mode !== 'auto' ? `/${m.mode}` : ''))
+                                : '';
+                            const fullCopy = pillPrefix ? `${pillPrefix} ${rawTxt}`.trim() : rawTxt;
+                            comp.utils.copyRawText(fullCopy, "📋 Message copied!");
+                        }}>
+                    </sutram-btn>
+                    ${m.role === 'user' ? html`
+                        <sutram-btn
+                            ?compact=${true}
+                            intent="warning"
+                            icon="rewind"
+                            title="Rewind conversation to this prompt (restores pre-turn working set & mode)"
+                            @click=${() => comp._rewindToMessageBubble(m, mIdx)}>
+                        </sutram-btn>
+                    ` : ''}
+                    <sutram-btn
+                        ?compact=${true}
+                        intent="neutral"
+                        icon="x"
+                        title="Rewind to before this message (keeps composer)"
+                        @click=${() => comp._removeMessageBubble(m, mIdx)}>
+                    </sutram-btn>
+                </sutram-stack>
+            </sutram-stack>
+            <sutram-label intent="neutral" ?multiline=${true} .text=${m.content}></sutram-label>
+        </sutram-surface>
+    `;
+}
+
 export class InSetuCoreAgentSessions extends InSetuElement {
     static get extensionName() { return 'agent'; }
     static properties = {

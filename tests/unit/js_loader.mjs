@@ -62,8 +62,11 @@ if (typeof globalThis.window === 'undefined') {
         unobserve() {}
         disconnect() {}
     };
+    const registryMap = new Map();
+    const ctorToTagMap = new Map();
     globalThis.HTMLElement = class HTMLElement {
         constructor() {
+            this.tagName = ctorToTagMap.get(new.target) || 'DIV';
             this.dataset = {};
             this.style = { setProperty() {}, removeProperty() {} };
             this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
@@ -92,9 +95,13 @@ if (typeof globalThis.window === 'undefined') {
     };
     globalThis.Element = globalThis.HTMLElement;
     globalThis.Node = class Node {};
-    const registryMap = new Map();
     globalThis.customElements = {
-        define(name, ctor) { if (!registryMap.has(name)) registryMap.set(name, ctor); },
+        define(name, ctor) {
+            if (!registryMap.has(name)) {
+                registryMap.set(name, ctor);
+                ctorToTagMap.set(ctor, String(name).toUpperCase());
+            }
+        },
         get(name) { return registryMap.get(name); }
     };
     globalThis.document = {

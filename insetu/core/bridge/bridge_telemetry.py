@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 import zipfile
 
+from insetu.core.agent import session_ledger
 from insetu.core.gather.context_assemble import (
     collect_workspace_secrets as _collect_secrets,
     project_resource_lens,
@@ -69,17 +70,7 @@ def log_bridge_heal_audit(
 
 
 def _resolve_target_session_id(ctx, session_id: Optional[str] = None) -> Optional[str]:
-    clean_sid = str(session_id or "").strip()
-    try:
-        agent_db = ctx.get_db("agent")
-        if clean_sid:
-            row = agent_db.execute("SELECT session_id FROM chat_sessions WHERE session_id=?", (clean_sid,)).fetchone()
-            if row:
-                return row["session_id"]
-        row = agent_db.execute("SELECT session_id FROM chat_sessions ORDER BY updated_at DESC LIMIT 1").fetchone()
-        return row["session_id"] if row else None
-    except Exception:
-        return None
+    return session_ledger.resolve_session_id(ctx, session_id)
 
 
 def build_session_telemetry_files_map(
@@ -100,22 +91,17 @@ def build_session_telemetry_files_map(
         if overview_proj.get("content"):
             files_map["00_session_overview.txt"] = _scrub_secrets(overview_proj["content"], secrets_set)
         try:
-            agent_db = ctx.get_db("agent")
-            user_turns = agent_db.execute(
-                "SELECT message_id, seq FROM chat_messages WHERE session_id=? AND role='user' ORDER BY seq ASC, timestamp ASC",
-                (target_sid,),
-            ).fetchall()
+            # Rewound turns are exported too (named *_superseded_dossier.txt): they are often the ones worth diagnosing.
+            user_turns = session_ledger.list_session_turn_messages(ctx, target_sid, role="user")
             if not user_turns:
-                user_turns = agent_db.execute(
-                    "SELECT message_id, seq FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
-                    (target_sid,),
-                ).fetchall()
+                user_turns = session_ledger.list_session_turn_messages(ctx, target_sid)
             for idx_t, ut in enumerate(user_turns, 1):
                 mid = ut["message_id"]
                 seq_num = int(ut["seq"] or idx_t)
                 turn_proj = project_resource_lens(ctx, f"msg://{mid}#telemetry", lens="full", include_telemetry=True)
                 if turn_proj.get("content"):
-                    files_map[f"turn_{seq_num:03d}_{mid}_dossier.txt"] = _scrub_secrets(turn_proj["content"], secrets_set)
+                    sup_tag = "_superseded" if str(ut.get("superseded_by") or "").strip() else ""
+                    files_map[f"turn_{seq_num:03d}_{mid}{sup_tag}_dossier.txt"] = _scrub_secrets(turn_proj["content"], secrets_set)
         except Exception:
             pass
 
@@ -190,11 +176,8 @@ def compile_ai_telemetry_context(
         try:
             target_sid = _resolve_target_session_id(ctx, session_id)
             if target_sid:
-                t_row = ctx.get_db("agent").execute(
-                    "SELECT timestamp FROM chat_messages WHERE session_id=? AND role='user' ORDER BY seq DESC, timestamp DESC LIMIT 1",
-                    (target_sid,),
-                ).fetchone()
-                if t_row and t_row["timestamp"]:
+                t_row = session_ledger.get_latest_live_user_message(ctx, target_sid)
+                if t_row and t_row.get("timestamp"):
                     latest_turn_ts = float(t_row["timestamp"])
         except Exception:
             latest_turn_ts = 0.0

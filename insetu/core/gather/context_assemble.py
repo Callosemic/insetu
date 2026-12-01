@@ -70,28 +70,35 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
         has_telemetry_frag = "#telemetry" in clean_uri or bool(params.get("include_telemetry"))
         canon_msg_uri, target_id, uri_wants_raw = parse_message_uri(clean_uri)
         try:
-            agent_db = ctx.get_db("agent")
-            s_row = agent_db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (target_id,)).fetchone()
+            from insetu.core.agent import session_ledger as _session_ledger
+            s_row = _session_ledger.get_session_row(ctx, target_id)
             if s_row:
                 return _project_session_msg_lens(
                     ctx, target_id, dict(s_row), clean_lens,
                     scrub_fn=scrub_outbound_secrets, collect_secrets_fn=collect_workspace_secrets,
                     build_proj_fn=_build_projection_dict,
                 )
-            row = agent_db.execute(
-                "SELECT message_id, session_id, seq, role, content, raw_content, receipt, transaction_id, timestamp, compacted_into_id, context_hashes_json FROM chat_messages WHERE message_id=?",
-                (target_id,),
-            ).fetchone()
+            row = _session_ledger.get_message_by_id(ctx, target_id)
             if not row:
                 return _build_projection_dict(canon_msg_uri, clean_lens, clean_lens, "")
             rk, served = dict(row), clean_lens
+            sup_by = str(rk.get("superseded_by") or "").strip()
+            sup_tag = f" [SUPERSEDED by {sup_by}]" if sup_by else ""
             if clean_lens == "outline":
-                text_out = f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')})]"
+                text_out = scrub_outbound_secrets(
+                    f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')}){sup_tag}]",
+                    collect_workspace_secrets(ctx),
+                )
             elif clean_lens == "slice":
-                text_out = f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')})]: {rk.get('receipt') or (rk.get('content') or '')[:180]}"
+                text_out = scrub_outbound_secrets(
+                    f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')}){sup_tag}]: {rk.get('receipt') or (rk.get('content') or '')[:180]}",
+                    collect_workspace_secrets(ctx),
+                )
             elif clean_lens == "diff" and rk.get("transaction_id"):
                 diff_res = ctx.call("bridge.turn_diff", transaction_ids=[t for t in str(rk["transaction_id"]).split(",") if t], wait=True)
-                text_out = diff_res.get("diff_text", "") if isinstance(diff_res, dict) else str(diff_res or "")
+                raw_diff = diff_res.get("diff_text", "") if isinstance(diff_res, dict) else str(diff_res or "")
+                raw_out = f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')}){sup_tag}]\n{raw_diff}" if sup_tag else raw_diff
+                text_out = scrub_outbound_secrets(raw_out, collect_workspace_secrets(ctx))
             else:
                 served = "full"
                 want_raw = bool(params.get("raw")) or uri_wants_raw
@@ -654,12 +661,8 @@ def heal_missing_ephemeral_quickpack(ctx, base_uri: str, parsed_entry: Dict[str,
     """Re-materializes a missing `quickpack_*` / `turn_*` context artifact from active session checkpoints or manifest file lists."""
     entry_meta = (parsed_entry.get("meta") or {}) if isinstance(parsed_entry, dict) else {}
     try:
-        agent_conn = ctx.get_db("agent")
-        cp_rows = agent_conn.execute(
-            "SELECT checkpoint_json FROM chat_sessions WHERE checkpoint_json IS NOT NULL AND checkpoint_json != 'null' ORDER BY updated_at DESC LIMIT 10"
-        ).fetchall()
-        for cp_r in cp_rows:
-            cp_str = cp_r["checkpoint_json"] or ""
+        from insetu.core.agent import session_ledger as _session_ledger
+        for cp_str in _session_ledger.list_recent_session_checkpoints(ctx, limit=10):
             if base_uri not in cp_str:
                 continue
             cp_obj = json.loads(cp_str)

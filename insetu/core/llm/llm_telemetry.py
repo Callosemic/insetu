@@ -12,30 +12,24 @@ import time
 from typing import Any, Dict, Optional, Tuple
 import uuid
 
-from insetu.core.sdk import execution_frame, get_connection, get_current_baggage
+from insetu.core.sdk import execution_frame, get_current_baggage
 from insetu.core.utils_core import BoundedCache, get_domain_cache_path, load_json_config
 
 
 @contextmanager
 def telemetry_session_scope(session_id: Optional[str], workspace_id: Optional[str] = None, turn_msg_id: Optional[str] = None):
-    """Binds session_id and turn_msg_id into the active ExecutionFrame baggage (inherited across threads and workers)."""
+    """Binds session_id and turn_msg_id into the active ExecutionFrame baggage (inherited across threads and workers).
+
+    The turn id comes only from the caller or an enclosing frame (the agent worker binds it for its whole turn). With
+    neither, calls carry no turn id and turn dossiers match them by session and time window; this layer never reads
+    the agent's session tables.
+    """
     clean_sid = str(session_id or "").strip()
     clean_tmid = str(turn_msg_id or "").strip()
     wid = str(workspace_id or "default")
     if not clean_sid:
         yield
         return
-    if not clean_tmid and not get_current_baggage().get("turn_msg_id"):
-        try:
-            ag_conn = get_connection("agent", wid)
-            u_row = ag_conn.execute(
-                "SELECT message_id FROM chat_messages WHERE session_id=? AND role='user' ORDER BY seq DESC, timestamp DESC LIMIT 1",
-                (clean_sid,),
-            ).fetchone()
-            if u_row and u_row["message_id"]:
-                clean_tmid = str(u_row["message_id"])
-        except Exception:
-            clean_tmid = ""
     with execution_frame(workspace_id=wid, baggage={"session_id": clean_sid, "turn_msg_id": clean_tmid}):
         yield
 

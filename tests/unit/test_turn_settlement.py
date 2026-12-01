@@ -1,4 +1,4 @@
-"""Unit and fitness tests for Sprint A2.9: one SQL writer per session table and atomic turn settlement."""
+"""Unit and fitness tests for Sprints A2.9 & A2.10: single-seam session ledger, atomic turn settlement, and append-only forward rewind."""
 
 import ast
 import json
@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from flask import Flask
 
 import akasa.utils as akasa_utils
 from akasa.db import apply_declarative_schema, get_connection
@@ -16,22 +17,26 @@ from akasa.utils import load_config
 from akasa.vfs import sync_vfs_barrier
 from akasa.workers import _init_worker_schema
 
+from insetu.core.agent import engine_agent
 from insetu.core.agent.engine_agent import AGENT_SCHEMA, agent_bp
 from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent import session_ledger
 from insetu.core.agent.session_ledger import (
+    SessionRewindError,
+    get_session_first_message_ts,
     load_session_messages_state,
     next_session_seq,
     session_transaction,
 )
+from insetu.core.agent.session_views import compact_session_history
 from insetu.core.agent.turn_settlement import (
     load_session_state,
     settle_bind_active_job,
     settle_budget_ratchet,
     settle_committed_transaction,
     settle_completed_turn,
-    settle_delete_message,
     settle_delete_session,
+    settle_forward_rewind,
     settle_ingested_reply,
     settle_paused_turn,
     settle_plan_task_action,
@@ -39,10 +44,13 @@ from insetu.core.agent.turn_settlement import (
     settle_undo,
     settle_worker_error,
 )
+from insetu.core.gather.context_assemble import project_resource_lens
 from insetu.core.sdk import reset_kernel_state
+from insetu.core.bridge.bridge_telemetry import build_session_telemetry_files_map
 from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
 from insetu.core.cartographer.cartographer import CARTOGRAPHER_SCHEMA
 from insetu.core.gather.engine_gather import VFS_INDEX_SCHEMA
+from insetu.core.llm.engine_llm import LLM_SCHEMA
 from insetu.core.topology.engine_topology import (
     TOPOLOGY_SCHEMA,
     force_topology_scan,
@@ -457,37 +465,278 @@ class TestTurnSettlement(unittest.TestCase):
         self.assertEqual(row["active_plan_path"] or "", "")
         self.assertTrue(json.loads(row["active_plan_json"]).get("is_ephemeral"))
 
-    def test_delete_newest_message_does_not_rewind_session_state(self):
-        """Deleting the newest message removes the row without implicitly rewinding working_set_json or active_plan_json."""
+    def test_delete_message_restores_pre_turn_session_state(self):
+        """Deleting message k is a forward rewind: restores working_set_json, active_plan_json, and web_chat_state_json to k's pre-turn snapshot."""
         agent_ctx = agent_bp.get_context("default")
-        sid = "ses_delete_no_rewind"
-        kept_ws = [{"filepath": "vfs://alpha/kept.py", "tier": "pinned", "idle_turns": 0, "user_pinned": True}]
-        self._seed_session(agent_ctx, sid, seq_counter=1, working_set_json=json.dumps(kept_ws))
+        sid = "ses_delete_forward_rewind"
+        pre_ws = [{"filepath": "vfs://alpha/pre.py", "tier": "pinned", "idle_turns": 0, "user_pinned": True}]
+        post_ws = pre_ws + [{"filepath": "vfs://alpha/scouted.py", "tier": "pinned", "idle_turns": 0, "user_pinned": False}]
+        pre_plan = {"title": "Pre Plan", "active_task_id": "T1", "tasks": [{"id": "T1", "description": "Step 1", "completed": False}]}
+        post_plan = {"title": "Post Plan", "active_task_id": "T2", "tasks": [{"id": "T1", "description": "Step 1", "completed": True}, {"id": "T2", "description": "Step 2", "completed": False}]}
+        pre_hashes = {"vfs://alpha/pre.py": "full:1111"}
+        post_hashes = {"vfs://alpha/pre.py": "full:1111", "vfs://alpha/scouted.py": "full:2222"}
+
+        self._seed_session(
+            agent_ctx,
+            sid,
+            seq_counter=2,
+            working_set_json=json.dumps(post_ws),
+            active_plan_json=json.dumps(post_plan),
+            web_chat_state_json=json.dumps({"window_mode": "same_window", "sent_hashes": post_hashes}),
+        )
+        now = time.time()
         agent_ctx.db.execute(
             "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                "msg_newest_1",
+                "msg_del_k",
                 sid,
                 1,
                 "user",
-                "Hello",
-                "Hello",
-                time.time(),
-                json.dumps({"__envelope__": {"working_set": [], "active_plan": None}}),
+                "Turn to delete",
+                "Turn to delete",
+                now,
+                json.dumps({"__envelope__": {"working_set": pre_ws, "active_plan": pre_plan, "sent_hashes": pre_hashes}}),
             ),
+        )
+        agent_ctx.db.execute(
+            "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("msg_del_reply", sid, 2, "assistant", "Reply to delete", "Reply to delete", now + 1, "{}"),
         )
         agent_ctx.db.commit()
 
-        settle_delete_message(agent_ctx, "msg_newest_1")
+        settle_forward_rewind(agent_ctx, message_id="msg_del_k", restore_composer=False)
         self.assertFalse(get_connection("agent", "default").in_transaction)
 
-        msg_cnt = agent_ctx.db.execute("SELECT COUNT(*) AS cnt FROM chat_messages WHERE session_id=?", (sid,)).fetchone()["cnt"]
+        s_after = agent_ctx.db.execute(
+            "SELECT working_set_json, active_plan_json, web_chat_state_json FROM chat_sessions WHERE session_id=?",
+            (sid,),
+        ).fetchone()
+        self.assertEqual([w["filepath"] for w in json.loads(s_after["working_set_json"])], ["vfs://alpha/pre.py"])
+        self.assertEqual(json.loads(s_after["active_plan_json"])["active_task_id"], "T1")
+        self.assertEqual(json.loads(s_after["web_chat_state_json"])["sent_hashes"], pre_hashes)
+
+    def test_forward_rewind_marks_rows_superseded_and_appends_event(self):
+        """After a delete or rewind from k, every row from k onward remains in chat_messages marked superseded_by=<event_id>, and the role='event' row is newest."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_supersede_append"
+        self._seed_session(agent_ctx, sid, seq_counter=3)
+        now = time.time()
+        for seq_no, mid, role, body in (
+            (1, "msg_keep_1", "user", "Keep me"),
+            (2, "msg_sup_2", "user", "Rewind from here"),
+            (3, "msg_sup_3", "assistant", "Reply after rewind target"),
+        ):
+            agent_ctx.db.execute(
+                "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (mid, sid, seq_no, role, body, body, now + seq_no, json.dumps({"__envelope__": {"working_set": [], "active_plan": None, "sent_hashes": {}}})),
+            )
+        agent_ctx.db.commit()
+
+        res = settle_forward_rewind(agent_ctx, message_id="msg_sup_2", restore_composer=True)
+        event_id = res.get("event_id")
+        self.assertTrue(event_id and str(event_id).startswith("msg_"), f"Expected rewind event_id, got: {res}")
+
+        rows = [
+            dict(r) for r in agent_ctx.db.execute(
+                "SELECT message_id, seq, role, content, superseded_by FROM chat_messages WHERE session_id=? ORDER BY seq ASC",
+                (sid,),
+            ).fetchall()
+        ]
+        self.assertEqual(len(rows), 4, "No rows may be deleted; original 3 rows plus 1 rewind event must remain")
+        self.assertFalse(rows[0].get("superseded_by"))
+        self.assertEqual(rows[1]["superseded_by"], event_id)
+        self.assertEqual(rows[2]["superseded_by"], event_id)
+        self.assertEqual(rows[3]["message_id"], event_id)
+        self.assertEqual(rows[3]["role"], "event")
+        self.assertEqual(rows[3]["seq"], 4)
+        self.assertIn("#2", rows[3]["content"])
+        self.assertFalse(rows[3].get("superseded_by"))
+
+    def test_superseded_rows_excluded_from_procession_history_and_compaction_but_reachable_via_msg_uri(self):
+        """Active procession, LLM history, and compaction exclude superseded rows (and events stay out of LLM history), while msg://<id> still resolves superseded rows and marks them superseded."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_superseded_reads"
+        self._seed_session(agent_ctx, sid, seq_counter=3)
+        now = time.time()
+        for seq_no, mid, role, body in (
+            (1, "msg_live_1", "user", "Live prompt 1"),
+            (2, "msg_gone_2", "user", "Superseded prompt 2"),
+            (3, "msg_gone_3", "assistant", "Superseded reply 3"),
+        ):
+            agent_ctx.db.execute(
+                "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (mid, sid, seq_no, role, body, body, now + seq_no, json.dumps({"__envelope__": {"working_set": [], "active_plan": None, "sent_hashes": {}}})),
+            )
+        agent_ctx.db.commit()
+
+        res = settle_forward_rewind(agent_ctx, message_id="msg_gone_2", restore_composer=False)
+        event_id = res.get("event_id")
+
+        loaded = load_session_messages_state(agent_ctx, sid)
+        live_ids = [m["message_id"] for m in loaded["messages"]]
+        self.assertIn("msg_live_1", live_ids)
+        self.assertIn(event_id, live_ids)
+        self.assertNotIn("msg_gone_2", live_ids)
+        self.assertNotIn("msg_gone_3", live_ids)
+        evt_entry = next(m for m in loaded["messages"] if m["message_id"] == event_id)
+        self.assertEqual(evt_entry.get("superseded_count"), 2)
+        self.assertEqual([m["message_id"] for m in (evt_entry.get("superseded_messages") or [])], ["msg_gone_2", "msg_gone_3"])
+
+        # Compaction / LLM history excludes both superseded rows and event rows
+        history_msgs, _, _ = compact_session_history(agent_ctx, sid, loaded["messages"], "", {})
+        joined_history = "\n".join(m["content"] for m in history_msgs)
+        self.assertIn("Live prompt 1", joined_history)
+        self.assertNotIn("Superseded prompt 2", joined_history)
+        self.assertNotIn("Rewound to before", joined_history)
+
+        # msg://<id> still resolves the superseded row and states it was superseded
+        proj = project_resource_lens(agent_ctx, "msg://msg_gone_2", lens="full")
+        self.assertIn("Superseded prompt 2", proj["content"])
+        self.assertIn("SUPERSEDED", proj["content"].upper())
+        self.assertIn(event_id, proj["content"])
+
+    def test_rewind_restores_composer_and_delete_does_not(self):
+        """POST agent/rewind restores composer metadata (prompt_text, mode, routine_id, scope); DELETE agent/messages/<id> does not."""
+        agent_ctx = agent_bp.get_context("default")
+        app = Flask(__name__)
+        app.register_blueprint(agent_bp.bp)
+        client = app.test_client()
+
+        for sid, mid in (("ses_comp_rewind", "msg_cr_1"), ("ses_comp_delete", "msg_cd_1")):
+            self._seed_session(agent_ctx, sid, seq_counter=1)
+            snap = {
+                "mode": "plan",
+                "routine_id": "plan",
+                "scope": "docs",
+                "prompt_clean": "Draft the migration plan",
+                "working_set": [],
+                "active_plan": None,
+                "sent_hashes": {},
+            }
+            agent_ctx.db.execute(
+                "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (mid, sid, 1, "user", "Draft the migration plan", "/plan Draft the migration plan", time.time(), json.dumps({"__envelope__": snap})),
+            )
+        agent_ctx.db.commit()
+
+        r_rewind = client.post("/api/default/agent/rewind", json={"message_id": "msg_cr_1", "session_id": "ses_comp_rewind"})
+        self.assertEqual(r_rewind.status_code, 200)
+        d_rewind = r_rewind.get_json()
+        self.assertTrue(d_rewind.get("restore_composer"))
+        self.assertEqual(d_rewind.get("prompt_text"), "Draft the migration plan")
+        self.assertEqual(d_rewind.get("mode"), "plan")
+        self.assertTrue(d_rewind.get("event_id"))
+
+        r_del = client.delete("/api/default/agent/messages/msg_cd_1")
+        self.assertEqual(r_del.status_code, 200)
+        d_del = r_del.get_json()
+        self.assertFalse(d_del.get("restore_composer", True))
+        self.assertNotIn("prompt_text", d_del)
+        self.assertTrue(d_del.get("event_id"))
+
+    def test_consecutive_forward_rewinds_supersede_correctly_and_seq_never_repeats(self):
+        """Two forward rewinds in a row supersede the right live rows each time and seq numbers never repeat."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_double_rewind"
+        self._seed_session(agent_ctx, sid, seq_counter=0)
+
+        m1 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 1")
+        m2 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 2")
+        rw1 = settle_forward_rewind(agent_ctx, message_id=m2["message_id"], restore_composer=True)
+        m3 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 3 after first rewind")
+        rw2 = settle_forward_rewind(agent_ctx, message_id=m1["message_id"], restore_composer=False)
+
+        rows = [
+            dict(r) for r in agent_ctx.db.execute(
+                "SELECT message_id, seq, role, superseded_by FROM chat_messages WHERE session_id=? ORDER BY seq ASC",
+                (sid,),
+            ).fetchall()
+        ]
+        seqs = [r["seq"] for r in rows]
+        self.assertEqual(seqs, list(range(1, len(rows) + 1)), "seq values must be strictly consecutive and never repeat")
+        self.assertEqual(len(rows), 5, "Expected 3 user messages + 2 rewind event rows, zero deletions")
+
+        by_id = {r["message_id"]: r for r in rows}
+        self.assertEqual(by_id[m2["message_id"]]["superseded_by"], rw1["event_id"])
+        self.assertEqual(by_id[m1["message_id"]]["superseded_by"], rw2["event_id"])
+        self.assertEqual(by_id[rw1["event_id"]]["superseded_by"], rw2["event_id"])
+        self.assertEqual(by_id[m3["message_id"]]["superseded_by"], rw2["event_id"])
+        self.assertFalse(by_id[rw2["event_id"]].get("superseded_by"))
+
+    def test_forward_rewind_rolls_back_atomically_on_mid_settlement_error(self):
+        """A failure mid-settlement inside settle_forward_rewind leaves chat_messages and chat_sessions untouched."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_rewind_atomic"
+        self._seed_session(agent_ctx, sid, seq_counter=1, working_set_json=json.dumps([{"filepath": "vfs://alpha/live.py", "tier": "pinned"}]))
+        agent_ctx.db.execute(
+            "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("msg_atom_1", sid, 1, "user", "Prompt 1", "Prompt 1", time.time(), json.dumps({"__envelope__": {"working_set": [], "active_plan": None, "sent_hashes": {}}})),
+        )
+        agent_ctx.db.commit()
+
+        # Trigger fails on chat_sessions UPDATE inside the settlement transaction
+        agent_ctx.db.execute(
+            "CREATE TEMP TRIGGER fail_session_update_on_rewind BEFORE UPDATE ON chat_sessions "
+            "BEGIN SELECT RAISE(ABORT, 'injected_rewind_session_fail'); END"
+        )
+        agent_ctx.db.commit()
+        try:
+            with self.assertRaises(Exception):
+                settle_forward_rewind(agent_ctx, message_id="msg_atom_1", restore_composer=False)
+        finally:
+            agent_ctx.db.execute("DROP TRIGGER IF EXISTS fail_session_update_on_rewind")
+            agent_ctx.db.commit()
+
+        rows = agent_ctx.db.execute("SELECT message_id, role FROM chat_messages WHERE session_id=?", (sid,)).fetchall()
+        self.assertEqual(len(rows), 1, "Failed forward rewind must neither delete the row nor leave a partial event row")
+        self.assertEqual(rows[0]["message_id"], "msg_atom_1")
         ws_after = json.loads(
             agent_ctx.db.execute("SELECT working_set_json FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()["working_set_json"]
         )
-        self.assertEqual(msg_cnt, 0)
-        self.assertEqual([w["filepath"] for w in ws_after], ["vfs://alpha/kept.py"])
+        self.assertEqual([w["filepath"] for w in ws_after], ["vfs://alpha/live.py"])
+
+    def test_session_table_single_reader_fitness_rule(self):
+        """SESSION_TABLE_SINGLE_READER catches plain, f-string, concatenated SELECTs and get_by_id/get_all reads of chat_sessions/chat_messages outside session_ledger.py, while allowing them inside session_ledger.py."""
+        bad_read_src = (
+            "def bad_reads(ctx, cols):\n"
+            "    ctx.db.execute('SELECT * FROM chat_messages WHERE session_id=?', ('s1',))\n"
+            "    ctx.db.execute(f'SELECT {cols} FROM chat_messages WHERE message_id=?', ('m1',))\n"
+            "    ctx.db.execute('SELECT message_id ' + 'FROM chat_messages LIMIT 1')\n"
+            "    ctx.db.execute('SELECT * FROM chat_sessions WHERE session_id=?', ('s1',))\n"
+            "    ctx.db.get_by_id('chat_sessions', 's1', id_col='session_id')\n"
+            "    ctx.get_db('agent').get_all('chat_messages')\n"
+        )
+        violations = []
+        with patch("tests.fitness.rules_python.report_violation", side_effect=lambda rule, fp, ln, msg: violations.append((rule, ln, msg))):
+            eng_path = Path("insetu/core/agent/engine_agent.py")
+            BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(bad_read_src))
+            hits = [v for v in violations if v[0] == "SESSION_TABLE_SINGLE_READER"]
+            self.assertEqual(len(hits), 6, f"Expected 6 SESSION_TABLE_SINGLE_READER violations, got: {hits}")
+
+            violations.clear()
+            sl_path = Path("insetu/core/agent/session_ledger.py")
+            BackendFitnessVisitor(sl_path, sl_path.name, is_test=False).visit(ast.parse(bad_read_src))
+            self.assertEqual([v for v in violations if v[0] == "SESSION_TABLE_SINGLE_READER"], [])
+
+            violations.clear()
+            docstring_sql_src = (
+                '"""Module docs mentioning SELECT * FROM chat_messages and UPDATE chat_sessions SET title=\'x\'."""\n'
+                'def helper():\n'
+                '    """Function docs mentioning SELECT message_id FROM chat_sessions."""\n'
+                '    return 1\n'
+            )
+            BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(docstring_sql_src))
+            self.assertEqual(
+                [v for v in violations if v[0] in ("SESSION_TABLE_SINGLE_READER", "SESSION_TABLE_SINGLE_WRITER")],
+                [],
+                "Docstring SQL examples must not trigger false-positive single-reader/writer violations",
+            )
 
     def test_submit_prompt_commits_user_message_before_job_dispatch(self):
         """submit_prompt commits the user message before ctx.jobs.submit runs, and a fast-failing worker's NULL active_job_id is never clobbered."""
@@ -742,7 +991,7 @@ class TestTurnSettlement(unittest.TestCase):
         agent_ctx.db.execute("UPDATE chat_sessions SET compacted_view_json=? WHERE session_id=?", (json.dumps(broken_view), sid))
         agent_ctx.db.commit()
         with self.assertRaises(IndexError):
-            settle_delete_message(agent_ctx, mid)
+            settle_forward_rewind(agent_ctx, message_id=mid, restore_composer=False)
         still_there = agent_ctx.db.execute("SELECT COUNT(*) AS cnt FROM chat_messages WHERE message_id=?", (mid,)).fetchone()["cnt"]
         self.assertEqual(still_there, 1, "A failed message delete must leave the message")
 
@@ -823,6 +1072,7 @@ class TestTurnSettlement(unittest.TestCase):
             "insetu/core/agent/engine_agent.py",
             "insetu/core/agent/plan_ledger.py",
             "insetu/core/agent/turn_settlement.py",
+            "insetu/core/agent/session_views.py",
             "insetu/core/agent/session_ledger.py",
         ):
             violations = []
@@ -842,23 +1092,404 @@ class TestTurnSettlement(unittest.TestCase):
             BackendFitnessVisitor(sl_path, sl_path.name, is_test=False).visit(ast.parse(tx_owner_src))
         self.assertEqual([v for v in violations if v[0] == "SESSION_COMMIT_SINGLE_OWNER"], [])
 
-        # The ctx.db wrapper's delete/update/insert_or_replace commit internally, so the rule treats them as commits,
-        # in session_ledger.py too (a writer that calls one ends the settlement's transaction early).
+        # The ctx.db / _agent_db(ctx) wrapper's delete/update/insert_or_replace commit internally, so the rule treats
+        # them as commits in session_ledger.py too (a writer that calls one ends the settlement's transaction early).
         wrapper_src = (
             "def delete_rows(ctx, sid):\n"
             "    ctx.db.delete('chat_messages', 'session_id', sid)\n"
             "    ctx.db.update('chat_sessions', {'title': 't'}, 'session_id', sid)\n"
             "    ctx.db.insert_or_replace('chat_sessions', {'session_id': sid})\n"
-            "    ctx.db.execute('DELETE FROM chat_messages WHERE session_id=?', (sid,))\n"
+            "    _agent_db(ctx).commit()\n"
+            "    adb = _agent_db(ctx)\n"
+            "    adb.delete('chat_sessions', 'session_id', sid)\n"
+            "    _agent_db(ctx).execute('DELETE FROM chat_messages WHERE session_id=?', (sid,))\n"
         )
         violations = []
         with patch("tests.fitness.rules_python.report_violation", side_effect=lambda rule, fp, ln, msg: violations.append((rule, ln, msg))):
             sl_path = Path("insetu/core/agent/session_ledger.py")
             BackendFitnessVisitor(sl_path, sl_path.name, is_test=False).visit(ast.parse(wrapper_src))
         self.assertEqual(
-            sorted(ln for rule, ln, _ in violations if rule == "SESSION_COMMIT_SINGLE_OWNER"), [2, 3, 4],
-            "Committing wrapper calls must be flagged and a plain execute must not",
+            sorted(ln for rule, ln, _ in violations if rule == "SESSION_COMMIT_SINGLE_OWNER"), [2, 3, 4, 5, 7],
+            "Committing wrapper and _agent_db(ctx) commit calls must be flagged and a plain execute must not",
         )
+
+    def test_deleting_assistant_message_restores_pre_message_state_not_post_turn_state(self):
+        """Deleting an assistant message restores prior_snap (state before the reply) rather than the assistant row's own post-turn snapshot."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_del_assistant"
+        pre_ws = [{"filepath": "vfs://alpha/pre.py", "tier": "pinned", "idle_turns": 0, "user_pinned": True}]
+        post_ws = pre_ws + [{"filepath": "vfs://alpha/post.py", "tier": "pinned", "idle_turns": 0, "user_pinned": False}]
+        pre_plan = {"title": "Plan", "active_task_id": "T1", "tasks": [{"id": "T1", "description": "Step 1", "completed": False}]}
+        post_plan = {"title": "Plan", "active_task_id": "T2", "tasks": [{"id": "T1", "description": "Step 1", "completed": True}, {"id": "T2", "description": "Step 2", "completed": False}]}
+
+        self._seed_session(
+            agent_ctx,
+            sid,
+            seq_counter=2,
+            working_set_json=json.dumps(post_ws),
+            active_plan_json=json.dumps(post_plan),
+        )
+        now = time.time()
+        agent_ctx.db.execute(
+            "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("msg_u1", sid, 1, "user", "User prompt", "User prompt", now, json.dumps({"__envelope__": {"working_set": pre_ws, "active_plan": pre_plan, "sent_hashes": {}}})),
+        )
+        agent_ctx.db.execute(
+            "INSERT INTO chat_messages (message_id, session_id, seq, role, content, raw_content, timestamp, context_hashes_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("msg_a2", sid, 2, "assistant", "Assistant reply", "Assistant reply", now + 1, json.dumps({"__envelope__": {"working_set": post_ws, "active_plan": post_plan, "sent_hashes": {"vfs://alpha/post.py": "full:abc"}}})),
+        )
+        agent_ctx.db.commit()
+
+        res = settle_forward_rewind(agent_ctx, message_id="msg_a2", restore_composer=False)
+        s_after = agent_ctx.db.execute("SELECT working_set_json, active_plan_json FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()
+        self.assertEqual([w["filepath"] for w in json.loads(s_after["working_set_json"])], ["vfs://alpha/pre.py"])
+        self.assertEqual(json.loads(s_after["active_plan_json"])["active_task_id"], "T1")
+        self.assertEqual(res["superseded_count"], 1)
+
+    def test_consecutive_forward_rewinds_hydrate_all_superseded_messages_transitively(self):
+        """When Rewind 2 supersedes Rewind 1, load_session_messages_state attaches all transitively superseded user/assistant messages to Rewind 2 without orphaning earlier messages or counting nested events."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_transitive_hydrate"
+        self._seed_session(agent_ctx, sid, seq_counter=0)
+
+        m1 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 1")
+        m2 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 2")
+        settle_forward_rewind(agent_ctx, message_id=m2["message_id"], restore_composer=True)
+        m3 = settle_ingested_reply(agent_ctx, session_id=sid, role="user", raw_text="Turn 3")
+        rw2 = settle_forward_rewind(agent_ctx, message_id=m1["message_id"], restore_composer=False)
+
+        loaded = load_session_messages_state(agent_ctx, sid)
+        self.assertEqual([m["message_id"] for m in loaded["messages"]], [rw2["event_id"]])
+        evt = loaded["messages"][0]
+        self.assertEqual(evt["superseded_count"], 3)
+        self.assertEqual(
+            [m["message_id"] for m in evt["superseded_messages"]],
+            [m1["message_id"], m2["message_id"], m3["message_id"]],
+        )
+
+    def test_rewind_clears_promoted_plan_path_and_preserves_prior_snap_across_undo_receipt(self):
+        """Rewinding before a promoted plan clears active_plan_path, and rewinding after a snapshot-less /undo message still restores the last __envelope__ working set and plan."""
+        plans_dir = self.repo_dir / "docs" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        plan_uri = "vfs://alpha/docs/plans/2026-11-28-promoted.md"
+        (plans_dir / "2026-11-28-promoted.md").write_text("# Promoted\n\n- [ ] [T1] Step 1\n", encoding="utf-8")
+        force_topology_scan("default")
+
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_plan_path_and_undo_snap"
+        promoted_plan = {
+            "title": "Promoted",
+            "plan_filepath": plan_uri,
+            "is_ephemeral": False,
+            "active_task_id": "T1",
+            "tasks": [{"id": "T1", "description": "Step 1", "completed": False, "targets": ["vfs://alpha/a.py"]}],
+        }
+        kept_ws = [{"filepath": "vfs://alpha/a.py", "tier": "pinned", "idle_turns": 0, "user_pinned": True}]
+        self._seed_session(
+            agent_ctx,
+            sid,
+            seq_counter=0,
+            active_plan_path=plan_uri,
+            active_plan_json=json.dumps(promoted_plan),
+            working_set_json=json.dumps(kept_ws),
+        )
+        now = time.time()
+        with session_transaction(agent_ctx):
+            u1 = session_ledger.append_session_message(
+                agent_ctx,
+                sid,
+                "user",
+                "Create and promote plan",
+                envelope_snapshot={"working_set": [], "active_plan": None, "sent_hashes": {}},
+                now=now,
+            )
+            session_ledger.append_session_message(
+                agent_ctx,
+                sid,
+                "assistant",
+                "Promoted plan.",
+                envelope_snapshot={"working_set": kept_ws, "active_plan": promoted_plan, "sent_hashes": {}},
+                now=now + 1,
+            )
+        # Append a snapshot-less /undo receipt followed by another assistant reply
+        settle_undo(agent_ctx, session_id=sid, transaction_id="tx_undo_1", revert_result={"message": "Reverted."})
+        a_after_undo = settle_ingested_reply(agent_ctx, session_id=sid, role="assistant", raw_text="Follow-up reply after undo")
+
+        # Deleting the reply after /undo must scan past the snapshot-less undo row and preserve kept_ws + promoted_plan
+        settle_forward_rewind(agent_ctx, message_id=a_after_undo["message_id"], restore_composer=False)
+        mid_state = load_session_state(agent_ctx, sid)
+        self.assertEqual([w["filepath"] for w in mid_state["working_set"]], ["vfs://alpha/a.py"])
+        self.assertEqual(mid_state["active_plan_path"], plan_uri)
+        self.assertEqual(mid_state["active_plan"]["active_task_id"], "T1")
+
+        # Rewinding to u1 (before the plan existed) must clear active_plan_path even though plan.md still exists on disk
+        settle_forward_rewind(agent_ctx, message_id=u1["message_id"], restore_composer=False)
+        reset_state = load_session_state(agent_ctx, sid)
+        self.assertIsNone(reset_state["active_plan"])
+        self.assertEqual(reset_state["active_plan_path"], "")
+
+    def test_rewind_validation_errors_raise_and_rollback_cleanly(self):
+        """Missing, superseded, cross-session mismatched, and role='event' targets raise SessionRewindError without committing or advancing seq_counter."""
+        agent_ctx = agent_bp.get_context("default")
+        self._seed_session(agent_ctx, "ses_val_a", seq_counter=0)
+        self._seed_session(agent_ctx, "ses_val_b", seq_counter=0)
+        m_a = settle_ingested_reply(agent_ctx, session_id="ses_val_a", role="user", raw_text="Hello A")
+
+        with self.assertRaises(SessionRewindError) as ctx_miss:
+            settle_forward_rewind(agent_ctx, message_id="msg_nonexistent", restore_composer=False)
+        self.assertEqual(ctx_miss.exception.status_code, 404)
+
+        with self.assertRaises(SessionRewindError) as ctx_mismatch:
+            settle_forward_rewind(agent_ctx, message_id=m_a["message_id"], session_id="ses_val_b", restore_composer=True)
+        self.assertEqual(ctx_mismatch.exception.status_code, 400)
+
+        rw = settle_forward_rewind(agent_ctx, message_id=m_a["message_id"], restore_composer=False)
+        with self.assertRaises(SessionRewindError) as ctx_sup:
+            settle_forward_rewind(agent_ctx, message_id=m_a["message_id"], restore_composer=False)
+        self.assertEqual(ctx_sup.exception.status_code, 404)
+
+        with self.assertRaises(SessionRewindError) as ctx_evt:
+            settle_forward_rewind(agent_ctx, message_id=rw["event_id"], restore_composer=False)
+        self.assertEqual(ctx_evt.exception.status_code, 400)
+        self.assertFalse(get_connection("agent", "default").in_transaction)
+
+        app = Flask(__name__)
+        app.register_blueprint(agent_bp.bp)
+        client = app.test_client()
+        self.assertEqual(client.delete("/api/default/agent/messages/msg_nonexistent").status_code, 404)
+        self.assertEqual(client.delete(f"/api/default/agent/messages/{rw['event_id']}").status_code, 400)
+        self.assertEqual(client.post("/api/default/agent/rewind", json={"session_id": "ses_val_b"}).status_code, 404)
+
+    def test_superseded_turn_dossier_isolates_branch_reply_and_preserves_first_ts(self):
+        """msg://<superseded_user>#telemetry pairs with its superseded reply (excluding post-rewind calls), diff lens marks SUPERSEDED, and get_session_first_message_ts preserves Turn #1's timestamp."""
+        apply_declarative_schema("llm", LLM_SCHEMA, "default")
+
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_sup_dossier"
+        t0 = 1_700_000_000.0
+        self._seed_session(agent_ctx, sid, seq_counter=0, updated_at=t0)
+        with session_transaction(agent_ctx):
+            u1 = session_ledger.append_session_message(agent_ctx, sid, "user", "Superseded user turn", now=t0 + 10.0)
+            a1 = session_ledger.append_session_message(
+                agent_ctx, sid, "assistant", "Superseded assistant reply", transaction_id="tx_sup_diff", now=t0 + 15.0
+            )
+
+        llm_db = agent_ctx.get_db("llm")
+        llm_db.execute(
+            "INSERT INTO llm_telemetry (call_id, timestamp, session_id, turn_msg_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, prompt_excerpt, response_excerpt) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("call_sup_1", t0 + 12.0, sid, u1["message_id"], "agent:node:old", "thinking", "m1", "ok", 1, 50, 100, 100, "old prompt", "old resp"),
+        )
+        llm_db.commit()
+
+        rw = settle_forward_rewind(agent_ctx, message_id=u1["message_id"], restore_composer=False)
+        with session_transaction(agent_ctx):
+            u2 = session_ledger.append_session_message(agent_ctx, sid, "user", "New post-rewind turn", now=t0 + 30.0)
+            session_ledger.append_session_message(agent_ctx, sid, "assistant", "New post-rewind reply", now=t0 + 35.0)
+        llm_db.execute(
+            "INSERT INTO llm_telemetry (call_id, timestamp, session_id, turn_msg_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, prompt_excerpt, response_excerpt) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("call_new_2", t0 + 32.0, sid, u2["message_id"], "agent:node:new", "thinking", "m1", "ok", 1, 50, 100, 100, "new prompt", "new resp"),
+        )
+        llm_db.commit()
+
+        dossier = project_resource_lens(agent_ctx, f"msg://{u1['message_id']}#telemetry", lens="full")["content"]
+        self.assertIn("SUPERSEDED", dossier)
+        self.assertIn("Superseded assistant reply", dossier)
+        self.assertIn("agent:node:old", dossier)
+        self.assertNotIn("New post-rewind reply", dossier)
+        self.assertNotIn("agent:node:new", dossier)
+
+        with patch.object(type(agent_ctx), "call", return_value={"diff_text": "--- a.py\n+++ a.py"}):
+            diff_proj = project_resource_lens(agent_ctx, f"msg://{a1['message_id']}", lens="diff")["content"]
+        self.assertIn(f"[SUPERSEDED by {rw['event_id']}]", diff_proj)
+        self.assertEqual(get_session_first_message_ts(agent_ctx, sid), t0 + 10.0)
+
+        # Live paused checkpoint on chat_sessions must not bleed into a superseded turn's dossier
+        with session_transaction(agent_ctx):
+            session_ledger.save_session_checkpoint(
+                agent_ctx,
+                sid,
+                {"status": "paused_for_user", "execution_trace": [{"id": "live_paused_step", "status": "running"}]},
+            )
+        dossier_with_live_cp = project_resource_lens(agent_ctx, f"msg://{u1['message_id']}#telemetry", lens="full")["content"]
+        self.assertNotIn("live_paused_step", dossier_with_live_cp)
+
+        # Transitive multi-rewind must not pair an unanswered prompt across an intervening rewind event
+        sid_trans = "ses_trans_boundary"
+        self._seed_session(agent_ctx, sid_trans, seq_counter=0)
+        u_lone = settle_ingested_reply(agent_ctx, session_id=sid_trans, role="user", raw_text="Unanswered turn 1")
+        u_drop = settle_ingested_reply(agent_ctx, session_id=sid_trans, role="user", raw_text="Dropped turn 2")
+        settle_forward_rewind(agent_ctx, message_id=u_drop["message_id"], restore_composer=False)
+        settle_ingested_reply(agent_ctx, session_id=sid_trans, role="assistant", raw_text="Post-rewind assistant note")
+        settle_forward_rewind(agent_ctx, message_id=u_lone["message_id"], restore_composer=False)
+        lone_dossier = project_resource_lens(agent_ctx, f"msg://{u_lone['message_id']}#telemetry", lens="full")["content"]
+        self.assertNotIn("Post-rewind assistant note", lone_dossier)
+
+        # settle_ingested_reply records __envelope__ so rewinding a later note preserves ingested TASK_MANAGE plans,
+        # and msg:// scrubs workspace secrets across slice and non-telemetry full lenses
+        sid_ing = "ses_ingest_snap_and_scrub"
+        self._seed_session(agent_ctx, sid_ing, seq_counter=0)
+        c_open, c_close = "<" * 7, ">" * 7 + " EXECUTE"
+        ing_plan_reply = (
+            f"Plan ready with secret sk-supersecret999.\n\n"
+            f"{c_open} FILE: ctx://plan/active_plan.md\n"
+            f"{c_open} TASK_MANAGE\n"
+            f"ADD: T1 | kind: edit | targets: vfs://alpha/app.py | Step 1\n"
+            f"ACTIVE: T1\n"
+            f"{c_close}"
+        )
+        m_plan = settle_ingested_reply(agent_ctx, session_id=sid_ing, role="assistant", raw_text=ing_plan_reply)
+        m_later = settle_ingested_reply(agent_ctx, session_id=sid_ing, role="assistant", raw_text="Later note")
+        settle_forward_rewind(agent_ctx, message_id=m_later["message_id"], restore_composer=False)
+        after_ing_rw = load_session_state(agent_ctx, sid_ing)
+        self.assertEqual(after_ing_rw["active_plan"]["active_task_id"], "T1")
+
+        with patch("insetu.core.gather.context_assemble.collect_workspace_secrets", return_value=["sk-supersecret999"]):
+            slice_txt = project_resource_lens(agent_ctx, f"msg://{m_plan['message_id']}", lens="slice")["content"]
+            full_txt = project_resource_lens(agent_ctx, f"msg://{m_plan['message_id']}", lens="full")["content"]
+        self.assertNotIn("sk-supersecret999", slice_txt)
+        self.assertNotIn("sk-supersecret999", full_txt)
+
+
+    # --- A rewind landing while a turn runs (A2.10 review, 2026-12-01) ---
+
+    def _submit_prompt(self, agent_ctx, sid: str, text: str) -> dict:
+        """Sends a prompt through agent.prompt with job dispatch captured, returning the route result and the job kwargs."""
+        captured = {}
+
+        def _fake_submit(job_mgr_self, task_name, **kwargs):
+            captured.update(kwargs)
+            return f"job_{len(captured)}_{text[:4]}"
+
+        with patch.object(type(agent_ctx.jobs), "submit", _fake_submit):
+            res = agent_ctx.call("agent.prompt", wait=False, session_id=sid, prompt=text)
+        return {"result": res, "job_kwargs": captured}
+
+    def _turn_result(self, env_routine: str = "code", **extra) -> dict:
+        env = RoutineEnvelope(session_id="x", routine_id=env_routine)
+        return {
+            "response": "Stale reply.", "raw_response": "Stale reply.", "mode": "code", "routine_id": env_routine,
+            "envelope": env, "unapplied_patches": "<" * 7 + " FILE: vfs://alpha/a.py\n", **extra,
+        }
+
+    def test_submit_prompt_hands_the_worker_its_own_prompt_id(self):
+        """The worker learns which prompt it answers at dispatch, not from whatever is latest when it starts."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_turn_msg_id"
+        self._seed_session(agent_ctx, sid)
+        sent = self._submit_prompt(agent_ctx, sid, "First prompt")
+        self.assertEqual(sent["job_kwargs"].get("turn_message_id"), sent["result"]["message_id"])
+
+    def test_a_reply_that_lands_after_its_prompt_was_rewound_records_nothing(self):
+        """Rewinding a running turn, then sending a new prompt: the old turn's late settlement adds no live reply,
+        stages nothing, and leaves the session as the rewind and the new prompt left it."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_late_reply"
+        self._seed_session(agent_ctx, sid)
+        first = self._submit_prompt(agent_ctx, sid, "Old prompt")
+        old_turn = first["job_kwargs"]["turn_message_id"]
+        settle_forward_rewind(agent_ctx, message_id=old_turn, restore_composer=True)
+        second = self._submit_prompt(agent_ctx, sid, "New prompt")
+        before = dict(agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone())
+
+        late = settle_completed_turn(
+            agent_ctx, session_id=sid, s_row=before, user_prompt="Old prompt", mode="code",
+            attached_files=["vfs://alpha/a.py"], read_only_files=[], existing_ws_list=[], existing_web_chat_state={},
+            updated_summary="stale summary", updated_compacted_view={}, routine_result=self._turn_result(),
+            turn_message_id=old_turn,
+        )
+
+        art = late["artifact"]
+        self.assertTrue(art["superseded"])
+        self.assertEqual((art["unapplied_patches"], art["message_id"], art["task_actions"]), ("", "", []))
+        after = dict(agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone())
+        self.assertEqual(after, before, "a superseded turn must not write the session row")
+        live = session_ledger.list_live_session_messages(agent_ctx, sid)
+        self.assertEqual([(m["role"], m["content"]) for m in live], [("user", "New prompt")])
+        self.assertEqual(second["job_kwargs"]["turn_message_id"], live[0]["message_id"])
+
+    def test_paused_settlements_of_a_rewound_turn_record_nothing(self):
+        """A handoff pause or a budget pause from a turn whose prompt was rewound saves no checkpoint and no session state."""
+        agent_ctx = agent_bp.get_context("default")
+        for status in ("paused_for_user", "paused_for_budget"):
+            with self.subTest(status=status):
+                sid = f"ses_late_{status}"
+                self._seed_session(agent_ctx, sid)
+                turn = self._submit_prompt(agent_ctx, sid, "Pausing prompt")["job_kwargs"]["turn_message_id"]
+                settle_forward_rewind(agent_ctx, message_id=turn)
+                before = dict(agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone())
+                res = settle_paused_turn(
+                    agent_ctx, session_id=sid, routine_id="code",
+                    routine_result=self._turn_result(status=status, checkpoint={"status": status}, pending_handoff={"node_id": "n1"}),
+                    updated_summary="stale", turn_message_id=turn,
+                )
+                self.assertEqual(res["artifact"]["status"], "superseded")
+                after = dict(agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone())
+                self.assertEqual(after, before)
+
+    def test_live_turns_still_settle_with_their_prompt_id(self):
+        """Passing the turn's prompt id changes nothing for a turn nobody rewound."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_live_turn"
+        self._seed_session(agent_ctx, sid)
+        turn = self._submit_prompt(agent_ctx, sid, "Live prompt")["job_kwargs"]["turn_message_id"]
+        s_row = dict(agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone())
+        res = settle_completed_turn(
+            agent_ctx, session_id=sid, s_row=s_row, user_prompt="Live prompt", mode="code", attached_files=[],
+            read_only_files=[], existing_ws_list=[], existing_web_chat_state={}, updated_summary="",
+            updated_compacted_view={}, routine_result=self._turn_result(), turn_message_id=turn,
+        )
+        self.assertFalse(res["artifact"].get("superseded"))
+        self.assertTrue(res["artifact"]["unapplied_patches"])
+        roles = [m["role"] for m in session_ledger.list_live_session_messages(agent_ctx, sid)]
+        self.assertEqual(roles, ["user", "assistant"])
+
+    def test_worker_runs_nothing_for_a_prompt_rewound_before_it_started(self):
+        """A turn whose prompt was rewound before the worker picked it up returns at once and calls no routine."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_rewound_before_start"
+        self._seed_session(agent_ctx, sid)
+        turn = self._submit_prompt(agent_ctx, sid, "Never runs")["job_kwargs"]["turn_message_id"]
+        settle_forward_rewind(agent_ctx, message_id=turn)
+        worker = engine_agent._execute_agent_turn
+        for cell in (getattr(worker, "__closure__", None) or ()):
+            if callable(cell.cell_contents) and getattr(cell.cell_contents, "__name__", "") == "_execute_agent_turn":
+                worker = cell.cell_contents
+        with patch.object(engine_agent, "execute_declarative_routine", side_effect=AssertionError("routine ran")):
+            res = worker(agent_ctx, session_id=sid, user_prompt="Never runs", turn_message_id=turn)
+        self.assertEqual(res["artifact"]["status"], "superseded")
+
+    def test_telemetry_export_keeps_rewound_turns_and_the_overview_lists_them(self):
+        """The telemetry zip carries a dossier for each rewound turn, named *_superseded_dossier.txt, and the session
+        overview lists the rewound turns, while the live procession and LLM history still leave them out."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_telemetry_rewound"
+        self._seed_session(agent_ctx, sid)
+        old_turn = self._submit_prompt(agent_ctx, sid, "Rewound prompt")["job_kwargs"]["turn_message_id"]
+        settle_forward_rewind(agent_ctx, message_id=old_turn)
+        new_turn = self._submit_prompt(agent_ctx, sid, "Kept prompt")["job_kwargs"]["turn_message_id"]
+
+        files = build_session_telemetry_files_map(agent_ctx, session_id=sid)
+        self.assertTrue(any(k.endswith(f"{old_turn}_superseded_dossier.txt") for k in files), sorted(files))
+        self.assertTrue(any(k.endswith(f"{new_turn}_dossier.txt") and "superseded" not in k for k in files), sorted(files))
+        self.assertIn("REWOUND TURNS", files["00_session_overview.txt"])
+        self.assertIn(old_turn, files["00_session_overview.txt"])
+        live_ids = [m["message_id"] for m in session_ledger.list_live_session_messages(agent_ctx, sid)]
+        self.assertEqual(live_ids, [new_turn])
+
+    def test_llm_telemetry_never_reads_the_agent_tables(self):
+        """The LLM layer takes the turn id from its caller or the enclosing frame; it imports nothing from the agent layer."""
+        src = (Path(__file__).resolve().parents[2] / "insetu" / "core" / "llm" / "llm_telemetry.py").read_text(encoding="utf-8")
+        imported = set()
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module)
+            elif isinstance(node, ast.Import):
+                imported.update(a.name for a in node.names)
+        self.assertFalse([m for m in imported if m.startswith("insetu.core.agent")], imported)
 
 
 if __name__ == "__main__":

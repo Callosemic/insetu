@@ -6,7 +6,7 @@ import { InSetuAgentRoutineProjection, InSetuCoreAgentRoutines } from '/static/e
 import {
     InSetuAgentContextHud, InSetuAgentExecutionTrace, InSetuAgentHandoffPanel, InSetuAgentPlanStepper,
     InSetuAgentStagedStacks, InSetuCoreAgentSessions, buildAgentTelemetryMenuItems,
-    estimateWorkingSetTokensFromComponent, hasYomamaPatchBlocks,
+    estimateWorkingSetTokensFromComponent, hasYomamaPatchBlocks, renderAgentMessageItem,
 } from '/static/extensions/agent/agent_staged_stacks.js';
 
 export {
@@ -158,6 +158,8 @@ export class InSetuCoreAgent extends InSetuElement {
     }
 
     async _handleCompletedTurnArtifact(art, sesId) {
+        // A turn whose prompt was rewound while it ran records nothing; staging it would clear the Bridge for a dead reply.
+        if (art?.superseded) { this.setStatus('⏪ That turn was rewound before it finished; its reply was dropped.', 3000); return; }
         await AgentStore.getState().fetchSessions();
         await AgentStore.getState().selectSession(sesId);
         const stagedCount = AgentStore.getState().applyTurnSettlement(art, { clearBridgeFirst: true });
@@ -412,32 +414,24 @@ export class InSetuCoreAgent extends InSetuElement {
     async _removeMessageBubble(msg, idx) {
         const msgId = msg?.message_id;
         const isLast = idx >= (this.messages?.length || 1) - 1;
-        AgentStore.setState(s => {
-            const nextMsgs = (s.messages || []).filter((m, i) => (msgId ? m.message_id !== msgId : i !== idx));
-            const total = nextMsgs.length;
-            return {
-                messages: nextMsgs.map((m, i) => ({
-                    ...m,
-                    compaction_tier: i >= Math.max(0, total - 4) ? 'hot' : (i >= Math.max(0, total - 12) ? 'warm' : 'cold')
-                }))
-            };
-        });
+        if (this.activeJobMessage) await this._cancelTurn().catch(() => {});
+        let ok = false;
         if (msgId) {
-            await this.api.delete(`agent/messages/${encodeURIComponent(msgId)}`).catch(() => {});
-            if (isLast && this.activeSessionId) {
-                await AgentStore.getState().selectSession(this.activeSessionId);
-            }
+            ok = Boolean((await this.api.delete(`agent/messages/${encodeURIComponent(msgId)}`).catch(() => null))?.ok);
         } else if (isLast && this.activeSessionId) {
-            await this.api.postJson('agent/rewind', { session_id: this.activeSessionId }).catch(() => null);
-            await AgentStore.getState().selectSession(this.activeSessionId);
+            const r = await this.api.postJson('agent/rewind', { session_id: this.activeSessionId, restore_composer: false }).catch(() => null);
+            ok = Boolean(r && !r.error);
+        } else {
+            AgentStore.setState(s => ({ messages: (s.messages || []).filter((_, i) => i !== idx) }));
+            return;
         }
+        if (this.activeSessionId) await AgentStore.getState().selectSession(this.activeSessionId);
+        if (ok) { window.inSetu?.stores?.Bridge?.getState()?.clearPayload?.(); AgentStore.setState({ executionTrace: [], stagedTaskActions: [], pendingHandoff: null, pendingCheckpoint: null, handoffBranchIdx: 0, handoffBranchResponses: {} }); }
     }
 
     async _rewindToMessageBubble(msg, idx) {
         const msgId = msg?.message_id;
-        if (this.activeJobMessage) {
-            await this._cancelTurn().catch(() => {});
-        }
+        if (this.activeJobMessage) await this._cancelTurn().catch(() => {});
         let restoredPrompt = String(msg?.content || '').trim();
         let nextMode = msg?.mode || this.agentMode || 'auto';
         let nextRoutineId = msg?.routine_id || this.agentRoutineId || 'workspace_turn';
@@ -448,9 +442,7 @@ export class InSetuCoreAgent extends InSetuElement {
                 message_id: msgId || undefined,
                 session_id: this.activeSessionId || undefined
             }).catch(() => null);
-            if (res?.prompt_text !== undefined) {
-                restoredPrompt = String(res.prompt_text).trim();
-            }
+            if (res?.prompt_text !== undefined) restoredPrompt = String(res.prompt_text).trim();
             if (res?.mode) nextMode = res.mode;
             if (res?.routine_id) nextRoutineId = res.routine_id;
             if (res?.scope !== undefined) nextScope = res.scope || '';
@@ -487,6 +479,7 @@ export class InSetuCoreAgent extends InSetuElement {
             agentScope: nextScope,
             promptInput: restoredPrompt,
             executionTrace: [],
+            stagedTaskActions: [],
             pendingHandoff: null,
             pendingCheckpoint: null,
             handoffBranchIdx: 0,
@@ -545,65 +538,7 @@ export class InSetuCoreAgent extends InSetuElement {
                                 <sutram-label text="Ask a question, run a declarative routine (/code, /plan, /ask, /yomama), or paste a patch sandwich at the bottom."></sutram-label>
                             </sutram-stack>
                         </sutram-surface>
-                    ` : this.messages.map((m, mIdx) => html`
-                        <sutram-surface
-                            variant="bubble"
-                            intent=${m.role === 'user' ? 'primary' : 'neutral'}>
-                            <sutram-stack direction="row" justify="between" align="center" gap="sm">
-                                <sutram-stack direction="row" align="center" gap="xs">
-                                    <sutram-label .text=${m.role === 'user' ? 'You' : 'Yomama Agent'}></sutram-label>
-                                    ${m.seq ? html`<sutram-tag .text=${`#${m.seq}`} intent="neutral" title=${m.message_id || ''}></sutram-tag>` : ''}
-                                    ${m.role === 'user' && (m.command_pill || (m.mode && m.mode !== 'auto')) ? html`
-                                        <sutram-tag
-                                            .text=${m.command_pill || `/${m.mode}`}
-                                            intent="warning"
-                                            title=${`Routine: ${m.routine_id || m.mode}`}>
-                                        </sutram-tag>
-                                    ` : ''}
-                                    ${m.compaction_tier ? html`
-                                        <sutram-tag
-                                            .text=${m.compaction_tier === 'hot' ? 'Hot' : (m.compaction_tier === 'warm' ? 'Warm' : 'Cold')}
-                                            intent=${m.compaction_tier === 'hot' ? 'success' : (m.compaction_tier === 'warm' ? 'highlight' : 'neutral')}
-                                            title=${m.receipt ? `Receipt: ${m.receipt}` : ''}>
-                                        </sutram-tag>
-                                    ` : ''}
-                                </sutram-stack>
-                                <sutram-stack direction="row" align="center" gap="xs">
-                                    <sutram-btn
-                                        ?compact=${true}
-                                        intent="neutral"
-                                        icon="clipboard"
-                                        title="Copy message text"
-                                        @click=${() => {
-                                            const rawTxt = String(m.content || '').trim();
-                                            const pillPrefix = (m.role === 'user' && !rawTxt.startsWith('/'))
-                                                ? (m.command_pill || (m.mode && m.mode !== 'auto' ? `/${m.mode}` : ''))
-                                                : '';
-                                            const fullCopy = pillPrefix ? `${pillPrefix} ${rawTxt}`.trim() : rawTxt;
-                                            this.utils.copyRawText(fullCopy, "📋 Message copied!");
-                                        }}>
-                                    </sutram-btn>
-                                    ${m.role === 'user' ? html`
-                                        <sutram-btn
-                                            ?compact=${true}
-                                            intent="warning"
-                                            icon="rewind"
-                                            title="Rewind conversation to this prompt (restores pre-turn working set & mode)"
-                                            @click=${() => this._rewindToMessageBubble(m, mIdx)}>
-                                        </sutram-btn>
-                                    ` : ''}
-                                    <sutram-btn
-                                        ?compact=${true}
-                                        intent="neutral"
-                                        icon="x"
-                                        title="Remove message from transcript & compaction view"
-                                        @click=${() => this._removeMessageBubble(m, mIdx)}>
-                                    </sutram-btn>
-                                </sutram-stack>
-                            </sutram-stack>
-                            <sutram-label intent="neutral" ?multiline=${true} .text=${m.content}></sutram-label>
-                        </sutram-surface>
-                    `)}
+                    ` : this.messages.map((m, mIdx) => renderAgentMessageItem(this, m, mIdx))}
                     ${this.pendingCheckpoint && this.pendingCheckpoint.status ? html`
                         <sutram-surface variant="tinted" intent="warning" padding="md" gap="sm">
                             <sutram-stack direction="row" justify="between" align="center" gap="sm">

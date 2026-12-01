@@ -80,6 +80,24 @@ def _best_effort_record_affinity(ctx, files_list: List[str], interaction_type: s
         pass
 
 
+def _apply_envelope_budget_floor(ledger: Dict[str, Any], env: Any) -> None:
+    """Preserves any mid-turn ratcheted budget ceiling on `ledger` while applying `env` budget defaults."""
+    if env is not None and env.budget_limit_usd:
+        ledger["budget_limit_usd"] = max(float(ledger.get("budget_limit_usd") or 0.0), float(env.budget_limit_usd))
+    if env is not None and env.budget_step_usd and not ledger.get("budget_step_usd"):
+        ledger["budget_step_usd"] = float(env.budget_step_usd)
+
+
+def _superseded_turn_result(session_id: Optional[str], routine_id: str, routine_result: Dict[str, Any]) -> Dict[str, Any]:
+    """The result of a turn whose prompt was rewound mid-turn: nothing is staged, and commits it made are named."""
+    tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
+    msg = "This turn's prompt was rewound before it finished: its reply and session changes were not recorded; Bridge commits it made stay in Bridge history."
+    return {"message": msg, "artifact": {
+        "session_id": session_id, "routine_id": routine_result.get("routine_id", routine_id), "status": "superseded", "superseded": True,
+        "message_id": "", "response": "", "unapplied_patches": "", "task_actions": [], "task_manage_actions": [],
+        "transaction_ids": list(tx_ids), "committed_files": list(routine_result.get("committed_files") or []), "active_plan": None}}
+
+
 def _apply_commit_to_plan(
     plan_obj: Optional[Dict[str, Any]],
     tx_id: str,
@@ -112,8 +130,9 @@ def settle_completed_turn(
     updated_summary: str,
     updated_compacted_view: Dict[str, Any],
     routine_result: Dict[str, Any],
+    turn_message_id: str = "",
 ) -> Dict[str, Any]:
-    """Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction."""
+    """Atomically settles a completed turn (plan updates, session state, compaction markers, assistant message); writes nothing if `turn_message_id` was rewound mid-turn."""
     full_response = routine_result.get("response") or ""
     raw_full_response = routine_result.get("raw_response") or full_response
     all_tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
@@ -139,11 +158,14 @@ def settle_completed_turn(
     files_to_tick: List[Tuple[str, str, Optional[str]]] = []
     appended = None
     session_deleted_mid_turn = False
+    prompt_superseded = False
 
     with session_ledger.session_transaction(ctx):
         live_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
         if session_id and s_row is not None and live_row is None:
             session_deleted_mid_turn = True
+        elif session_ledger.is_message_superseded(ctx, turn_message_id):
+            prompt_superseded = True
         else:
             effective_row = live_row if live_row is not None else s_row
             base_ws = _parse_json_field(live_row, "working_set_json", []) if (live_row is not None and live_row.get("working_set_json")) else existing_ws_list
@@ -167,11 +189,7 @@ def settle_completed_turn(
             token_ledger["saved_by_slicing"] = int(token_ledger.get("saved_by_slicing", 0)) + int(fetch_ctx_state.get("saved_by_slicing_tokens") or 0)
             if turn_tok_map:
                 token_ledger["file_token_map"] = {**(token_ledger.get("file_token_map") or {}), **turn_tok_map}
-            if env is not None and env.budget_limit_usd:
-                existing_limit = float(token_ledger.get("budget_limit_usd") or 0.0)
-                token_ledger["budget_limit_usd"] = max(existing_limit, float(env.budget_limit_usd))
-            if env is not None and env.budget_step_usd and not token_ledger.get("budget_step_usd"):
-                token_ledger["budget_step_usd"] = float(env.budget_step_usd)
+            _apply_envelope_budget_floor(token_ledger, env)
 
             live_wc_state = _parse_json_field(live_row, "web_chat_state_json", {}) if live_row is not None else existing_web_chat_state
             effective_wc_state = live_wc_state if live_wc_state else existing_web_chat_state
@@ -225,6 +243,7 @@ def settle_completed_turn(
                 "routine_id": routine_result.get("routine_id") or (env.routine_id if env is not None else "workspace_turn"),
                 "working_set": surviving_ws,
                 "active_plan": active_plan_final,
+                "active_plan_path": str((active_plan_final or {}).get("plan_filepath") or fallback_plan_path or "").strip(),
                 "sent_hashes": ratified_hashes,
                 "execution_trace": (env.execution_trace if env is not None else []) or [],
             }
@@ -258,50 +277,31 @@ def settle_completed_turn(
                 now=now,
             )
 
+    if prompt_superseded:
+        return _superseded_turn_result(session_id, (env.routine_id if env is not None else "") or "workspace_turn", routine_result)
+    artifact = {
+        "message_id": "" if session_deleted_mid_turn else (appended["message_id"] if appended else f"msg_{int(now)}"),
+        "response": full_response,
+        "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
+        "task_manage_actions": staged_tm_for_ui,
+        "task_actions": staged_tm_for_ui,
+        "mode": routine_result.get("mode", mode),
+        "effective_intent": routine_result.get("effective_intent"),
+        "transaction_id": routine_result.get("transaction_id"),
+        "transaction_ids": all_tx_ids,
+        "committed_files": committed_list,
+        "execution_trace": (env.execution_trace if env is not None else []) or [],
+        "file_token_map": turn_tok_map,
+        "active_plan": None if session_deleted_mid_turn else active_plan_final,
+    }
     if session_deleted_mid_turn:
-        return {
-            "message": "Session deleted during turn execution; settlement skipped.",
-            "artifact": {
-                "message_id": "",
-                "response": full_response,
-                "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
-                "task_manage_actions": staged_tm_for_ui,
-                "task_actions": staged_tm_for_ui,
-                "mode": routine_result.get("mode", mode),
-                "effective_intent": routine_result.get("effective_intent"),
-                "transaction_id": routine_result.get("transaction_id"),
-                "transaction_ids": all_tx_ids,
-                "committed_files": committed_list,
-                "execution_trace": (env.execution_trace if env is not None else []) or [],
-                "file_token_map": turn_tok_map,
-                "active_plan": None,
-            },
-        }
+        return {"message": "Session deleted during turn execution; settlement skipped.", "artifact": artifact}
 
-    asst_msg_id = appended["message_id"] if appended else f"msg_{int(now)}"
     _best_effort_tick_plan_files(ctx, active_plan_final, fallback_filepath=fallback_plan_path, files_to_tick=files_to_tick)
     _best_effort_record_affinity(ctx, committed_list, interaction_type="commit", weight=3.0)
     if attached_files:
         _best_effort_record_affinity(ctx, list(attached_files), interaction_type="pin", weight=2.0)
-
-    return {
-        "message": "Turn complete.",
-        "artifact": {
-            "message_id": asst_msg_id,
-            "response": full_response,
-            "unapplied_patches": cleaned_unapplied if routine_result.get("unapplied_patches") else "",
-            "task_manage_actions": staged_tm_for_ui,
-            "task_actions": staged_tm_for_ui,
-            "mode": routine_result.get("mode", mode),
-            "effective_intent": routine_result.get("effective_intent"),
-            "transaction_id": routine_result.get("transaction_id"),
-            "transaction_ids": all_tx_ids,
-            "committed_files": committed_list,
-            "execution_trace": (env.execution_trace if env is not None else []) or [],
-            "file_token_map": turn_tok_map,
-            "active_plan": active_plan_final,
-        },
-    }
+    return {"message": "Turn complete.", "artifact": artifact}
 
 
 def settle_paused_turn(
@@ -316,13 +316,15 @@ def settle_paused_turn(
     read_only_files: Optional[List[str]] = None,
     updated_summary: str = "",
     updated_compacted_view: Optional[Dict[str, Any]] = None,
+    turn_message_id: str = "",
 ) -> Dict[str, Any]:
-    """Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction."""
+    """Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction; writes nothing if `turn_message_id` was rewound mid-turn."""
     now = time.time()
     if routine_result.get("status") == "paused_for_budget":
         checkpoint = routine_result.get("checkpoint") or {}
         with session_ledger.session_transaction(ctx):
-            if session_id:
+            prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
+            if session_id and not prompt_superseded:
                 if updated_summary or updated_compacted_view:
                     session_ledger.update_session_fields(
                         ctx,
@@ -334,6 +336,8 @@ def settle_paused_turn(
                     )
                     session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
                 session_ledger.save_session_checkpoint(ctx, session_id, checkpoint, updated_at=now)
+        if prompt_superseded:
+            return _superseded_turn_result(session_id, routine_id, routine_result)
         return {
             "message": routine_result.get("message", "Paused for execution budget checkpoint."),
             "artifact": {
@@ -370,16 +374,11 @@ def settle_paused_turn(
     }
     active_plan_obj = env.active_plan if env is not None else None
     with session_ledger.session_transaction(ctx):
-        if session_id:
+        prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
+        if session_id and not prompt_superseded:
             s_row_p = session_ledger.get_session_row(ctx, session_id)
             p_ledger: Dict[str, Any] = _parse_json_field(s_row_p, "token_ledger_json", {})
-            # Same rule as settle_completed_turn: a ceiling raised mid-turn (the budget ratchet) is never lowered back
-            # to the envelope's older value, and an existing step is kept.
-            if env is not None and env.budget_limit_usd:
-                existing_limit = float(p_ledger.get("budget_limit_usd") or 0.0)
-                p_ledger["budget_limit_usd"] = max(existing_limit, float(env.budget_limit_usd))
-            if env is not None and env.budget_step_usd and not p_ledger.get("budget_step_usd"):
-                p_ledger["budget_step_usd"] = float(env.budget_step_usd)
+            _apply_envelope_budget_floor(p_ledger, env)
             pause_fields: Dict[str, Any] = {
                 "updated_at": now,
                 "working_set_json": json.dumps(paused_ws),
@@ -393,7 +392,8 @@ def settle_paused_turn(
             session_ledger.update_session_fields(ctx, session_id, pause_fields)
             session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
             session_ledger.save_session_checkpoint(ctx, session_id, paused_cp_dict, updated_at=now)
-
+    if prompt_superseded:
+        return _superseded_turn_result(session_id, routine_id, routine_result)
     return {
         "message": "Routine paused for Web-Chat handoff.",
         "artifact": {
@@ -433,24 +433,36 @@ def settle_ingested_reply(
 
     if session_id and (ops_to_apply or clean_prose):
         with session_ledger.session_transaction(ctx):
-            if ops_to_apply:
-                s_row = session_ledger.get_session_row(ctx, session_id)
-                if s_row:
-                    fallback_path = str(s_row.get("active_plan_path") or "")
-                    plan_obj = _parse_json_field(s_row, "active_plan_json", {})
-                    next_plan, _, next_task, files_to_tick = apply_task_manage_to_plan(
-                        plan_obj,
-                        ops_to_apply,
-                        default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
-                        fallback_filepath=fallback_path,
-                    )
-                    if next_plan is not None:
-                        auto_applied_plan = next_plan
-                        existing_ws = _parse_json_field(s_row, "working_set_json", [])
-                        updated_ws = _rotate_ws_for_next_task(existing_ws, next_task)
-                        session_ledger.set_session_plan_state(ctx, session_id, auto_applied_plan, working_set=updated_ws)
+            s_row = session_ledger.get_session_row(ctx, session_id)
+            fallback_path = str((s_row.get("active_plan_path") if s_row else "") or "").strip()
+            cur_ws = _parse_json_field(s_row, "working_set_json", [])
+            raw_plan = _parse_json_field(s_row, "active_plan_json", {})
+            cur_plan = raw_plan if raw_plan.get("tasks") else None
+            cur_hashes = _parse_json_field(s_row, "web_chat_state_json", {}).get("sent_hashes") or {}
+            mk_snap = lambda ws_v, pl_v: {
+                "working_set": list(ws_v),
+                "active_plan": pl_v,
+                "active_plan_path": str((pl_v or {}).get("plan_filepath") or fallback_path or "").strip(),
+                "sent_hashes": dict(cur_hashes),
+            }
+            pre_snap = mk_snap(cur_ws, cur_plan)
+            if ops_to_apply and s_row:
+                next_plan, _, next_task, files_to_tick = apply_task_manage_to_plan(
+                    raw_plan,
+                    ops_to_apply,
+                    default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
+                    fallback_filepath=fallback_path,
+                )
+                if next_plan is not None:
+                    auto_applied_plan = next_plan
+                    cur_plan = next_plan if next_plan.get("tasks") else None
+                    cur_ws = _rotate_ws_for_next_task(cur_ws, next_task)
+                    session_ledger.set_session_plan_state(ctx, session_id, auto_applied_plan, working_set=cur_ws)
             if clean_prose:
-                appended = session_ledger.append_session_message(ctx, session_id, role, clean_prose, raw_content=raw_text)
+                ingest_snap = pre_snap if role == "user" else mk_snap(cur_ws, cur_plan)
+                appended = session_ledger.append_session_message(
+                    ctx, session_id, role, clean_prose, raw_content=raw_text, envelope_snapshot=ingest_snap
+                )
                 if appended:
                     session_ledger.clear_session_checkpoint(ctx, session_id, updated_at=appended["timestamp"])
 
@@ -653,16 +665,21 @@ def settle_delete_session(ctx, session_id: str) -> Dict[str, Any]:
         return session_ledger.delete_session_record(ctx, session_id)
 
 
-def settle_delete_message(ctx, message_id: str) -> Dict[str, Any]:
-    """Deletes a single message and invalidates overlapping cold compaction blocks in one DB transaction."""
+def settle_forward_rewind(
+    ctx,
+    *,
+    message_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    restore_composer: bool = False,
+):
+    """Atomically supersedes from message_id onward, appends a rewind event, and restores pre-turn session state in one DB transaction."""
     with session_ledger.session_transaction(ctx):
-        return session_ledger.delete_session_message_and_invalidate(ctx, message_id)
-
-
-def settle_rewind(ctx, *, message_id: Optional[str] = None, session_id: Optional[str] = None):
-    """Rewinds a session to immediately before message_id in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        return session_ledger.rewind_session_to_message(ctx, message_id=message_id, session_id=session_id)
+        return session_ledger.supersede_from_message(
+            ctx,
+            message_id=message_id,
+            session_id=session_id,
+            restore_composer=restore_composer,
+        )
 
 
 def settle_cancel_turn(ctx, session_id: str) -> None:

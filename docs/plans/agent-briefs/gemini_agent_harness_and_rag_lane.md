@@ -206,12 +206,12 @@ Item 4 (the dual-track message log) is built and reviewed. Claude fixed four thi
 **Corrected 2026-11-27 (the user's decision):** deleting a message is a forward rewind. It brings the session back to its state before that message, recorded as the newest entry in the ledger, and deletes no rows. A2.9 shipped an interim rule instead (a delete removes the row and leaves session state alone); Sprint A2.10 below replaces it. Nothing is released between the two.
 
 **Cross-Repo / Cross-Lane Handoffs Logged From A2.9 (Tracked in Greenfield Plan Sprint 7):**
-- **`akasa` (`akasa/db.py`, `akasa/vfs.py`):** Lift `session_transaction` (`BEGIN IMMEDIATE` + `in_transaction` nesting guard) into `DatabaseWrapper.transaction(mode="IMMEDIATE")`, and make `sync_vfs_barrier` fail loudly on timeout (see `2026-11-11-test-legitimacy-quiescence-and-mutation-gates.md` 2026-11-27 flake log).
+- **`akasa` (`akasa/db.py`, `akasa/vfs.py`):** Lift `session_transaction` (`BEGIN IMMEDIATE` + `in_transaction` nesting guard) into `DatabaseWrapper.transaction(mode="IMMEDIATE")`.
 - **Lane B (`bridge` schema):** Add `session_id` (from `ExecutionFrame` baggage) to `bridge_ledger` so cross-DB missed-commit recovery queries by `session_id` instead of active-plan filepath matching.
-- **Lane C (`insetu/core/protected_changes.py`):** Call `sync_vfs_barrier(workspace_id)` at the end of `_guarded_write()` so confirmed/editor recovery-file writes are durable on disk before returning (fixes the 2026-11-27 full-suite flake in `test_protected_changes.py:212`).
+- **Lane C (`insetu/core/protected_changes.py`):** Call `sync_vfs_barrier(workspace_id)` at the end of `_guarded_write()` so confirmed and editor writes to recovery files are on disk before it returns. This is hardening; it is not known to fix the 2026-11-27 full-suite flake in `test_protected_changes.py`, whose cause is still open (see that plan's flake log).
 - **Future Lane A / Fitness:** Add `NO_INTRA_PACKAGE_IMPORT_CYCLES` in `rules_python.py`; consolidate remaining `SELECT` reads on `chat_sessions`/`chat_messages` behind `session_ledger.py` readers (prerequisite for Rewind-Forward); move LLM cold compaction off synchronous turn startup into post-settlement background consolidation.
 
-### Sprint A2.10: Forward Rewind (Delete and Rewind Append, Never Remove)
+### Sprint A2.10: Forward Rewind (Delete and Rewind Append, Never Remove) (Done 2026-11-27)
 *(Decided 2026-11-27 by the user. Runs right after A2.9 and before A2.8; nothing is released between A2.9 and this sprint. Builds on A2.9's single writer.)*
 
 **The rule.** Deleting a message brings the session back to its state before that message, as the newest entry in the ledger. No row is deleted: the message and everything after it stay in `chat_messages`, marked superseded, so `msg://` addresses keep their meaning. Rewinding (`POST agent/rewind`) is the same operation; it also restores the composer (the `/mode` trigger and the prompt), and a delete does not.

@@ -315,7 +315,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/fs/fs.js": 1529,  # Nov 19: ensureFreshContext drops cached text when a recompile starts
     "insetu/extensions/tracker/ext_tracker.js": 2932,
     "insetu/core/topology/engine_topology.py": 2202,  # Nov 9 (was 2170)
-    "insetu/core/agent/agent.js": 1047,  # Nov 18 (was 1043): plan stepper stays visible after session reload; Nov 15 (was 1055): Extracted InSetuAgentContextHud into agent_handoff_and_plan.js
+    "insetu/core/agent/agent.js": 985,  # Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
     "insetu/core/system/components/ui_system_settings.js": 1845,  # Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
     "insetu/core/bridge/bridge_vfs.py": 1617,  # Nov 9 (was 1603)
@@ -419,16 +419,23 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         # parent's scope, so SETTINGS_SCOPE_MANDATE only applies to top-level setting fields.
         self.nested_setting_field_ids = set()
         self._nested_str_expr_ids = set()
+        self._docstring_constant_ids = set()
         self._agent_db_aliases = set()
 
     @staticmethod
     def _is_agent_db_expr(expr: ast.AST) -> bool:
-        """True when `expr` is `ctx.db` or `ctx.get_db('agent')`."""
+        """True when `expr` is `ctx.db`, `ctx.get_db('agent')`, or `_agent_db(ctx)`."""
         if (
             isinstance(expr, ast.Attribute)
             and expr.attr == "db"
             and isinstance(expr.value, ast.Name)
             and expr.value.id == "ctx"
+        ):
+            return True
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id == "_agent_db"
         ):
             return True
         if (
@@ -479,7 +486,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         """Flags SQL writes to chat_sessions or chat_messages outside session_ledger.py."""
         if self.is_test or self.filename in ("session_ledger.py", "rules_python.py"):
             return
-        if id(node) in self._nested_str_expr_ids:
+        if id(node) in self._nested_str_expr_ids or id(node) in self._docstring_constant_ids:
             return
         text = self._extract_static_string_expr(node)
         if not text:
@@ -494,6 +501,27 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 self.filepath,
                 getattr(node, "lineno", 1),
                 "SQL write to chat_sessions/chat_messages outside session_ledger.py is banned. Route all session table mutations through session_ledger.py writers.",
+            )
+
+    def _check_session_table_sql_read(self, node: ast.AST) -> None:
+        """Flags direct SQL SELECT reads from chat_sessions or chat_messages outside session_ledger.py."""
+        if self.is_test or self.filename in ("session_ledger.py", "rules_python.py"):
+            return
+        if id(node) in self._nested_str_expr_ids or id(node) in self._docstring_constant_ids:
+            return
+        text = self._extract_static_string_expr(node)
+        if not text:
+            return
+        if re.search(
+            r'\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+["`\[]?(?:chat_sessions|chat_messages)\b',
+            text,
+            re.IGNORECASE,
+        ):
+            report_violation(
+                "SESSION_TABLE_SINGLE_READER",
+                self.filepath,
+                getattr(node, "lineno", 1),
+                "Direct SELECT read of chat_sessions/chat_messages outside session_ledger.py is banned. Route all session table reads through session_ledger.py readers so superseded rows are filtered consistently.",
             )
 
     @staticmethod
@@ -531,6 +559,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                     self.nested_setting_field_ids.add(id(elt))
 
     def visit_Module(self, node):
+        self._docstring_constant_ids = _collect_docstring_constant_ids(node)
         # Pre-pass: sub-schemas defined as named module constants and referenced by item_schema/fields.
         subschema_names = set()
         for n in ast.walk(node):
@@ -842,9 +871,9 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if not self.is_test:
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
-            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, and session_ledger.py outside session_transaction()
+            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_views.py, and session_ledger.py outside session_transaction()
             if (
-                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_ledger.py")
+                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_views.py", "session_ledger.py")
                 and not (self.filename == "session_ledger.py" and self.current_function_name == "session_transaction")
                 and isinstance(node.func, ast.Attribute)
                 # The ctx.db wrapper's delete/update/insert_or_replace commit internally, so they count as commits.
@@ -879,6 +908,26 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                     self.filepath,
                     node.lineno,
                     f"Direct agent DB .{node.func.attr}('{node.args[0].value}', ...) outside session_ledger.py is banned. Route through session_ledger.py writers.",
+                )
+            # SESSION_TABLE_SINGLE_READER: ctx.db / aliased db / ctx.get_db('agent') wrapper reads targeting chat_sessions or chat_messages
+            if (
+                self.filename not in ("session_ledger.py", "rules_python.py")
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("get_by_id", "get_all")
+                and (
+                    (isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "db")
+                    or self._is_agent_db_expr(node.func.value)
+                    or (isinstance(node.func.value, ast.Name) and node.func.value.id in self._agent_db_aliases)
+                )
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value in ("chat_sessions", "chat_messages")
+            ):
+                report_violation(
+                    "SESSION_TABLE_SINGLE_READER",
+                    self.filepath,
+                    node.lineno,
+                    f"Direct agent DB .{node.func.attr}('{node.args[0].value}', ...) outside session_ledger.py is banned. Route through session_ledger.py readers.",
                 )
             if (
                 "bridge" in self.filepath.parts
@@ -1703,12 +1752,14 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             if isinstance(part, ast.Constant):
                 self._nested_str_expr_ids.add(id(part))
         self._check_session_table_sql_write(node)
+        self._check_session_table_sql_read(node)
         self.generic_visit(node)
 
     def visit_BinOp(self, node):
         if isinstance(node.op, ast.Add) and id(node) not in self._nested_str_expr_ids:
             if isinstance(node.left, (ast.Constant, ast.JoinedStr, ast.BinOp)) and isinstance(node.right, (ast.Constant, ast.JoinedStr, ast.BinOp)):
                 self._check_session_table_sql_write(node)
+                self._check_session_table_sql_read(node)
                 for child in ast.walk(node):
                     if child is not node and isinstance(child, (ast.Constant, ast.JoinedStr, ast.BinOp)):
                         self._nested_str_expr_ids.add(id(child))
@@ -1717,6 +1768,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
     def visit_Constant(self, node):
         if isinstance(node.value, str):
             self._check_session_table_sql_write(node)
+            self._check_session_table_sql_read(node)
         if isinstance(node.value, str) and not self.is_test and any(f"://{host}" in node.value for host in REMOTE_CODE_HOSTS):
             report_violation(
                 "REMOTE_CODE_URL_BAN",

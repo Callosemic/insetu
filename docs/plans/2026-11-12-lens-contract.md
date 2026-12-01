@@ -116,6 +116,7 @@ The first provider outside inSetu tests the contract. What it needed goes back i
     - [x] `project("msg://<session_id>", "slice")` renders the `00_session_overview.txt` map (`active_plan` progression, tier token/cost ledger, chronological turn index with DAG `execution_trace` trees, working-set deltas, and 1-line LLM call table).
     - [x] `project("msg://<message_id>", "full")` renders the self-contained turn dossier (`turn_<NNN>_<mode>_dossier.txt`: user prompt, pre/post `__envelope__` working-set & plan snapshots, DAG `execution_trace`, scrubbed `llm_telemetry` prompt/response excerpts for all hops, assistant reply + patches, and `bridge_heal_audit` cases).
     - [x] Both `POST bridge/compile_telemetry` (Gather card) and `.zip` session telemetry export pull directly from `MsgLensProvider` projections rather than maintaining a separate formatting pipeline.
+    - [ ] Relocate `msg_lens.py` into `insetu/core/agent/msg_lens.py` and register `MsgLensProvider` via `gather`'s `LensProvider` scheme registry (eliminating all upward/inline `insetu.core.agent.session_ledger` imports from `gather/` and `bridge/`, enforced by `CORE_LAYER_DAG_ISOLATION`).
 - [ ] Budget fallbacks through `served_lens`.
 - [ ] A conformance test any provider can run: stable addresses across a revision, bounded `neighbours`, `full` and `outline` always served, tokens reported, and `outline_root` serving only `outline`, as one whole level, identical for the same scope and budget, and within budget at 10^2, 10^4 and 10^6 items.
 

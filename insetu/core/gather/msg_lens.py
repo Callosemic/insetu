@@ -59,21 +59,14 @@ def project_session_msg_lens(
     build_proj_fn: Callable[..., Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Projects a whole session (`msg://<session_id>`) at `outline`, `slice` (`00_session_overview.txt`), or `full`."""
-    agent_db = ctx.get_db("agent")
-    msg_rows = [
-        dict(r) for r in agent_db.execute(
-            "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id, timestamp, context_hashes_json "
-            "FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
-            (session_id,),
-        ).fetchall()
-    ]
+    from insetu.core.agent import session_ledger as _session_ledger
+    msg_rows = _session_ledger.list_live_session_messages(ctx, session_id, include_events=False)
+    secrets_list = collect_secrets_fn(ctx)
     if clean_lens == "outline":
         lines = [f"=== SESSION OUTLINE: {s_row.get('title') or session_id} ({len(msg_rows)} message(s)) ==="]
         for m in msg_rows:
             lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} ({m.get('role')})]: {m.get('receipt') or (m.get('content') or '')[:120]}")
-        return build_proj_fn(f"msg://{session_id}", "outline", "outline", "\n".join(lines))
-
-    secrets_list = collect_secrets_fn(ctx)
+        return build_proj_fn(f"msg://{session_id}", "outline", "outline", scrub_fn("\n".join(lines), secrets_list))
     lines = [
         "============================================================",
         f"00_SESSION_OVERVIEW :: {s_row.get('title') or session_id} (session_id={session_id})",
@@ -133,18 +126,31 @@ def project_session_msg_lens(
             lines.append("  Routine Execution Trace:")
             lines.extend(tr_lines)
 
+    rewound = [m for m in _session_ledger.list_session_turn_messages(ctx, session_id) if str(m.get("superseded_by") or "").strip()]
+    if rewound:
+        lines.append(f"\n=== REWOUND TURNS ({len(rewound)} message(s), superseded; full dossiers at msg://<message_id>#telemetry) ===")
+        for m in rewound:
+            lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} · {str(m.get('role') or '').upper()} · superseded by {m['superseded_by']}]: {m.get('receipt') or (m.get('content') or '')[:160]}")
+
     if isinstance(cp_obj, dict) and cp_obj.get("status"):
         lines.append(f"\n=== ACTIVE PAUSED CHECKPOINT ({cp_obj.get('status')}) ===")
         lines.extend(format_trace_tree_lines(cp_obj.get("execution_trace") or [], indent="  "))
 
     try:
         llm_conn = ctx.get_db("llm")
-        first_ts = float(msg_rows[0]["timestamp"]) - 5.0 if msg_rows else 0.0
-        llm_rows = llm_conn.execute(
-            "SELECT call_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, error_message "
-            "FROM llm_telemetry WHERE session_id=? OR (COALESCE(session_id, '')='' AND timestamp >= ?) ORDER BY timestamp ASC LIMIT 80",
-            (session_id, first_ts),
-        ).fetchall()
+        session_min_ts = _session_ledger.get_session_first_message_ts(ctx, session_id)
+        if session_min_ts > 0:
+            llm_rows = llm_conn.execute(
+                "SELECT call_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, error_message "
+                "FROM llm_telemetry WHERE session_id=? OR (COALESCE(session_id, '')='' AND timestamp >= ?) ORDER BY timestamp ASC LIMIT 80",
+                (session_id, session_min_ts - 5.0),
+            ).fetchall()
+        else:
+            llm_rows = llm_conn.execute(
+                "SELECT call_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, error_message "
+                "FROM llm_telemetry WHERE session_id=? ORDER BY timestamp ASC LIMIT 80",
+                (session_id,),
+            ).fetchall()
     except Exception:
         llm_rows = []
     if llm_rows:
@@ -174,24 +180,33 @@ def project_turn_dossier(
     collect_secrets_fn: Callable[[Any], List[str]],
 ) -> str:
     """Renders the complete forensic turn dossier (`turn_<NNN>_dossier.txt`) for `msg://<message_id>`."""
+    from insetu.core.agent import session_ledger as _session_ledger
     msg_id = rk["message_id"]
     session_id = rk.get("session_id") or "default"
     seq_no = int(rk.get("seq") or 0)
+    superseded_by = str(rk.get("superseded_by") or "").strip()
+    sup_note = f" [SUPERSEDED by {superseded_by}]" if superseded_by else ""
     body = rk.get("raw_content") if (want_raw and rk.get("raw_content")) else rk.get("content")
-    if not include_telemetry:
-        return f"=== MESSAGE {msg_id} (Turn #{seq_no} · {rk.get('role')}) ===\n{body or ''}"
-
     secrets_list = collect_secrets_fn(ctx)
-    agent_db = ctx.get_db("agent")
+    if not include_telemetry:
+        return scrub_fn(f"=== MESSAGE {msg_id} (Turn #{seq_no} · {rk.get('role')}){sup_note} ===\n{body or ''}", secrets_list)
     is_asst_root = (rk.get("role") == "assistant")
-    next_row = None if is_asst_root else agent_db.execute(
-        "SELECT message_id, seq, role, content, raw_content, transaction_id, timestamp, context_hashes_json "
-        "FROM chat_messages WHERE session_id=? AND seq > ? ORDER BY seq ASC LIMIT 1",
-        (session_id, seq_no),
-    ).fetchone()
+    next_row = (
+        None
+        if is_asst_root
+        else _session_ledger.get_next_live_message(ctx, session_id, seq_no, superseded_by=superseded_by)
+    )
     next_rk = rk if is_asst_root else (dict(next_row) if next_row else None)
+    sup_evt_row = _session_ledger.get_message_by_id(ctx, superseded_by) if superseded_by else None
     t_start = float(rk.get("timestamp") or 0.0) - (60.0 if is_asst_root else 1.0)
-    t_end = (float(next_rk["timestamp"]) + 2.0) if (next_rk and next_rk.get("role") == "assistant") else (t_start + 600.0)
+    if next_rk and next_rk.get("role") == "assistant":
+        t_end = float(next_rk["timestamp"]) + 2.0
+    elif next_rk and next_rk.get("timestamp"):
+        t_end = float(next_rk["timestamp"])
+    elif sup_evt_row and sup_evt_row.get("timestamp"):
+        t_end = float(sup_evt_row["timestamp"])
+    else:
+        t_end = t_start + 600.0
 
     snap: Dict[str, Any] = {}
     if not is_asst_root:
@@ -208,8 +223,8 @@ def project_turn_dossier(
 
     cp_trace: List[Dict[str, Any]] = []
     cp_ws_summary: List[str] = []
-    if not post_snap.get("execution_trace"):
-        s_row = agent_db.execute("SELECT checkpoint_json FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
+    if not post_snap.get("execution_trace") and not superseded_by:
+        s_row = _session_ledger.get_session_row(ctx, session_id)
         if s_row and s_row.get("checkpoint_json"):
             try:
                 cp_obj = json.loads(s_row["checkpoint_json"] or "null")
@@ -230,7 +245,7 @@ def project_turn_dossier(
     routine_str = snap.get("routine_id") or post_snap.get("routine_id") or "workspace_turn"
     lines = [
         "============================================================",
-        f"TURN DOSSIER :: Turn #{seq_no} ({msg_id}) | Mode: /{mode_str} ({routine_str})",
+        f"TURN DOSSIER :: Turn #{seq_no} ({msg_id}) | Mode: /{mode_str} ({routine_str}){sup_note}",
         "============================================================",
         f"--- 1. USER PROMPT ({msg_id}) ---",
         str(rk.get("content") or ""),
@@ -255,7 +270,7 @@ def project_turn_dossier(
         llm_conn = ctx.get_db("llm")
         llm_calls = [
             dict(r) for r in llm_conn.execute(
-                "SELECT * FROM llm_telemetry WHERE turn_msg_id=? OR (session_id=? AND timestamp >= ? AND timestamp <= ?) ORDER BY timestamp ASC",
+                "SELECT * FROM llm_telemetry WHERE turn_msg_id=? OR (COALESCE(turn_msg_id, '')='' AND session_id=? AND timestamp >= ? AND timestamp <= ?) ORDER BY timestamp ASC",
                 (msg_id, session_id, t_start, t_end),
             ).fetchall()
         ]

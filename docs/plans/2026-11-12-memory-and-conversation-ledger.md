@@ -111,7 +111,8 @@ Each comes from an existing model or plan. Confirm, change or drop each one.
 - [ ] `msg://` on the lens contract (already listed in lens contract Sprint 2), with time-based tiers above `compacted_view_json`.
 - [ ] `outline_root` bounded per invariant 9.
 - [ ] `QUERY_CONTEXT` recall of any message at `full`, unchanged from Sprint A1.
-- Done when: a session of ten thousand turns opens with a bounded top level, and any turn can be promoted to `full`.
+- [ ] Promote `__envelope__` cognitive snapshots out of `chat_messages.context_hashes_json` into a dedicated `envelope_json` column (with fallback read for pre-migration rows), back `list_live_session_messages` with a `live_chat_messages` SQLite view once `akasa/db.py` supports `__views__`, and move LLM cold-history compaction (`session_views.compact_session_history`) off synchronous turn startup into a post-settlement `system_background` worker.
+- Done when: a session of ten thousand turns opens with a bounded top level, any turn can be promoted to `full`, and turn startup runs with zero synchronous LLM compaction calls.
 
 ### Sprint 2: Memory leaves and concept stacks in md-db (after P20)
 

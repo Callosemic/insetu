@@ -1243,21 +1243,21 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(total_rows, 1)
         self.assertEqual(seq_after_rejects, 1)
 
-        # 4. Deleting the newest message never reuses its sequence number
-        self.assertEqual(client.delete(f"/api/default/agent/messages/{msg_id_1}").status_code, 200)
+        # 4. Deleting the newest message appends a rewind event (seq=2) and never reuses deleted or event seq numbers
+        del_resp = client.delete(f"/api/default/agent/messages/{msg_id_1}")
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertTrue(del_resp.get_json().get("event_id"))
         r2 = client.post(
             "/api/default/agent/ingest_reply",
             json={"session_id": sid, "role": "user", "raw_text": "Second message"},
         )
         self.assertEqual(r2.status_code, 200)
-        self.assertEqual(int(r2.get_json()["seq"]), 2)
+        self.assertEqual(int(r2.get_json()["seq"]), 3)
 
     def test_message_deletion_invalidates_cold_compaction_blocks_and_rebuilds_from_messages(self):
         """Deleting a message from the first cold block drops both cold blocks, resets watermark to 0, clears compacted_into_id, and rebuilds from chat_messages alone."""
-        from insetu.core.agent.session_ledger import (
-            compact_session_history as _compact_history,
-            next_session_seq as _next_seq,
-        )
+        from insetu.core.agent.session_ledger import next_session_seq as _next_seq
+        from insetu.core.agent.session_views import compact_session_history as _compact_history
 
         agent_ctx = agent_bp.get_context("default")
         sid = "sess_compaction_invalidation"
@@ -1299,7 +1299,10 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         app = Flask(__name__)
         app.register_blueprint(agent_bp.bp)
         client = app.test_client()
-        self.assertEqual(client.delete("/api/default/agent/messages/m_cold_1").status_code, 200)
+        del_resp = client.delete("/api/default/agent/messages/m_cold_2")
+        self.assertEqual(del_resp.status_code, 200)
+        event_id = del_resp.get_json().get("event_id")
+        self.assertTrue(event_id)
 
         cv_after_del = json.loads(
             agent_ctx.db.execute("SELECT compacted_view_json FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()["compacted_view_json"]
@@ -1312,22 +1315,22 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         ).fetchone()["cnt"]
         self.assertEqual(non_empty_compacted, 0)
 
-        surviving_rows = [
+        # Superseded rows remain in chat_messages, while live rows exclude them
+        superseded_cnt = agent_ctx.db.execute(
+            "SELECT COUNT(*) AS cnt FROM chat_messages WHERE session_id=? AND superseded_by=?",
+            (sid, event_id),
+        ).fetchone()["cnt"]
+        self.assertEqual(superseded_cnt, 19)
+
+        live_rows = [
             dict(r) for r in agent_ctx.db.execute(
-                "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id FROM chat_messages WHERE session_id=? ORDER BY seq ASC",
+                "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id FROM chat_messages WHERE session_id=? AND COALESCE(superseded_by, '') = '' AND role != 'event' ORDER BY seq ASC",
                 (sid,),
             ).fetchall()
         ]
-        surviving_cold_ids = [r["message_id"] for r in surviving_rows[:-12]]
-        _, _, cv_rebuilt = _compact_history(agent_ctx, sid, surviving_rows, "", cv_after_del)
-        rebuilt_covered_ids = [mid for b in cv_rebuilt.get("blocks", []) for mid in b.get("message_ids", [])]
-        self.assertEqual(rebuilt_covered_ids, surviving_cold_ids)
-
-        agent_ctx.db.execute("UPDATE chat_messages SET compacted_into_id='' WHERE session_id=?", (sid,))
-        agent_ctx.db.commit()
-        _, _, cv_from_scratch = _compact_history(agent_ctx, sid, surviving_rows, "", {})
-        scratch_covered_ids = [mid for b in cv_from_scratch.get("blocks", []) for mid in b.get("message_ids", [])]
-        self.assertEqual(scratch_covered_ids, surviving_cold_ids)
+        self.assertEqual([r["message_id"] for r in live_rows], ["m_cold_1"])
+        _, _, cv_rebuilt = _compact_history(agent_ctx, sid, live_rows, "", cv_after_del)
+        self.assertEqual(cv_rebuilt.get("blocks"), [])
 
     def test_real_turn_records_context_hashes_matching_bridge_ledger(self):
         """Running a real assistant turn that commits a file records context_hashes_json on the stored assistant message matching bridge_ledger.post_patch_hash."""

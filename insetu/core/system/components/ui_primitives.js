@@ -474,7 +474,7 @@ export class InSetuHostDirPicker extends InSetuElement {
 
     render() {
         return html`
-            <sutram-surface variant="panel" padding="md" gap="md">
+            <sutram-surface variant="panel" padding="md" gap="md" ?flex=${true}>
                 <sutram-stack direction="row" justify="between" align="center" gap="sm" ?wrap=${true}>
                     <strong>${this.titleText}</strong>
                     <sutram-stack direction="row" gap="sm">
@@ -488,7 +488,7 @@ export class InSetuHostDirPicker extends InSetuElement {
                         <sutram-scrub-track ?grow=${true} ?monospace=${true}>${this._currentPath}</sutram-scrub-track>
                     </sutram-stack>
                 </sutram-surface>
-                <sutram-stack direction="col" gap="xs" ?scrollable=${true}>
+                <sutram-stack direction="col" gap="xs" ?flex=${true} ?scrollable=${true}>
                     ${this._loading
                         ? html`<sutram-spinner text="Loading directories..."></sutram-spinner>`
                         : (this._dirs.length === 0

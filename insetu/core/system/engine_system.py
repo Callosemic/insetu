@@ -688,7 +688,7 @@ def api_list_local_host_dirs(ctx):
 
     try:
         dirs = []
-        for item in sorted(os.listdir(target)):
+        for item in sorted(os.listdir(target), key=lambda s: (s.lower(), s)):
             if item.startswith('.') and item != '.insetu':
                 continue
             if os.path.isdir(Path(target).joinpath(item).as_posix()):

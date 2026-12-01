@@ -55,8 +55,8 @@ export class InSetuElement extends SutramElement {
     }
 
     get extName() {
-        const myTag = this.tagName.toLowerCase();
-        if (window.ExtensionRegistry?.getManifestEntries) {
+        const myTag = String(this.tagName || '').toLowerCase();
+        if (myTag && window.ExtensionRegistry?.getManifestEntries) {
             const slotEntries = window.ExtensionRegistry.getManifestEntries('layoutSlots', { activeOnly: false });
             for (const { extName, value } of slotEntries) {
                 if (Array.isArray(value) && value.some(s => s && s.component === myTag)) {
@@ -178,19 +178,19 @@ export class InSetuElement extends SutramElement {
             },
             _resolveScopedPath: resolveScopedPath,
             get: (path, options = {}) => {
-                if (!window.inSetu.isCore(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
+                if (!window.inSetu?.isCore?.(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
                     return Promise.resolve(new Response(JSON.stringify({ error: "Extension disabled" }), { status: 403 }));
                 }
                 return window.inSetu.api.get(resolveScopedPath(path), options);
             },
             post: (path, payload, options = {}) => {
-                if (!window.inSetu.isCore(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
+                if (!window.inSetu?.isCore?.(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
                     return Promise.resolve(new Response(JSON.stringify({ error: "Extension disabled" }), { status: 403 }));
                 }
                 return window.inSetu.api.post(resolveScopedPath(path), payload, options);
             },
             delete: (path, options = {}) => {
-                if (!window.inSetu.isCore(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
+                if (!window.inSetu?.isCore?.(this.extName) && window.ACTIVE_EXTENSIONS && !window.ACTIVE_EXTENSIONS.includes(this.extName)) {
                     return Promise.resolve(new Response(JSON.stringify({ error: "Extension disabled" }), { status: 403 }));
                 }
                 return window.inSetu.api.delete(resolveScopedPath(path), options);
@@ -260,9 +260,9 @@ export class InSetuElement extends SutramElement {
             const mySubId = this.dataset.subId || this.extName;
 
             let myParentId = this.dataset.parentId;
-            if (!myParentId && window.ExtensionRegistry) {
+            if (!myParentId && this.tagName && window.ExtensionRegistry) {
                 const slots = window.ExtensionRegistry.getLayoutSlots();
-                const mySlot = slots.find(s => s.component === this.tagName.toLowerCase());
+                const mySlot = slots.find(s => s.component === String(this.tagName).toLowerCase());
                 if (mySlot) myParentId = mySlot.targetParent;
             }
 

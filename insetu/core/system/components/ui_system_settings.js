@@ -65,6 +65,28 @@ export class InSetuSystemSettings extends InSetuElement {
         this._directivesData = null;
         this._directiveDrafts = {};
         this._directivesDiffOpen = false;
+        this.addEventListener('sutram-settings-repo-changed', (e) => {
+            const { extName, repo } = e.detail || {};
+            if (extName && repo) {
+                this._selectedRepo = repo;
+                this._fetchExtSettings(extName, repo, true);
+                if (extName === 'agent') {
+                    this._fetchDirectives(repo);
+                }
+            }
+        });
+        this.addEventListener('sutram-settings-custom-action', (e) => {
+            const act = e.detail?.action;
+            const parentExt = e.detail?.extName || act?.extName || (this._activeView?.startsWith('ext:') ? this._activeView.slice(4) : null);
+            if (act && (typeof act.render === 'function' || act.component)) {
+                this._activeCustomAction = parentExt ? { ...act, extName: parentExt } : act;
+                this._activeView = `action:${act.id}`;
+                this.requestUpdate();
+            } else {
+                this.modalOpen = false;
+                this._activeView = null;
+            }
+        });
     }
     async _loadMountsData() {
         this._mountsLoading = true;
@@ -662,28 +684,6 @@ export class InSetuSystemSettings extends InSetuElement {
                 this._ingestLlmCatalogPayload(e.detail);
             }
         });
-        this.registerGlobalListener('sutram-settings-repo-changed', this, (e) => {
-            const { extName, repo } = e.detail || {};
-            if (extName && repo) {
-                this._selectedRepo = repo;
-                this._fetchExtSettings(extName, repo, true);
-                if (extName === 'agent') {
-                    this._fetchDirectives(repo);
-                }
-            }
-        });
-        this.registerGlobalListener('sutram-settings-custom-action', this, (e) => {
-            const act = e.detail?.action;
-            const parentExt = e.detail?.extName || act?.extName || (this._activeView?.startsWith('ext:') ? this._activeView.slice(4) : null);
-            if (act && (typeof act.render === 'function' || act.component)) {
-                this._activeCustomAction = parentExt ? { ...act, extName: parentExt } : act;
-                this._activeView = `action:${act.id}`;
-                this.requestUpdate();
-            } else {
-                this.modalOpen = false;
-                this._activeView = null;
-            }
-        });
     }
     disconnectedCallback() {
         super.disconnectedCallback();
@@ -979,7 +979,7 @@ export class InSetuSystemSettings extends InSetuElement {
         const activeWs = window.inSetu.utils.getActiveWorkspace();
         if (this._showHostBrowser) {
             return html`
-                <insetu-host-dir-picker
+                <insetu-host-dir-picker ?flex=${true}
                     titleText="Select Host Directory for New Workspace"
                     confirmLabel="Select This Path"
                     .initialPath=${this._newWsRoot || ''}
@@ -1369,7 +1369,7 @@ export class InSetuSystemSettings extends InSetuElement {
                 ?flush=${true}
                 titleText="OS Settings Hub" 
                 @sutram-modal-closed=${(e) => { if (e.target !== e.currentTarget) return; this.modalOpen = false; this._activeView = null; }}>
-                <sutram-stack slot="body" direction="col" gap="none">
+                <sutram-stack slot="body" direction="col" gap="none" ?flex=${true}>
                     ${this._activeView ? html`
                         <sutram-surface variant="panel" border="bottom" padding="sm">
                             <sutram-stack direction="row" justify="between" align="center" gap="sm">
@@ -1398,7 +1398,7 @@ export class InSetuSystemSettings extends InSetuElement {
                                 <sutram-label intent="neutral" ?truncate=${true} .text=${drillHeaderTitle}></sutram-label>
                             </sutram-stack>
                         </sutram-surface>
-                        <sutram-surface variant="ghost" padding="lg" gap="md">
+                        <sutram-surface variant="ghost" padding="lg" gap="md" ?flex=${true}>
                             ${this._renderActiveDrillDownBody(activeExtModule, activeCustomAction, allRepos)}
                         </sutram-surface>
                     ` : html`

@@ -15,7 +15,16 @@ from .commands import (
 )
 from .envelope import RoutineEnvelope
 from .plan_ledger import ensure_plan_file_payload as _ensure_plan_file_payload
-from .session_ledger import compact_session_history as _compact_session_history
+from .session_ledger import (
+    SessionRewindError,
+    get_latest_live_user_message as _get_latest_live_user_message,
+    get_session_first_message_ts as _get_session_first_message_ts,
+    get_session_row as _get_session_row,
+    is_message_superseded as _is_message_superseded,
+    list_live_session_messages as _list_live_session_messages,
+    list_sessions as _list_sessions,
+)
+from .session_views import compact_session_history as _compact_session_history
 from .turn_settlement import (
     load_session_state,
     settle_archive_session,
@@ -25,14 +34,13 @@ from .turn_settlement import (
     settle_committed_transaction,
     settle_completed_turn,
     settle_create_session,
-    settle_delete_message,
     settle_delete_session,
+    settle_forward_rewind,
     settle_ingested_reply,
     settle_paused_turn,
     settle_plan_task_action,
     settle_prompt_submission,
     settle_rename_session,
-    settle_rewind,
     settle_undo,
     settle_worker_error,
 )
@@ -108,7 +116,7 @@ AGENT_SCHEMA = {
         "message_id": "TEXT PRIMARY KEY", "session_id": "TEXT", "seq": "INTEGER DEFAULT 0", "role": "TEXT",
         "content": "TEXT", "raw_content": "TEXT", "receipt": "TEXT DEFAULT ''", "transaction_id": "TEXT DEFAULT ''",
         "compacted_into_id": "TEXT DEFAULT ''", "timestamp": "REAL", "turn_index": "INTEGER DEFAULT 0",
-        "context_hashes_json": "TEXT DEFAULT '{}'"
+        "context_hashes_json": "TEXT DEFAULT '{}'", "superseded_by": "TEXT DEFAULT ''"
     }
 }
 
@@ -264,11 +272,7 @@ def api_agent_run_test(ctx):
 
 @agent_bp.route('sessions', methods=['GET'], docstring="[sync] Retrieves lightweight metadata for all chat sessions in the active workspace.")
 def get_sessions(ctx):
-    try:
-        rows = [dict(r) for r in ctx.db.execute("SELECT session_id, title, updated_at, COALESCE(archived, 0) AS archived FROM chat_sessions ORDER BY updated_at DESC").fetchall()]
-    except Exception:
-        rows = [{"session_id": r.get("session_id"), "title": r.get("title"), "updated_at": r.get("updated_at"), "archived": int(r.get("archived") or 0)} for r in ctx.db.get_all("chat_sessions", order_by="updated_at DESC")]
-    return {"sessions": rows, "constitution_files": discover_constitution_files(ctx)}
+    return {"sessions": _list_sessions(ctx), "constitution_files": discover_constitution_files(ctx)}
 
 @agent_bp.route('sessions', methods=['POST'], request_schema=ChatSessionPayload, docstring="[sync] Creates a new chat session.")
 def create_session(ctx):
@@ -329,29 +333,36 @@ def api_ingest_reply(ctx):
     role = str(data.get("role") or "assistant").strip()
     if role not in INGEST_REPLY_ROLES:
         return {"error": f"role must be one of {sorted(INGEST_REPLY_ROLES)}."}, 400
-    if session_id and not ctx.db.execute("SELECT 1 FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone():
+    if session_id and not _get_session_row(ctx, session_id):
         return {"error": f"Session '{session_id}' not found."}, 404
     return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text)
 
 
-@agent_bp.route('messages/<message_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Removes a specific message bubble from the canonical chat_messages log and invalidates any cold compaction block referencing it.")
+@agent_bp.route('messages/<message_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Forward-rewinds a session to before message_id (superseding message_id and later rows without deleting them or restoring the composer).")
 def delete_chat_message(ctx, message_id):
     if not message_id:
         return {"error": "message_id is required"}, 400
-    return settle_delete_message(ctx, message_id)
+    try:
+        return settle_forward_rewind(ctx, message_id=message_id, restore_composer=False)
+    except SessionRewindError as exc:
+        return {"error": exc.message}, exc.status_code
 
 
-AgentRewindPayload = TypedDict("AgentRewindPayload", {"message_id": str, "session_id": str}, total=False)
+AgentRewindPayload = TypedDict("AgentRewindPayload", {"message_id": str, "session_id": str, "restore_composer": bool}, total=False)
 
 
-@agent_bp.route('rewind', methods=['POST'], request_schema=AgentRewindPayload, risk="ui_only", mcp_expose=False, docstring="[sync] Rewinds a chat session's conversation state to immediately before message_id (restoring the pre-turn working set, mode/routine trigger, plan state, and delta hashes without reverting files on disk).")
+@agent_bp.route('rewind', methods=['POST'], request_schema=AgentRewindPayload, risk="ui_only", mcp_expose=False, docstring="[sync] Forward-rewinds a chat session to before message_id (superseding rows without deleting them and restoring working set, plan, delta hashes, and composer).")
 def api_rewind_session(ctx):
     data = ctx.payload or {}
     msg_id = str(data.get("message_id") or "").strip() or None
     ses_id = str(data.get("session_id") or "").strip() or None
     if not msg_id and not ses_id:
         return {"error": "message_id or session_id is required"}, 400
-    return settle_rewind(ctx, message_id=msg_id, session_id=ses_id)
+    restore_comp = bool(data["restore_composer"]) if "restore_composer" in data else True
+    try:
+        return settle_forward_rewind(ctx, message_id=msg_id, session_id=ses_id, restore_composer=restore_comp)
+    except SessionRewindError as exc:
+        return {"error": exc.message}, exc.status_code
 
 
 @agent_bp.route('messages/<session_id>', methods=['GET'], docstring="[sync] Retrieves canonical message history (annotated with active compaction tier), compacted view ledger, working-set state, token ledger, and plan contracts for a specific chat session.")
@@ -365,7 +376,7 @@ def cancel_agent_turn(ctx):
         return {"error": "session_id required"}, 400
     with _CANCEL_LOCK:
         _CANCELLED_SESSIONS.add((ctx.workspace_id, session_id))
-    row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
+    row = _get_session_row(ctx, session_id)
     if row and row.get("active_job_id"):
         w_conn = ctx.get_db("workers")
         w_conn.execute(
@@ -383,7 +394,7 @@ def undo_last_agent_turn(ctx):
     session_id = str(data.get("session_id") or "").strip()
     tx_id = str(data.get("transaction_id") or "").strip()
     if not tx_id and session_id:
-        row = ctx.db.get_by_id("chat_sessions", session_id, id_col="session_id")
+        row = _get_session_row(ctx, session_id)
         if row:
             tx_id = row.get("last_transaction_id") or ""
     if not tx_id:
@@ -438,11 +449,9 @@ def submit_prompt(ctx):
     user_env_snap: Optional[Dict[str, Any]] = None
     auto_title = ""
     if not is_resume:
-        pre_s_row = ctx.db.execute(
-            "SELECT title, working_set_json, active_plan_json, web_chat_state_json FROM chat_sessions WHERE session_id=?",
-            (session_id,),
-        ).fetchone()
+        pre_s_row = _get_session_row(ctx, session_id)
         pre_ws, pre_plan, pre_hashes = [], None, {}
+        pre_plan_path = str((pre_s_row.get("active_plan_path") if pre_s_row else "") or "").strip()
         if pre_s_row:
             try:
                 pre_ws = [
@@ -488,6 +497,7 @@ def submit_prompt(ctx):
             "prompt_clean": clean_prompt,
             "working_set": pre_ws,
             "active_plan": pre_plan,
+            "active_plan_path": pre_plan_path,
             "sent_hashes": pre_hashes,
         }
         if pre_s_row and str(pre_s_row.get("title") or "").startswith("New Conversation"):
@@ -520,7 +530,7 @@ def submit_prompt(ctx):
         extra_turn_inputs["resume_checkpoint"] = True
 
     pending_job_token = f"pending_{uuid.uuid4().hex[:12]}"
-    user_msg_id = settle_prompt_submission(
+    appended_msg_id = settle_prompt_submission(
         ctx,
         session_id=session_id,
         is_resume=is_resume,
@@ -530,7 +540,11 @@ def submit_prompt(ctx):
         auto_title=auto_title,
         job_id=pending_job_token,
         now=now,
-    ) or f"msg_{uuid.uuid4().hex[:12]}"
+    )
+    user_msg_id = appended_msg_id or f"msg_{uuid.uuid4().hex[:12]}"
+    # The prompt this turn answers: the new message, or for a resume the latest live one. Settlement skips the turn
+    # if a rewind supersedes it before the turn finishes.
+    turn_message_id = appended_msg_id or str((_get_latest_live_user_message(ctx, session_id) or {}).get("message_id") or "")
 
     try:
         job_id = ctx.jobs.submit(
@@ -544,6 +558,7 @@ def submit_prompt(ctx):
             routine_id=routine_id,
             extra_inputs=extra_turn_inputs,
             retry_count=0,
+            turn_message_id=turn_message_id,
         )
     except Exception:
         settle_worker_error(ctx, session_id)
@@ -570,11 +585,15 @@ def _execute_agent_turn(
     routine_id: str = "workspace_turn",
     extra_inputs: Optional[Dict[str, Any]] = None,
     retry_count: int = 0,
+    turn_message_id: str = "",
 ):
-    s_row = ctx.db.execute(
-        "SELECT summary, compacted_view_json, web_chat_state_json, checkpoint_json, working_set_json, token_ledger_json, active_plan_json FROM chat_sessions WHERE session_id=?",
-        (session_id,),
-    ).fetchone()
+    if turn_message_id and _is_message_superseded(ctx, turn_message_id):
+        # Rewound before the worker started: run nothing, record nothing.
+        return {
+            "message": "This turn's prompt was rewound before the turn started, so it did not run.",
+            "artifact": {"session_id": session_id, "status": "superseded", "superseded": True, "message_id": "", "unapplied_patches": ""},
+        }
+    s_row = _get_session_row(ctx, session_id or "")
     existing_summary = (s_row.get("summary") if s_row else "") or ""
     existing_compacted_view = {}
     existing_web_chat_state = {}
@@ -593,11 +612,7 @@ def _execute_agent_turn(
         except Exception:
             saved_checkpoint = None
 
-    cursor = ctx.db.execute(
-        "SELECT message_id, seq, role, content, raw_content, receipt, transaction_id FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
-        (session_id,),
-    )
-    raw_rows = [dict(r) for r in cursor.fetchall()]
+    raw_rows = _list_live_session_messages(ctx, session_id or "", include_events=False)
     history_messages, updated_summary, updated_compacted_view = _compact_session_history(
         ctx, session_id or "default", raw_rows, existing_summary, existing_compacted_view
     )
@@ -615,11 +630,8 @@ def _execute_agent_turn(
         except Exception:
             existing_token_ledger = {}
 
-    first_ts_row = ctx.db.execute(
-        "SELECT MIN(timestamp) as min_ts FROM chat_messages WHERE session_id=?",
-        (session_id,),
-    ).fetchone()
-    since_ts = (float(first_ts_row["min_ts"]) - 1.0) if (first_ts_row and first_ts_row.get("min_ts")) else -1.0
+    first_ts = _get_session_first_message_ts(ctx, session_id or "")
+    since_ts = (first_ts - 1.0) if first_ts else -1.0
     routine_inputs = dict(extra_inputs or {})
     is_handoff_resume = bool(extra_inputs and extra_inputs.get("is_handoff_resume"))
     is_budget_resume = bool(routine_inputs.get("resume_checkpoint"))
@@ -666,8 +678,12 @@ def _execute_agent_turn(
         except Exception:
             pass
 
+    latest_user_msg_id = turn_message_id or next(
+        (str(r["message_id"]) for r in reversed(raw_rows) if r.get("role") == "user" and r.get("message_id")),
+        "",
+    )
     try:
-        with _telemetry_session_scope(session_id, ctx.workspace_id):
+        with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id):
             routine_result = execute_declarative_routine(
                 ctx,
                 session_id=session_id or "default",
@@ -703,6 +719,7 @@ def _execute_agent_turn(
             read_only_files=read_only_files,
             updated_summary=updated_summary,
             updated_compacted_view=updated_compacted_view,
+            turn_message_id=turn_message_id,
         )
     return settle_completed_turn(
         ctx,
@@ -717,4 +734,5 @@ def _execute_agent_turn(
         updated_summary=updated_summary,
         updated_compacted_view=updated_compacted_view,
         routine_result=routine_result,
+        turn_message_id=turn_message_id,
     )

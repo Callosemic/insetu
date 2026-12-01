@@ -65,7 +65,7 @@ insetu/
 │   │   ├── 0103-optional-str-buffer-algebra-and-wave-1-system-decomposition.md # 0103: Optional[str] Buffer Algebra, Bridge Working Tree, and Wave 1 System Decomposition
 │   │   ├── 0104-wave-3-decompositions-three-tier-bridge-repair-markdown-ast-and-build-versioned-offline-boot.md # 0104: Wave 3 Decompositions, Three-Tier Bridge Repair & Sandwich Anchor Healer, Markdown AST Provider, S8 Human-Origin Allowlist, and Build-...
 │   │   ├── 0105-six-bucket-routine-envelope-lens-projector-dual-track-session-ledger-and-index-claims.md # ADR 0105: Six-Bucket RoutineEnvelope, Multi-Scheme Lens Projector, Dual-Track Session Ledger, Shared-Clone Index Claims, and Python Floor Ga...
-│   │   ├── 0106-pure-routine-envelope-two-sided-llm-contract-msg-lens-and-akasa-adapter.md # ADR 0106: Pure Zero-I/O RoutineEnvelope, Two-Sided LLM Compute Contract, msg:// Turn Dossiers, Conversation Rewind, AkasaBackendAdapter Transport Unifi...│   │   ├── archived/               # Superseded and historical ADR documents.
+│   │   ├── 0106-pure-routine-envelope-two-sided-llm-contract-msg-lens-and-akasa-adapter.md # ADR 0106: Pure Zero-I/O RoutineEnvelope, Two-Sided LLM Compute Contract, msg:// Turn Dossiers, Conversation Rewind, AkasaBackendAdapter Transport Unifi...
 │   │   ├── 0107-one-writer-session-ledger-atomic-turn-settlement-and-forward-rewind.md # ADR 0107, replacing Gemini's draft: the single writer and atomic settlement, the committing-wrapper rule, the cross-store ordering, and forw...
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
@@ -176,6 +176,7 @@ insetu/
 │       ├── 2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md # Create the canonical greenfield plan for unifying RoutineEnvelope (retiring chain_context), formalizing the Two-Sided LLM Compute Contract (...
 │       ├── 2026-11-15-sutram-css-vacuum-and-data-primitives.md # Create a plan for standardizing tabular readouts and micro-sparkbars in `sutram` / `yenvui` under the Zero-CSS & Zero-Inline-Style Lego Bloc...
 │       ├── 2026-11-19-entity-descriptor-and-action-coeffects.md # Create architectural plan for the live InSetuEntityDescriptor resolver, polymorphic chunk SSOT, declarative action coeffects, and full card/...
+│       ├── 2026-11-28-akasa-db-transactions-and-domain-db-isolation.md # Cross-repo plan lifting session_transaction into akasa.db.DatabaseWrapper.transaction(), adding declarative SQLite views, stamping bridge_le...
 │       ├── agent-briefs/           # Cross-model review briefs and implementation handoff notes.
 │       │   ├── .gitkeep            # Git folder retention.
 │       │   ├── gemini_agent_harness_and_rag_lane.md # Parallel Lane Brief: Agent Harness, 6-Bucket RAG Funnel & Dogfooding Observability
@@ -232,6 +233,7 @@ insetu/
 │   │   │   │   └── class InSetuCoreAgentRoutines # [stale?] Categorized catalog surface for browsing, filtering, and launching declarative routines.
 │   │   │   ├── agent_staged_stacks.js # Collapsible DAG Execution Trace ("Thinking") and Staged Patch Stacks components for the Agent Chat view.
 │   │   │   │   ├── function hasYomamaPatchBlocks(text) # [stale?] Returns true when a string contains any Yomama v4 patch or lifecycle directive marker.
+│   │   │   │   ├── function renderAgentMessageItem(comp, m, mIdx) # Renders a live user/assistant message bubble or a collapsible forward-rewind event group.
 │   │   │   │   ├── class InSetuCoreAgentSessions # [stale?] Sidebar widget listing chat sessions and creating timestamped conversations.
 │   │   │   │   ├── class InSetuAgentExecutionTrace # [stale?] Collapsible per-node and fan-out execution trace component for Agent Chat turns.
 │   │   │   │   └── class InSetuAgentStagedStacks # [stale?] Staged Yomama patch stack and Query Quickpack review card group component with 1-click Confirm & Commit.
@@ -362,20 +364,29 @@ insetu/
 │   │   │   │       ├── def validate_macro_scout_response(raw_text) # Validates an LLM output against the MacroScoutSchema contract.
 │   │   │   │       ├── def get_context_slice_directive() # Returns the prompt instruction directive for fine-grained context slicing.
 │   │   │   │       └── def validate_context_slice_response(raw_text) # Validates an LLM output against the ContextSliceSchema contract.
-│   │   │   ├── session_ledger.py   # Single SQL writer for chat_sessions and chat_messages, BEGIN IMMEDIATE transaction owner, and dual-track history compaction.
+│   │   │   ├── session_ledger.py   # Single SQL reader/writer for chat_sessions and chat_messages and BEGIN IMMEDIATE transaction owner on the agent database.
+│   │   │   │   ├── class SessionRewindError(LookupError) # Raised when a forward-rewind target message is missing, superseded, mismatched, or invalid.
 │   │   │   │   ├── def next_session_seq(ctx, session_id) # [stale?] Returns the next monotonic message sequence number (1..N) for a chat session without reusing deleted numbers.
 │   │   │   │   ├── def append_session_message(ctx, session_id, role, content) # [stale?] Single Source of Truth append-only writer for `chat_messages`.
-│   │   │   │   ├── def delete_session_message_and_invalidate(ctx, message_id) # [stale?] Deletes a message from `chat_messages` and invalidates any cold compaction blocks at or after that message.
-│   │   │   │   ├── def rewind_session_to_message(ctx, message_id, session_id) # [stale?] Rewinds a chat session's conversation state back to the exact point immediately before `message_id` was sent (or the latest user message in...
-│   │   │   │   ├── def get_session_row(ctx, session_id) # Reads a single chat_sessions row as a dict (or None if absent) without committing.
-│   │   │   │   ├── def list_all_recorded_session_transactions(ctx) # Returns all transaction_ids currently recorded on chat_sessions.last_transaction_id across the workspace.
+│   │   │   │   ├── def supersede_from_message(ctx, message_id) # [stale?] Append-only forward rewind (non-committing, called inside session_transaction): - Marks the target live message and every later live message...
+│   │   │   │   ├── def get_session_row(ctx, session_id) # [stale?] Reads a single chat_sessions row as a dict (or None if absent) without committing.
+│   │   │   │   ├── def list_sessions(ctx) # [stale?] Lists lightweight metadata for all chat sessions ordered by updated_at DESC.
+│   │   │   │   ├── def resolve_session_id(ctx, session_id) # Resolves `session_id` if present in chat_sessions, otherwise returns the most recently updated session_id.
+│   │   │   │   ├── def list_recent_session_checkpoints(ctx, limit) # Returns up to `limit` non-null checkpoint_json strings ordered by updated_at DESC.
+│   │   │   │   ├── def list_live_session_messages(ctx, session_id) # [stale?] Returns live (non-superseded) chat_messages rows for session_id ordered by seq ASC.
+│   │   │   │   ├── def list_session_turn_messages(ctx, session_id) # Returns every non-event message for session_id, live and superseded (each with its superseded_by), ordered by seq ASC.
+│   │   │   │   ├── def get_message_by_id(ctx, message_id) # Fetches a single chat_messages row by message_id (including superseded rows for msg:// resolution).
+│   │   │   │   ├── def is_message_superseded(ctx, message_id) # True when message_id exists and a rewind has superseded it.
+│   │   │   │   ├── def get_next_live_message(ctx, session_id, after_seq) # [stale?] Returns the next live non-event message after `after_seq` in `session_id`.
+│   │   │   │   ├── def get_latest_live_user_message(ctx, session_id) # Returns the most recent live user message in `session_id`.
+│   │   │   │   ├── def get_session_first_message_ts(ctx, session_id) # [stale?] Returns the earliest live message timestamp in `session_id`, or 0.0 when empty.
+│   │   │   │   ├── def list_all_recorded_session_transactions(ctx) # [stale?] Returns all transaction_ids currently recorded on chat_sessions.last_transaction_id across the workspace.
 │   │   │   │   ├── def find_unsettled_bridge_commit(ctx) # Queries bridge_ledger for the newest committed transaction since `since_ts` touching `tracked_files` and not in `excluded_tx_ids`.
 │   │   │   │   ├── def load_session_messages_state(ctx, session_id) # [stale?] Hydrates canonical messages, compaction tiers, working set, token metrics, and budget ledger for a session.
-│   │   │   │   ├── def compact_session_history(ctx, session_id, rows, existing_summary, ...) # [stale?] Watermarked Dual-Track History Compaction preserving canonical message_id and monotonic seq coordinates.
 │   │   │   │   ├── def session_transaction(ctx) # Owns a single BEGIN IMMEDIATE transaction on the agent database, committing on exit and refusing nested transactions.
-│   │   │   │   ├── def create_session_record(ctx, session_id, title, updated_at) # Inserts a new chat_sessions row without committing.
-│   │   │   │   ├── def rename_session_record(ctx, session_id, title, updated_at) # Updates chat_sessions.title for session_id without committing.
-│   │   │   │   ├── def archive_session_record(ctx, session_id, archived) # Toggles or sets chat_sessions.archived for session_id without committing.
+│   │   │   │   ├── def create_session_record(ctx, session_id, title, updated_at) # [stale?] Inserts a new chat_sessions row without committing.
+│   │   │   │   ├── def rename_session_record(ctx, session_id, title, updated_at) # [stale?] Updates chat_sessions.title for session_id without committing.
+│   │   │   │   ├── def archive_session_record(ctx, session_id, archived) # [stale?] Toggles or sets chat_sessions.archived for session_id without committing.
 │   │   │   │   ├── def delete_session_record(ctx, session_id) # [stale?] Deletes a chat session and all its messages without committing.
 │   │   │   │   ├── def update_session_title(ctx, session_id, title) # [stale?] Updates only chat_sessions.title without committing.
 │   │   │   │   ├── def set_session_active_job(ctx, session_id, job_id) # [stale?] Records active_job_id (and optionally clears checkpoint_json) on chat_sessions without committing.
@@ -385,12 +396,15 @@ insetu/
 │   │   │   │   ├── def set_session_plan_state(ctx, session_id, active_plan) # Updates chat_sessions.active_plan_json (and optional active_plan_path/working_set_json) without committing.
 │   │   │   │   ├── def save_session_checkpoint(ctx, session_id, checkpoint, updated_at) # Writes chat_sessions.checkpoint_json and clears active_job_id without committing.
 │   │   │   │   ├── def clear_session_checkpoint(ctx, session_id, updated_at) # Clears chat_sessions.checkpoint_json without committing.
-│   │   │   │   ├── def mark_messages_compacted(ctx, session_id, compacted_view) # Updates chat_messages.compacted_into_id for all blocks in compacted_view without committing.
-│   │   │   │   └── def update_session_fields(ctx, session_id, fields) # Updates a validated subset of columns on chat_sessions without committing.
+│   │   │   │   ├── def mark_messages_compacted(ctx, session_id, compacted_view) # [stale?] Updates chat_messages.compacted_into_id for all blocks in compacted_view without committing.
+│   │   │   │   └── def update_session_fields(ctx, session_id, fields) # [stale?] Updates a validated subset of columns on chat_sessions without committing.
+│   │   │   ├── session_views.py    # Session read-model hydration and dual-track history compaction extracted from working_set.py so working_set.py remains pure.
+│   │   │   │   ├── def hydrate_session_payload(ctx, session_id, s_row, raw_msg_rows) # [stale?] Hydrates live messages with grouped superseded rows on rewind events, compaction tiers, working-set metrics, and budget ledger.
+│   │   │   │   └── def compact_session_history(ctx, session_id, rows, existing_summary, ...) # [stale?] Watermarked Dual-Track History Compaction preserving canonical message_id and monotonic seq coordinates.
 │   │   │   ├── turn_settlement.py  # Atomic turn settlement coordinator composing session_ledger SQL writers and plan_ledger pure reductions in one BEGIN IMMEDIATE transaction.
-│   │   │   │   ├── def settle_completed_turn(ctx) # Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction.
+│   │   │   │   ├── def settle_completed_turn(ctx) # [stale?] Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction.
 │   │   │   │   ├── def settle_paused_turn(ctx) # [stale?] Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction.
-│   │   │   │   ├── def settle_ingested_reply(ctx) # Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction.
+│   │   │   │   ├── def settle_ingested_reply(ctx) # [stale?] Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction.
 │   │   │   │   ├── def settle_undo(ctx) # Atomically appends the undo receipt message and clears last_transaction_id in one DB transaction.
 │   │   │   │   ├── def settle_committed_transaction(ctx, session_id, transaction_id, committed_files) # Atomically records a committed Bridge transaction (last_transaction_id, working-set TTL, and plan stage/advance) in one DB transaction.
 │   │   │   │   ├── def settle_plan_task_action(ctx) # Atomically settles plan_task actions (promote_to_file, apply_task_actions, complete_and_advance) with post-commit VFS ticks.
@@ -398,8 +412,7 @@ insetu/
 │   │   │   │   ├── def settle_rename_session(ctx, session_id, title) # Renames a session in one DB transaction.
 │   │   │   │   ├── def settle_archive_session(ctx, session_id, archived) # Archives or unarchives a session in one DB transaction.
 │   │   │   │   ├── def settle_delete_session(ctx, session_id) # Deletes a session and its messages in one DB transaction.
-│   │   │   │   ├── def settle_delete_message(ctx, message_id) # Deletes a single message and invalidates overlapping cold compaction blocks in one DB transaction.
-│   │   │   │   ├── def settle_rewind(ctx) # Rewinds a session to immediately before message_id in one DB transaction.
+│   │   │   │   ├── def settle_forward_rewind(ctx) # Atomically supersedes from message_id onward, appends a rewind event, and restores pre-turn session state in one DB transaction.
 │   │   │   │   ├── def settle_cancel_turn(ctx, session_id) # Clears active_job_id and checkpoint_json on cancel in one DB transaction.
 │   │   │   │   ├── def settle_prompt_submission(ctx) # Atomically appends the user message (for new turns), updates auto-title, and binds active_job_id.
 │   │   │   │   ├── def settle_bind_active_job(ctx) # Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement.
@@ -977,7 +990,7 @@ insetu/
 │   │   │   │   ├── def api_workspaces(ctx) # [comment required]
 │   │   │   │   ├── def api_system_config_test_bucketing(ctx) # [comment required]
 │   │   │   │   ├── class ListLocalResponse(TypedDict) # [comment required]
-│   │   │   │   ├── def api_list_local_host_dirs(ctx) # Stateless directory explorer that reads absolute host paths for workspace mounts.
+│   │   │   │   ├── def api_list_local_host_dirs(ctx) # [stale?] Stateless directory explorer that reads absolute host paths for workspace mounts.
 │   │   │   │   ├── def api_system_memory(ctx) # [comment required]
 │   │   │   │   ├── def get_system_config(workspace_id) # [comment required]
 │   │   │   │   └── def save_system_config(workspace_id, payload) # [comment required]
