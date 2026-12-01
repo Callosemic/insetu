@@ -311,7 +311,7 @@ def _background_preview_first_release_task(ctx, repo: str):
 
     output = "\n\n".join(log_lines)
     return {"message": "Initial release preview generated.", "artifact": {"output": output}}
-@update_bp.route('preview_first_release', methods=['POST'], request_schema=UpdateRepoPayload, docstring="Evaluates a dry-run of an initial semantic release and PyPI distribution.")
+@update_bp.route('preview_first_release', methods=['POST'], risk="exec", request_schema=UpdateRepoPayload, docstring="Evaluates a dry-run of an initial semantic release and PyPI distribution.")
 def api_update_preview_first_release(ctx):
     """Evaluates a dry-run of an initial semantic release and PyPI distribution."""
     data = ctx.payload or {}
@@ -436,7 +436,7 @@ def api_update_preview_bump(ctx):
 
     job_id = ctx.jobs.submit("preview_bump_task", repo=repo, prerelease=prerelease, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
-@update_bp.route('bump', methods=['POST'], request_schema=UpdatePreviewBumpPayload, docstring="Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag.")
+@update_bp.route('bump', methods=['POST'], risk="exec", request_schema=UpdatePreviewBumpPayload, docstring="Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag.")
 def api_update_bump(ctx):
     """Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag."""
     data = ctx.payload or {}
@@ -507,7 +507,7 @@ def api_update_preview_publish(ctx):
 
     job_id = ctx.jobs.submit("preview_publish_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
-@update_bp.route('first_release', methods=['POST'], request_schema=UpdateRepoPayload, docstring="Builds and distributes the initial baseline release and pushes Git tags.")
+@update_bp.route('first_release', methods=['POST'], risk="exec", request_schema=UpdateRepoPayload, docstring="Builds and distributes the initial baseline release and pushes Git tags.")
 def api_update_first_release(ctx):
     """Builds and distributes the initial baseline release and pushes Git tags."""
     data = ctx.payload or {}
@@ -517,7 +517,7 @@ def api_update_first_release(ctx):
 
     job_id = ctx.jobs.submit("first_release_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
-@update_bp.route('publish', methods=['POST'], request_schema=UpdateRepoPayload, docstring="Distributes the compiled package to configured registries (e.g. PyPI).")
+@update_bp.route('publish', methods=['POST'], risk="exec", request_schema=UpdateRepoPayload, docstring="Distributes the compiled package to configured registries (e.g. PyPI).")
 def api_update_publish(ctx):
     """Distributes the compiled package to configured registries (e.g. PyPI)."""
     data = ctx.payload or {}
@@ -720,7 +720,7 @@ class UpdateTomlPayload(TypedDict, total=False):
     vcs_release: Optional[bool]
     prerelease_token: Optional[str]
     commit_parser: Optional[str]
-@update_bp.route('update_toml_config', methods=['POST'], request_schema=UpdateTomlPayload, docstring="Updates semantic release configuration natively in pyproject.toml.")
+@update_bp.route('update_toml_config', methods=['POST'], risk="exec", request_schema=UpdateTomlPayload, docstring="Updates semantic release configuration natively in pyproject.toml.")
 def api_update_toml_config(ctx):
     """Updates semantic release configuration natively in pyproject.toml."""
     data = ctx.payload or {}
@@ -763,7 +763,7 @@ def _background_manual_build(ctx, repo: str, build_command: Optional[str] = None
 class UpdateManualBuildPayload(TypedDict):
     repo: str
     build_command: str
-@update_bp.route('manual_build', methods=['POST'], request_schema=UpdateManualBuildPayload, docstring="Executes a manual packaging build via the configured build command.")
+@update_bp.route('manual_build', methods=['POST'], risk="exec", request_schema=UpdateManualBuildPayload, docstring="Executes a manual packaging build via the configured build command.")
 def api_update_manual_build(ctx):
     """Executes a manual packaging build via the configured build command."""
     data = ctx.payload or {}
@@ -815,7 +815,7 @@ def _background_force_version(ctx, repo: str, new_version: str):
 class UpdateForceVersionPayload(TypedDict):
     repo: str
     version: str
-@update_bp.route('force_version', methods=['POST'], request_schema=UpdateForceVersionPayload, docstring="Forces an explicit version bump and Git tag.")
+@update_bp.route('force_version', methods=['POST'], risk="exec", request_schema=UpdateForceVersionPayload, docstring="Forces an explicit version bump and Git tag.")
 def api_update_force_version(ctx):
     """Forces an explicit version bump and Git tag."""
     data = ctx.payload or {}
@@ -924,7 +924,7 @@ prerelease_token = "rc"
 class UpdateInitPayload(TypedDict, total=False):
     repo: str
     initial_version: Optional[str]
-@update_bp.route('create_dummy_toml', methods=['POST'], request_schema=UpdateInitPayload, docstring="Creates a basic pyproject.toml to establish semantic versioning baseline.")
+@update_bp.route('create_dummy_toml', methods=['POST'], risk="exec", request_schema=UpdateInitPayload, docstring="Creates a basic pyproject.toml to establish semantic versioning baseline.")
 def api_update_create_dummy_toml(ctx):
     """Creates a basic pyproject.toml to establish semantic versioning baseline."""
     data = ctx.payload or {}
@@ -944,7 +944,7 @@ def api_update_eligible_repos(ctx):
         pyproject_file = Path(repo_path).joinpath("pyproject.toml")
         eligibility[repo] = pyproject_file.exists()
     return {"eligibility": eligibility}
-@update_bp.route('scaffold', methods=['POST'], request_schema=UpdateInitPayload, docstring="Injects semantic-release configuration into an existing pyproject.toml.")
+@update_bp.route('scaffold', methods=['POST'], risk="exec", request_schema=UpdateInitPayload, docstring="Injects semantic-release configuration into an existing pyproject.toml.")
 def api_update_scaffold(ctx):
     """Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger."""
     data = ctx.payload or {}

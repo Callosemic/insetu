@@ -1183,14 +1183,17 @@ insetu/
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── engine_cronic.py    # Cron scheduler and execution worker.
 │   │   │   │   ├── def has_crontab() # [comment required]
+│   │   │   │   ├── def validate_cron_schedule(schedule) # Returns why a schedule cannot go into a crontab, or None.
 │   │   │   │   ├── def get_status(ctx) # Checks if the underlying OS environment supports crontab scheduling.
-│   │   │   │   ├── def list_jobs(ctx) # Lists all configured cronic jobs and their current execution status.
+│   │   │   │   ├── def list_jobs(ctx) # [stale?] Lists all configured cronic jobs and their current execution status.
 │   │   │   │   ├── class CronicSchedulePayload(TypedDict) # [comment required]
-│   │   │   │   ├── def schedule_job(ctx) # Schedules a script file to execute periodically via the system crontab.
+│   │   │   │   ├── def schedule_job(ctx) # [stale?] Schedules a script file to execute periodically via the system crontab.
 │   │   │   │   ├── class CronicTogglePayload(TypedDict) # [comment required]
-│   │   │   │   ├── def toggle_job(ctx) # Enables or disables an existing scheduled job.
+│   │   │   │   ├── def toggle_job(ctx) # [stale?] Enables or disables an existing scheduled job.
+│   │   │   │   ├── class CronicApprovePayload(TypedDict) # [comment required]
+│   │   │   │   ├── def approve_job(ctx) # Approves a job's script as listed on its card.
 │   │   │   │   ├── class CronicIdPayload(TypedDict) # [comment required]
-│   │   │   │   ├── def delete_job(ctx) # Permanently removes a job from the schedule.
+│   │   │   │   ├── def delete_job(ctx) # [stale?] Permanently removes a job from the schedule.
 │   │   │   │   ├── def get_logs(ctx) # Retrieves the recent execution logs for a specified job ID.
 │   │   │   │   ├── def run_now(ctx) # Manually dispatches a cronic job to run immediately in the background.
 │   │   │   │   ├── def kill_job(ctx) # Terminates any currently running processes executing the specified cronic job script.
@@ -1214,7 +1217,7 @@ insetu/
 │   │   │   │   ├── def get_dev_metrics(ctx) # [stale?] Retrieves system telemetry metrics, including file thrashing limits and bridge errors.
 │   │   │   │   ├── def list_sql_databases(ctx) # Lists all available SQLite databases within the tenant cache/db directory.
 │   │   │   │   ├── class SqlQueryPayload(TypedDict) # [comment required]
-│   │   │   │   ├── def execute_sql_query(ctx) # Executes a constrained SQL query against a target workspace database.
+│   │   │   │   ├── def execute_sql_query(ctx) # [stale?] Executes a constrained SQL query against a target workspace database.
 │   │   │   │   ├── def get_backend_logs(ctx) # Retrieves the systemd journal logs for the background backend daemon.
 │   │   │   │   ├── def download_boot_logs_worker(ctx) # [comment required]
 │   │   │   │   ├── class ClientErrorPayload(TypedDict) # [comment required]
@@ -1564,6 +1567,9 @@ insetu/
     │   │   └── def report_violation(rule_name, filepath, line_num, message) # [comment required]
     │   ├── rules_css.py            # CSS linter enforcing intent tokens and banning !important.
     │   │   └── def check_css_files() # [comment required]
+    │   ├── rules_exec_routes.py    # Fitness rule EXEC_ROUTE_RISK_MANDATE: a route that can reach a command (directly, through a same-module helper or through a worker it submit...
+    │   │   ├── def scan_module(source) # Returns (route rule, line, hidden) for every route in the module that reaches a command.
+    │   │   └── def check_exec_routes(repo_root, report) # Returns one message per violation; with report=True also reports each through the fitness reporter.
     │   ├── rules_javascript.py     # JS linter enforcing UDF, declarative UI, and API contracts.
     │   │   ├── def strip_js_comments(text) # Blanks // and /* */ comments, keeping their newlines so line numbers still match the file.
     │   │   ├── def strip_lit_expressions(line) # Replaces every Lit ${...} expression on a line with an empty '${}' (brace-balanced, so arrow functions and object literals inside bindings a...
@@ -1657,6 +1663,12 @@ insetu/
         │   └── class TestDirectivesAndAcceptance(unittest.TestCase) # [stale?] Verifies 4-tier directive assembly, attestation acceptance, route guards, and S8 VFS protection.
         ├── test_editor_vendorize.py # S4 tests: bundled and local language descriptors resolve, local entries cannot shadow bundled ids, unknown packs are not downloaded, and invalid names are refused.
         │   └── class TestEditorVendorize(unittest.TestCase) # [stale?] Bundled and local descriptors resolve; local entries cannot shadow bundled ids; unknown packs are not downloaded; invalid names are refused.
+        ├── test_exec_route_exposure.py # Tests that command-running routes are hidden from MCP and banned in routines, that the exec-route fitness rule holds and finds a route throu...
+        │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # MCP neither lists nor calls a route that runs a command, and routines cannot use it.
+        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # EXEC_ROUTE_RISK_MANDATE holds on the tree, and finds a route that reaches a command through a worker.
+        │   ├── class TestCronicCrontab(unittest.TestCase) # [stale?] No schedule or path can add a crontab line or a command of its own.
+        │   ├── class TestCronicApproval(unittest.TestCase) # A job runs only with the script content a person approved, and cron itself refuses a script edited afterwards.
+        │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.
         ├── test_ext_preview_unit.py # Unittest suite for passive framework detection and preview server lifecycle.
         │   └── class TestExtPreviewUnit(unittest.TestCase) # [comment required]
         ├── test_fallback_bridge.py # Unit tests for the Lifeboat recovery bridge block parser, genesis patches, and recovery endpoints.

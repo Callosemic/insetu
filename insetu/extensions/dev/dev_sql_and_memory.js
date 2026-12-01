@@ -74,7 +74,7 @@ export class InSetuExtDevSql extends InSetuElement {
     }
     render() {
         return html`
-            <sutram-view size="wide" titleText="SQL Console" descriptionText="Execute queries directly against workspace SQLite databases.">
+            <sutram-view size="wide" titleText="SQL Console" descriptionText="Read-only queries against workspace SQLite databases.">
                 <sutram-stack direction="col" gap="md">
                     <sutram-surface variant="panel" padding="md" gap="md">
                         <sutram-stack direction="row" align="center" gap="md" ?wrap=${true}>

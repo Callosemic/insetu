@@ -8,6 +8,7 @@ from .core import (
     PROJECT_ROOT, BACKEND_DIR, AKASA_DIR, AKASA_MEMBRANE_WHITELIST, VFS_WRITE_WHITELIST,
     SQLITE_WHITELIST, SUBPROCESS_WHITELIST, EXECUTE_BINARY_WHITELIST, report_violation, collect_unique_files
 )
+from .rules_exec_routes import check_exec_routes
 
 
 def _load_sdk_lazy_reexports_from_ast() -> frozenset:
@@ -2065,6 +2066,8 @@ def check_python_files():
     check_settings_access_ratchet(PROJECT_ROOT, report=True)
     # Enforce Wave 1 A4.3 Module Size Ratchet across core and extensions
     check_module_size_ratchet(PROJECT_ROOT, report=True)
+    # EXEC_ROUTE_RISK_MANDATE: routes that can run a command are hidden from MCP and banned in routines, or reviewed (until S5)
+    check_exec_routes(PROJECT_ROOT, report=True)
     # Validate CODE_INDEX.md has no unresolved file/directory Cartographer placeholders
     code_index_path = PROJECT_ROOT / "CODE_INDEX.md"
     if code_index_path.exists():

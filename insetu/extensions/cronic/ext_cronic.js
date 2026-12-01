@@ -99,6 +99,15 @@ export class InSetuExtCronic extends InSetuElement {
         await this.api.post('cronic/toggle', { job_id: job.id, enabled: !job.enabled });
         CronicStore.getState().fetchJobs();
     }
+    async _approveJob(job) {
+        // Approves the script exactly as listed (its SHA-256); the server refuses with 409 if it changed since.
+        const res = await this.api.post('cronic/approve', { job_id: job.id, script_sha256: job.script_sha256 || '' });
+        if (!res.ok) {
+            const body = await res.json().catch(() => ({}));
+            this.setStatus(`⚠️ ${body.error || 'Approval failed.'}`, 4000);
+        }
+        CronicStore.getState().fetchJobs();
+    }
     async _deleteJob(jobId) {
         if (!confirm("Delete this scheduled cronic job?")) return;
         await this.api.post('cronic/delete', { job_id: jobId });
@@ -160,11 +169,12 @@ export class InSetuExtCronic extends InSetuElement {
                             <sutram-card
                                 .filename=${jobBasename}
                                 .titleText=${jobBasename}
-                                .descriptionText=${`Schedule: ${job.schedule} • Status: ${job.last_status || 'pending'}`}
+                                .descriptionText=${`Schedule: ${job.schedule} • Status: ${job.last_status || 'pending'}${job.approved ? '' : ' • Not approved: the script is new or changed since approval, so it does not run'}`}
                                 .detailText=${job.filepath}
                                 icon="clock"
                                 intent=${job.enabled ? 'success' : 'neutral'}>
                                 <sutram-stack slot="actions" direction="row" gap="sm" ?wrap=${true}>
+                                    ${job.approved ? '' : html`<sutram-async-btn ?compact=${true} icon="check" label="Approve" intent="success" .onClick=${async () => this._approveJob(job)}></sutram-async-btn>`}
                                     <sutram-async-btn ?compact=${true} icon="play" label="Run Now" intent="primary" .onClick=${this._getRunNowAction(job.id)}></sutram-async-btn>
                                     <sutram-async-btn ?compact=${true} icon="square" label="Stop" intent="neutral" .onClick=${this._getKillAction(job.id)}></sutram-async-btn>
                                     <sutram-async-btn ?compact=${true} icon=${job.enabled ? 'pause' : 'play'} label=${job.enabled ? 'Pause' : 'Resume'} intent="warning" .onClick=${async () => this._toggleJob(job)}></sutram-async-btn>

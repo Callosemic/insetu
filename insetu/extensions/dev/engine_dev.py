@@ -1,5 +1,6 @@
 import functools
 import os
+import sys
 import time
 from pathlib import Path
 from typing import TypedDict, Optional
@@ -237,51 +238,78 @@ class SqlQueryPayload(TypedDict, total=False):
     db_name: str
     query: str
 
-@dev_bp.route('sql/query', methods=['POST'], request_schema=SqlQueryPayload, docstring="Executes a constrained SQL query against a target workspace database.")
+
+# SQLite authorizer codes from sqlite3.h (stable C API). Numbers, not the sqlite3 module: only akasa's db.py imports it.
+_SQLITE_OK, _SQLITE_DENY = 0, 1
+_SQLITE_PRAGMA, _SQLITE_READ, _SQLITE_SELECT, _SQLITE_FUNCTION, _SQLITE_RECURSIVE = 19, 20, 21, 31, 33
+_READ_ONLY_ACTIONS = frozenset({_SQLITE_READ, _SQLITE_SELECT, _SQLITE_FUNCTION, _SQLITE_RECURSIVE})
+# Pragmas that take a table or index name and only report on it: allowed with their argument.
+_REPORTING_PRAGMAS = frozenset({
+    "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "integrity_check", "quick_check",
+})
+# Pragmas that report when read but change the database when given a value: allowed only bare.
+_SETTING_PRAGMAS_READ_BARE = frozenset({
+    "table_list", "database_list", "collation_list", "function_list", "pragma_list", "compile_options", "page_count",
+    "page_size", "freelist_count", "user_version", "schema_version", "journal_mode",
+})
+
+
+def _read_only_authorizer(action, arg1, arg2, _db_name, _trigger):
+    """Allows reads only: SELECT, reading columns, functions, recursive CTEs, and pragmas that report without changing anything."""
+    if action in _READ_ONLY_ACTIONS:
+        return _SQLITE_OK
+    if action == _SQLITE_PRAGMA:
+        name = str(arg1 or "").lower()
+        if name in _REPORTING_PRAGMAS or (arg2 is None and name in _SETTING_PRAGMAS_READ_BARE):
+            return _SQLITE_OK
+    return _SQLITE_DENY
+
+
+@dev_bp.route('sql/query', methods=['POST'], risk="exec", request_schema=SqlQueryPayload, docstring="Runs one read-only SQL statement against an existing workspace database and returns its rows; writes are refused. Human-only: hidden from MCP and banned in routines.")
 @_requires_boot_enablement
 def execute_sql_query(ctx):
-    """Executes a constrained SQL query against a target workspace database."""
+    """Runs one read-only statement against an existing workspace database. Writes, schema changes, ATTACH and setting pragmas are refused (query_only plus an authorizer), and a database that does not exist is not created."""
     data = ctx.payload or {}
     db_name = str(data.get("db_name") or "workers").strip()
     query = str(data.get("query") or "").strip()
     if not query:
         return {"error": "SQL query string is required."}, 400
     clean_db_name = Path(db_name).stem or "workers"
+    if not Path(ctx.paths['control_dir']).joinpath("cache", "db", f"{clean_db_name}.db").is_file():
+        return {"status": "error", "database": clean_db_name, "error": f"No database named '{clean_db_name}' in this workspace."}, 404
 
+    conn = ctx.get_db(clean_db_name)
+    # The gate lets cleanup run: on Python 3.10, set_authorizer(None) leaves an authorizer that refuses everything.
+    gate = {"open": False}
+    conn.execute("PRAGMA query_only = ON")
+    conn.set_authorizer(lambda *args: _SQLITE_OK if gate["open"] else _read_only_authorizer(*args))
     try:
-        conn = ctx.get_db(clean_db_name)
         t0 = time.time()
         cursor = conn.execute(query)
+        columns = [col[0] for col in cursor.description] if cursor.description else []
+        rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
         elapsed_ms = round((time.time() - t0) * 1000, 2)
-
-        is_select = cursor.description is not None
-        if is_select:
-            columns = [col[0] for col in cursor.description]
-            rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
-            return {
-                "status": "success",
-                "database": clean_db_name,
-                "type": "select",
-                "columns": columns,
-                "rows": rows,
-                "row_count": len(rows),
-                "elapsed_ms": elapsed_ms
-            }
-        else:
-            conn.commit()
-            return {
-                "status": "success",
-                "database": clean_db_name,
-                "type": "mutation",
-                "affected_rows": cursor.rowcount,
-                "elapsed_ms": elapsed_ms
-            }
     except Exception as e:
-        return {
-            "status": "error",
-            "database": clean_db_name,
-            "error": str(e)
-        }, 400
+        message = str(e)
+        if any(marker in message for marker in ("not authorized", "authorization denied", "readonly")):
+            message = f"The SQL console is read-only: {message}"
+        return {"status": "error", "database": clean_db_name, "error": message}, 400
+    finally:
+        # The connection is this thread's pooled one: hand it back writable. Before 3.11 the opened gate stays as an
+        # allow-everything authorizer until the next query replaces it.
+        gate["open"] = True
+        conn.execute("PRAGMA query_only = OFF")
+        if sys.version_info >= (3, 11):
+            conn.set_authorizer(None)
+    return {
+        "status": "success",
+        "database": clean_db_name,
+        "type": "select",
+        "columns": columns,
+        "rows": rows,
+        "row_count": len(rows),
+        "elapsed_ms": elapsed_ms
+    }
 @dev_bp.route('logs', methods=['GET'], docstring="Retrieves the systemd journal logs for the background backend daemon.")
 @_requires_boot_enablement
 def get_backend_logs(ctx):

@@ -538,7 +538,7 @@ def _background_sweep_push(ctx, selections: Dict[str, List[str]], message: str):
 class GitSweepPushPayload(TypedDict):
     selections: dict
     message: str
-@git_bp.route('sweep/push', methods=['POST'], request_schema=GitSweepPushPayload, docstring="Commits and pushes selected untracked/swept files to their respective repositories.")
+@git_bp.route('sweep/push', methods=['POST'], risk="exec", request_schema=GitSweepPushPayload, docstring="Commits and pushes selected untracked/swept files to their respective repositories.")
 def api_git_sweep_push(ctx):
     """Commits and pushes selected untracked/swept files to their respective repositories."""
     data = ctx.payload or {}
@@ -742,7 +742,7 @@ class GitPushPayload(TypedDict, total=False):
     message: str
     diff_file: Optional[str]
     targets: Optional[list]
-@git_bp.route('push', methods=['POST'], request_schema=GitPushPayload, docstring="Commits and pushes staged changes for one or more diff buckets/repositories. Requires commit 'message' and either 'repo' or 'targets'.")
+@git_bp.route('push', methods=['POST'], risk="exec", request_schema=GitPushPayload, docstring="Commits and pushes staged changes for one or more diff buckets/repositories. Requires commit 'message' and either 'repo' or 'targets'.")
 def api_git_push(ctx):
     """Commits and pushes staged changes to the remote repository. Supports single or bulk diff targets."""
     data = ctx.payload or {}
@@ -918,7 +918,7 @@ def _background_git_init(ctx, repo: str, branch: str = "main"):
 class GitInitPayload(TypedDict, total=False):
     repo: str
     branch: Optional[str]
-@git_bp.route('init', methods=['POST'], request_schema=GitInitPayload, docstring="Initializes a new Git repository locally on a specified branch.")
+@git_bp.route('init', methods=['POST'], risk="exec", request_schema=GitInitPayload, docstring="Initializes a new Git repository locally on a specified branch.")
 def api_git_init(ctx):
     """Initializes a new Git repository locally on a specified branch."""
     data = ctx.payload or {}
@@ -1046,7 +1046,7 @@ def _background_git_pull(ctx, repo: str, strategy: Optional[str] = None):
 class GitPullPayload(TypedDict, total=False):
     repo: str
     strategy: Optional[str]
-@git_bp.route('pull', methods=['POST'], request_schema=GitPullPayload, docstring="Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only).")
+@git_bp.route('pull', methods=['POST'], risk="exec", request_schema=GitPullPayload, docstring="Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only).")
 def api_git_pull(ctx):
     """Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only)."""
     data = ctx.payload or {}
@@ -1101,7 +1101,7 @@ class GitRemoteAddPayload(TypedDict, total=False):
     repo: str
     url: str
     resolution: Optional[str]
-@git_bp.route('remote/add', methods=['POST'], request_schema=GitRemoteAddPayload, docstring="Connects a local repository to a remote Git URL and pushes.")
+@git_bp.route('remote/add', methods=['POST'], risk="exec", request_schema=GitRemoteAddPayload, docstring="Connects a local repository to a remote Git URL and pushes.")
 def api_git_remote_add(ctx):
     """Connects a local repository to a remote Git URL and pushes."""
     data = ctx.payload or {}
@@ -1128,7 +1128,7 @@ class GitCheckoutPayload(TypedDict, total=False):
     repo: str
     branch: str
     create_new: Optional[bool]
-@git_bp.route('checkout', methods=['POST'], request_schema=GitCheckoutPayload, docstring="Checks out an existing branch or creates a new one.")
+@git_bp.route('checkout', methods=['POST'], risk="exec", request_schema=GitCheckoutPayload, docstring="Checks out an existing branch or creates a new one.")
 def api_git_checkout(ctx):
     """Checks out an existing branch or creates a new one."""
     data = ctx.payload or {}

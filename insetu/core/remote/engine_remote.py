@@ -447,7 +447,7 @@ class TailscaleBindPayload(TypedDict, total=False):
     https_port: int
 
 
-@remote_bp.route('tailscale/bind', methods=['POST'], request_schema=TailscaleBindPayload, docstring="Manually triggers 'tailscale serve' to expose the local inSetu port to the Tailnet. Optional https_port overrides the configured port mode.")
+@remote_bp.route('tailscale/bind', methods=['POST'], risk="exec", request_schema=TailscaleBindPayload, docstring="Manually triggers 'tailscale serve' to expose the local inSetu port to the Tailnet. Optional https_port overrides the configured port mode.")
 def api_bind_tailscale(ctx):
     """Manually triggers 'tailscale serve' to expose the local inSetu port to the Tailnet. Optional https_port overrides the configured port mode."""
     data = ctx.payload or {}

@@ -369,6 +369,7 @@ def _workspace_extensions_report():
 @system_bp.route(
     'extensions/install_deps',
     methods=['POST'],
+    risk="exec",
     request_schema=ExtensionInstallDepsPayload,
     docstring="Installs declared external Python dependencies for a target extension into the active daemon environment.",
 )
