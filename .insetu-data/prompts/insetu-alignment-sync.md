@@ -1,4 +1,4 @@
-Generate an 'Ecosystem Alignment Sync' for the inSetu Developer OS.
+Generate an 'Ecosystem Alignment Sync' for the inSetu Workbench.
 Evaluate the current codebase, active extensions, and documentation to provide a grounded, high-fidelity summary of the platform's current evolutionary state.
 
 Structure the summary using these focal points:

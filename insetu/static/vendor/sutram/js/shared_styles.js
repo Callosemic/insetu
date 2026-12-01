@@ -6,6 +6,14 @@ import{css as a}from"lit";import{sharedStyles as r,Btn as e}from"sutram-chassis"
         -webkit-text-size-adjust: 100%;
         text-size-adjust: 100%;
     }
+    :host([flex]) {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0%;
+        min-height: 0;
+        min-width: 0;
+        width: 100%;
+    }
     * { 
         box-sizing: border-box;
         -webkit-text-size-adjust: 100%;
