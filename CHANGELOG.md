@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v0.45.0 (2026-12-01)
+
+### Bug Fixes
+
+- **security**: Hide command-running routes from MCP; harden cronic and dev SQL
+  ([`7955dc0`](https://github.com/Callosemic/insetu/commit/7955dc0ae3164de7a3fc47cab93b69f97f7e6e35))
+
+### Documentation
+
+- **plans**: Archive the R1 card-actions brief
+  ([`b52e196`](https://github.com/Callosemic/insetu/commit/b52e196f73c7843acc371c7e90a22cd904b8e0cc))
+
+- **readme**: Put the demo clip at the top and retire "Developer OS" for inSetu Workbench
+  ([`c697be3`](https://github.com/Callosemic/insetu/commit/c697be3147f1eac2538a4389ae9d541321e5c7da))
+
+### Features
+
+- **agent**: Append-only forward rewind with a single-reader session ledger
+  ([`0999436`](https://github.com/Callosemic/insetu/commit/0999436a56383e7b200d2831c985228dd4c65a6d))
+
+- **agent**: One writer for the session tables and atomic turn settlement (A2.9)
+  ([`b80b054`](https://github.com/Callosemic/insetu/commit/b80b0545f951275958fe13e188d6afd7364caa90))
+
+
 ## v0.44.0 (2026-11-20)
 
 ### Features
