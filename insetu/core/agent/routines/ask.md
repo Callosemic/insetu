@@ -2,9 +2,9 @@
 id: ask
 title: Read-Only Architectural Q&A
 domain: Core Agent
-description: Answers architectural and codebase questions using a 2-stage context expansion funnel without mutating files.
+description: Answers architectural and codebase questions without mutating files; asks for missing files with one QUERY_CONTEXT probe.
 slash_command: /ask
-output: "{{ nodes.final_answer.text | {{ nodes.initial_answer.text }} }}"
+output: "{{ nodes.initial_answer.text }}"
 nodes:
   - id: load_topology_overview
     type: exec
@@ -24,48 +24,26 @@ nodes:
       - fetch_context
     order: 20
     use_history: true
-    output_schema: ask_response_or_need_files
-    max_retries: 1
-  - id: fetch_requested_files
-    type: exec
-    capability: fs.fetch
-    parents:
-      - initial_answer
-    order: 30
-    condition: "{{ nodes.initial_answer.parsed.status }} == 'NEED_MORE_FILES'"
-    map_over: "{{ nodes.initial_answer.parsed.requested_files }}"
-    payload:
-      file: "{{ item }}"
-  - id: final_answer
-    type: llm
-    tier: high
-    parents:
-      - fetch_requested_files
-    order: 40
-    use_history: true
-    condition: "{{ nodes.initial_answer.parsed.status }} == 'NEED_MORE_FILES'"
 ---
 
 ## initial_answer
 You are answering a read-only architectural question about the workspace. Do NOT emit Yomama patch blocks.
 If the attached context, active plan documents, conversation history, and topology overview are sufficient, provide a clear, thorough answer directly.
-If you need to inspect additional workspace files first, respond ONLY with JSON:
-{"status": "NEED_MORE_FILES", "requested_files": ["vfs://<repo>/<path/to/file>"]}
+If a file, symbol or earlier message you need is missing from the attached context (or present only as an outline or slice), do not guess its contents. Reply with ONLY this fenced block, one entry per line, and nothing else:
+```text
+<<<<<<< QUERY_CONTEXT
+vfs://<repo>/<path/to/file>
+vfs://<repo>/<path/to/module.py>#symbol_name
+msg://<message_id>
+>>>>>>> EXECUTE
+```
+The files are added to your context and the question comes back to you once. You get one such request per question, so name everything you need in it.
 
 Attached Plan / Documentation Context:
 {{ global.attached_docs_content }}
 
 Workspace Topology Overview:
 {{ nodes.load_topology_overview.overview_text }}
-
-Question:
-{{ inputs.user_message }}
-
-## final_answer
-Using the workspace topology and the fetched file contents below, provide a complete, accurate answer to the user's question. Do NOT emit Yomama patch blocks.
-
-Fetched Files:
-{{ nodes.fetch_requested_files.items }}
 
 Question:
 {{ inputs.user_message }}

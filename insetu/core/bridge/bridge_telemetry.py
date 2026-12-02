@@ -18,7 +18,7 @@ from insetu.core.gather.context_assemble import (
     project_resource_lens,
     scrub_outbound_secrets as _scrub_secrets,
 )
-from insetu.core.llm.llm_telemetry import get_active_telemetry_turn_msg_id
+from insetu.core.llm.llm_telemetry import get_active_telemetry_turn_msg_id, select_session_llm_calls
 
 
 def log_bridge_heal_audit(
@@ -201,10 +201,17 @@ def compile_ai_telemetry_context(
     except Exception:
         heal_rows = []
     llm_rows = []
+    scoped_sid = None
     if not latest_turn_only:
         try:
-            llm_conn = ctx.get_db("llm")
-            llm_rows = llm_conn.execute("SELECT * FROM llm_telemetry ORDER BY timestamp DESC LIMIT ?", (safe_limit,)).fetchall()
+            scoped_sid = _resolve_target_session_id(ctx, session_id)
+            llm_rows = select_session_llm_calls(
+                ctx,
+                scoped_sid,
+                session_ledger.get_session_first_message_ts(ctx, scoped_sid) if scoped_sid else 0.0,
+                limit=safe_limit,
+                newest_first=True,
+            )
         except Exception:
             pass
 
@@ -234,7 +241,7 @@ def compile_ai_telemetry_context(
     if not latest_turn_only:
         if llm_rows:
             summary_lines = [
-                "=== RECENT TAGGED LLM CALLS (llm_telemetry) ===",
+                f"=== RECENT TAGGED LLM CALLS (llm_telemetry, session {scoped_sid}) ===" if scoped_sid else "=== RECENT TAGGED LLM CALLS (llm_telemetry) ===",
                 "caller_tag | tier | model | status | attempts | latency_ms | prompt_chars -> resp_chars | error",
                 "-" * 96,
             ]

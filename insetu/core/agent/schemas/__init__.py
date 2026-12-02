@@ -263,25 +263,7 @@ def _validate_debt_ratchet(raw_text: str) -> Tuple[bool, Any, str]:
     return True, {"verdict": "CLEAN", "summary": (raw_text or "").strip()}, ""
 
 
-def _directive_ask_response_or_need_files() -> str:
-    return 'Respond with your answer, or JSON {"status": "NEED_MORE_FILES", "requested_files": ["vfs://..."]} if additional files are needed.'
-
-
-def _validate_ask_response_or_need_files(raw_text: str) -> Tuple[bool, Any, str]:
-    cleaned = _strip_markdown_fences(raw_text)
-    if cleaned.startswith("{") and "NEED_MORE_FILES" in cleaned:
-        try:
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, dict) and parsed.get("status") == "NEED_MORE_FILES":
-                req_files = parsed.get("requested_files") or []
-                return True, {"status": "NEED_MORE_FILES", "requested_files": list(req_files)}, ""
-        except Exception:
-            pass
-    return True, {"status": "ANSWER_READY", "requested_files": []}, ""
-
-
 # Register foundational schema contracts
-register_schema("ask_response_or_need_files", _directive_ask_response_or_need_files, _validate_ask_response_or_need_files)
 register_schema("intent_classification", _directive_intent_classification, _validate_intent_classification)
 register_schema("yomama_patch", _directive_yomama_patch, _validate_yomama_patch)
 register_schema("conversational_with_patches", _directive_conversational_with_patches, _validate_conversational_with_patches)

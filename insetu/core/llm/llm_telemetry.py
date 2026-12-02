@@ -9,7 +9,7 @@ from contextlib import contextmanager
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 import uuid
 
 from insetu.core.sdk import execution_frame, get_current_baggage
@@ -217,6 +217,57 @@ def record_llm_call_telemetry(
         llm_conn.commit()
     except Exception as exc:
         logging.getLogger(__name__).debug("Failed to record LLM telemetry for %s: %s", caller_tag, exc)
+
+
+def _telemetry_columns(columns: Optional[Sequence[str]]) -> str:
+    """The SELECT list for an `llm_telemetry` read: every column, or named columns checked against the table schema."""
+    if not columns:
+        return "*"
+    unknown = [c for c in columns if c not in LLM_TELEMETRY_TABLE_SCHEMA]
+    if unknown:
+        raise ValueError(f"Unknown llm_telemetry column(s): {', '.join(unknown)}")
+    return ", ".join(columns)
+
+
+def select_session_llm_calls(
+    ctx,
+    session_id: Optional[str],
+    session_min_ts: float = 0.0,
+    *,
+    columns: Optional[Sequence[str]] = None,
+    limit: int = 80,
+    newest_first: bool = False,
+) -> list:
+    """One session's `llm_telemetry` rows: calls tagged with the session, plus untagged calls made since it started.
+
+    The single scoping rule for every telemetry view of a session (the overview table and the export's call details),
+    so another session's calls never appear in this one's telemetry. With no session, the latest calls workspace-wide.
+    """
+    cols = _telemetry_columns(columns)
+    order = "DESC" if newest_first else "ASC"
+    safe_limit = max(1, int(limit or 80))
+    llm_conn = ctx.get_db("llm")
+    if not session_id:
+        return llm_conn.execute(f"SELECT {cols} FROM llm_telemetry ORDER BY timestamp {order} LIMIT ?", (safe_limit,)).fetchall()
+    if session_min_ts > 0:
+        return llm_conn.execute(
+            f"SELECT {cols} FROM llm_telemetry WHERE session_id=? OR (COALESCE(session_id, '')='' AND timestamp >= ?) "
+            f"ORDER BY timestamp {order} LIMIT ?",
+            (session_id, session_min_ts - 5.0, safe_limit),
+        ).fetchall()
+    return llm_conn.execute(
+        f"SELECT {cols} FROM llm_telemetry WHERE session_id=? ORDER BY timestamp {order} LIMIT ?",
+        (session_id, safe_limit),
+    ).fetchall()
+
+
+def select_turn_llm_calls(ctx, turn_msg_id: str, session_id: str, start_ts: float, end_ts: float) -> list:
+    """One turn's `llm_telemetry` rows: calls tagged with the turn's message, plus its session's untagged calls during it."""
+    return ctx.get_db("llm").execute(
+        "SELECT * FROM llm_telemetry WHERE turn_msg_id=? OR (COALESCE(turn_msg_id, '')='' AND session_id=? AND timestamp >= ? "
+        "AND timestamp <= ?) ORDER BY timestamp ASC",
+        (turn_msg_id, session_id, start_ts, end_ts),
+    ).fetchall()
 
 
 def compute_session_tier_telemetry(

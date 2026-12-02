@@ -458,7 +458,13 @@ window.inSetu.utils.getDropdownEntityActions = function(entityType, entityData, 
     const rawActions = window.ExtensionRegistry?.getEntityActions
         ? window.ExtensionRegistry.getEntityActions(entityType, entityData)
         : [];
-    const filtered = typeof filterFn === 'function' ? rawActions.filter(filterFn) : rawActions;
+    // A dropdown is a flat list. getEntityActions collapses grouped actions into variant-set entries
+    // (e.g. 'set-send' holding file-copy and file-download), so expand them into their member actions
+    // before filtering; callers then filter by real action ids.
+    const flatActions = rawActions.flatMap(act => (
+        act && act.kind === 'variant-set' && Array.isArray(act.variants) ? act.variants : [act]
+    ));
+    const filtered = typeof filterFn === 'function' ? flatActions.filter(filterFn) : flatActions;
     return filtered.map(act => ({
         id: act.id,
         label: typeof act.label === 'function' ? act.label(entityData) : act.label,

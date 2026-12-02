@@ -105,11 +105,12 @@ def _apply_commit_to_plan(
     auto_complete: bool,
     fallback_filepath: str,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]], List[Tuple[str, str, Optional[str]]]]:
-    """Shared plan-state transition when a Bridge transaction commits (stage_commit vs. auto-complete)."""
+    """Plan transition on a Bridge commit: auto-complete closes the active step unless it has a test contract (staged instead)."""
     if not (isinstance(plan_obj, dict) and plan_obj.get("tasks") and plan_obj.get("active_task_id")):
         return plan_obj, None, None, []
     act_id = plan_obj["active_task_id"]
-    ops = [{"op": "complete" if auto_complete else "stage_commit", "task_id": act_id, "transaction_id": tx_id}]
+    tested = any(isinstance(t, dict) and t.get("id") == act_id and str(t.get("test_contract") or "").strip() for t in plan_obj["tasks"])
+    ops = [{"op": "complete" if auto_complete and not tested else "stage_commit", "task_id": act_id, "transaction_id": tx_id}]
     next_plan, completed_t, next_task, ticks = apply_task_manage_to_plan(
         plan_obj, ops, default_tx_id=tx_id, fallback_filepath=fallback_filepath
     )
@@ -231,11 +232,11 @@ def settle_completed_turn(
                     surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_task)
 
             if tx_id and completed_by_tm is None:
-                active_plan_final, _, next_after_tx, tx_ticks = _apply_commit_to_plan(
+                active_plan_final, completed_by_tx, next_after_tx, tx_ticks = _apply_commit_to_plan(
                     active_plan_final, tx_id, auto_complete=auto_complete, fallback_filepath=fallback_plan_path
                 )
                 files_to_tick.extend(tx_ticks)
-                if auto_complete:
+                if completed_by_tx is not None:
                     surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_after_tx)
 
             asst_snapshot = {

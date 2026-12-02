@@ -1379,6 +1379,123 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(stored_hashes.get(patch_uri), ledger_row["post_patch_hash"])
         self.assertEqual(stored_hashes.get(patch_uri), _compute_sha256("VALUE = 99\n"))
 
+    def test_ask_asks_for_files_with_one_query_context_probe(self):
+        """/ask asks for missing files with the protocol's QUERY_CONTEXT block, not a JSON reply of its own: over web chat a reply holding only the block re-pauses initial_answer with the file packed beside the pinned brief; over the API it takes one hop."""
+        (self.repo_dir / "brief.md").write_text("# Brief\nSprint 3a: fix the status list test.\n", encoding="utf-8")
+        (self.repo_dir / "target_mod.py").write_text("def status_codes():\n    return [502, 503, 504]\n", encoding="utf-8")
+        force_topology_scan(workspace_id="default")
+        agent_ctx = agent_bp.get_context("default")
+        from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
+        from insetu.core.agent.schemas import get_schema_directive as _get_schema_directive
+
+        # 1. One LLM step; the JSON file-request schema and its fetch and final-answer steps are gone
+        ask_def = load_routine_definition(agent_ctx, "ask")
+        self.assertEqual([n["id"] for n in ask_def["nodes"]], ["load_topology_overview", "fetch_context", "initial_answer"])
+        self.assertEqual(_get_schema_directive("ask_response_or_need_files"), "")
+
+        c_open = "<" * 7
+        probe_reply = f"```text\n{c_open} QUERY_CONTEXT\nvfs://alpha/target_mod.py\n{'>' * 7} EXECUTE\n```"
+
+        # 2. Web chat: the handoff prompt teaches the QUERY_CONTEXT block, never the old JSON
+        paused = execute_declarative_routine(
+            agent_ctx, routine_id="ask", user_prompt="Plan sprint 3a",
+            attached_files=["vfs://alpha/brief.md"], inputs={"transport": "manual"},
+        )
+        self.assertEqual(paused["status"], "paused_for_user")
+        first = paused["pending_handoff"]
+        self.assertEqual(first["node_id"], "initial_answer")
+        self.assertIn(f"{c_open} QUERY_CONTEXT", first["compiled_prompt"])
+        self.assertNotIn("NEED_MORE_FILES", first["compiled_prompt"])
+
+        # 3. A reply holding only the block re-pauses the same step; the pack now holds the brief and the requested file
+        repaused = execute_declarative_routine(
+            agent_ctx, routine_id="ask", user_prompt="Plan sprint 3a",
+            envelope=_RoutineEnvelope.from_checkpoint(paused["checkpoint"]),
+            inputs={"transport": "manual", "handoff_responses": {"initial_answer": probe_reply}},
+        )
+        self.assertEqual(repaused["status"], "paused_for_user")
+        second = repaused["pending_handoff"]
+        self.assertEqual(second["node_id"], "initial_answer")
+        self.assertEqual(second["delta_meta"]["changed_uris"], ["vfs://alpha/target_mod.py"])
+        self.assertEqual(second["delta_meta"]["unchanged_uris"], ["vfs://alpha/brief.md"])
+
+        # 4. The answer pasted next completes the turn with that answer
+        done = execute_declarative_routine(
+            agent_ctx, routine_id="ask", user_prompt="Plan sprint 3a",
+            envelope=_RoutineEnvelope.from_checkpoint(repaused["checkpoint"]),
+            inputs={"transport": "manual", "handoff_responses": {"initial_answer": "PLAN_OK"}},
+        )
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["response"], "PLAN_OK")
+
+        # 5. API: the same block takes one hop, which sees the file, and its answer is the response
+        llm_bp.get_context("default").settings.update({
+            "compute_endpoints": [{"id": "anthropic_main", "driver": "anthropic", "api_key": "sk-test"}],
+        })
+        api_prompts = []
+
+        def fake_infer(provider, api_key, model, messages, system_prompt, base_url="", **kwargs):
+            api_prompts.append(messages[-1]["content"])
+            return (probe_reply if len(api_prompts) == 1 else "API_PLAN_OK"), None
+
+        with patch("insetu.core.llm.engine_llm._run_single_inference", side_effect=fake_infer):
+            api_done = execute_declarative_routine(
+                agent_ctx, routine_id="ask", user_prompt="Plan sprint 3a",
+                attached_files=["vfs://alpha/brief.md"],
+            )
+        self.assertEqual(api_done["status"], "completed")
+        self.assertEqual(api_done["response"], "API_PLAN_OK")
+        self.assertEqual(len(api_prompts), 2)
+        self.assertIn("return [502, 503, 504]", api_prompts[1])
+
+    def test_full_telemetry_export_lists_only_this_sessions_llm_calls(self):
+        """The full AI telemetry export's call details hold the session's own calls (and untagged calls made since it started), never another session's."""
+        from insetu.core.agent import session_ledger as _ledger
+        from insetu.core.bridge.bridge_telemetry import compile_ai_telemetry_context as _compile_tel
+        from insetu.core.llm.engine_llm import LLM_SCHEMA as _LLM_SCHEMA
+        from insetu.core.llm.llm_telemetry import record_llm_call_telemetry as _record_call
+
+        apply_declarative_schema("llm", _LLM_SCHEMA, "default")
+        agent_ctx = agent_bp.get_context("default")
+        llm_ctx = llm_bp.get_context("default")
+        for sid in ("ses_tel_mine", "ses_tel_other"):
+            agent_ctx.db.execute(
+                "INSERT INTO chat_sessions (session_id, title, updated_at, seq_counter) VALUES (?, ?, ?, ?)",
+                (sid, sid, time.time(), 0),
+            )
+            agent_ctx.db.commit()
+            _ledger.append_session_message(agent_ctx, sid, "user", f"Hello from {sid}", now=time.time())
+
+        def _call(tag, sid):
+            _record_call(
+                llm_ctx, t_start=time.time(), caller_tag=tag, tier="fast", endpoint_id="ep", provider="test",
+                model="m", output_schema=None, prompt_joined=f"PROMPT_{tag}", system_prompt="", status_str="ok",
+                attempts_used=1, resp_str=f"RESP_{tag}", session_id=sid,
+            )
+
+        _call("routine:mine:step", "ses_tel_mine")
+        _call("routine:other:step", "ses_tel_other")
+        _call("bridge:untagged_since_start", "")
+
+        res = _compile_tel(agent_ctx, limit=40, session_id="ses_tel_mine")
+        sync_vfs_barrier("default")
+        text = "".join(agent_ctx.read_compiled_context(u) or "" for u in res["chunks"])
+        recent = text.split("=== RECENT TAGGED LLM CALLS", 1)[1]
+        self.assertNotIn("routine:other:step", recent, "Another session's calls must not appear in this session's export")
+        self.assertIn("routine:mine:step", recent)
+        self.assertIn("bridge:untagged_since_start", recent)
+        self.assertIn("session ses_tel_mine", recent.splitlines()[0])
+        self.assertNotIn("PROMPT_routine:other:step", text)
+
+        # The one reader of llm_telemetry: workspace-wide with no session, named columns only.
+        from insetu.core.llm.llm_telemetry import select_session_llm_calls as _select_calls
+        everyone = {dict(r)["caller_tag"] for r in _select_calls(llm_ctx, None, limit=10)}
+        self.assertEqual(everyone, {"routine:mine:step", "routine:other:step", "bridge:untagged_since_start"})
+        narrow = _select_calls(llm_ctx, "ses_tel_mine", columns=("call_id", "caller_tag"))
+        self.assertEqual(set(dict(narrow[0]).keys()), {"call_id", "caller_tag"})
+        with self.assertRaises(ValueError):
+            _select_calls(llm_ctx, "ses_tel_mine", columns=("caller_tag; DROP TABLE llm_telemetry",))
+
     def test_query_context_refuses_untracked_files_across_all_forms(self):
         """A QUERY_CONTEXT directive naming a file outside the topology (by direct URI, file_slice, symbol_def, or fuzzy name) is refused by resolve_query_context and excluded from compile_query_quickpack."""
         from insetu.core.gather.context_assemble import (
@@ -1478,14 +1595,27 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertIn("- [x] [T1] 2.1 & 2.2 in step1_mod.py (tx_step1)", md_on_disk)
         self.assertIn("- [ ] [T2] 2.3 & 2.4 in step2_mod.py", md_on_disk)
 
-        # 4. With auto_complete_plan_tasks=True, committing tx_step2 automatically marks T2 complete, ticks the file on disk, and advances to T3!
+        # 4. With auto_complete_plan_tasks=True, a step with a test contract is not done when its patch commits:
+        #    committing tx_step2 only stages it on T2, which stays active until the person (or a COMPLETE directive) closes it.
         agent_ctx.settings.set("auto_complete_plan_tasks", True)
         rec2 = _record_tx(agent_ctx, sid, "tx_step2", ["vfs://alpha/step2_mod.py"])
         sync_vfs_barrier("default")
-        self.assertTrue(rec2["auto_advanced"])
-        self.assertEqual(rec2["next_task"]["id"], "T3")
+        self.assertFalse(rec2["auto_advanced"], "A step with a test_contract must not auto-complete before its tests are reported")
+        self.assertEqual(rec2["active_plan"]["active_task_id"], "T2")
+        self.assertEqual(rec2["active_plan"]["pending_commit_tx"], "tx_step2")
+        adv2 = _settle_plan_action(agent_ctx, session_id=sid, action="complete_and_advance")
+        self.assertEqual(adv2["completed_task"]["id"], "T2")
+        self.assertEqual(adv2["next_task"]["id"], "T3")
+        sync_vfs_barrier("default")
         md_after_t2 = agent_ctx.vfs.read(plan_uri)
         self.assertIn("- [x] [T2] 2.3 & 2.4 in step2_mod.py (tx_step2)", md_after_t2)
+
+        # 4b. A step without a test contract still auto-completes on commit, ticks the file on disk, and advances
+        rec3 = _record_tx(agent_ctx, sid, "tx_step3", ["vfs://alpha/step1_mod.py"])
+        sync_vfs_barrier("default")
+        self.assertTrue(rec3["auto_advanced"])
+        self.assertEqual(rec3["next_task"]["id"], "T4")
+        self.assertIn("- [x] [T3] Run full verification pass (tx_step3)", agent_ctx.vfs.read(plan_uri))
 
         # 5. Verify extract_task_manage_directives intercepts both explicit TASK_MANAGE and checkbox-only SEARCH/REPLACE blocks
         from insetu.core.agent.schemas.plan import extract_task_manage_directives as _extract_tm

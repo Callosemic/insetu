@@ -218,15 +218,17 @@ insetu/
 │   │   ├── agent/                  # Autonomous ReAct agent harness and streaming chat interface.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── agent.js            # Agent chat streaming UI, turn history, and session management.
+│   │   │   │   ├── function agentSettingField(id) # Footer toggles show the label and description the agent settings schema declares, so they match the Settings hub.
 │   │   │   │   └── class InSetuCoreAgent # [stale?] Primary multi-turn chat view with Two-Part Context Budget HUD, Execution Trace, Staged Patch Stacks, and Web-Chat handoff.
 │   │   │   ├── agent_handoff_and_plan.js # Context Budget Floating HUD, External Web-Chat Handoff Panel, and Multi-Step Plan Stepper components for Agent Chat.
 │   │   │   │   ├── function estimateFileTokensFromState(filepath, tier, fileTokenMap) # Estimates token count for a file URI using fileTokenMap, open FsStore buffers, or tier heuristics.
 │   │   │   │   ├── function estimateWorkingSetTokensFromComponent(comp) # Computes total estimated working-set tokens across scoped constitution, reference slices, pinned files, and prompt input.
 │   │   │   │   ├── class InSetuAgentContextHud # Floating Context Budget and Session Spend HUD component for Agent Chat.
 │   │   │   │   ├── function ensureAgentSessionTelemetryCompiled(comp, { latestTurnOnly = false }...) # Compiles session or latest-turn AI telemetry context and pre-warms the VFS share cache.
+│   │   │   │   ├── function queueNextPlanStep(comp, nextTask, { draft = true }...) # Moves the composer to the next plan step: pins its targets and, with `draft`, puts its prompt in the composer for the person to review and s...
 │   │   │   │   ├── function buildAgentTelemetryMenuItems(comp) # Builds dropdown menu items for copying, sharing, or downloading latest-turn, full-session, or .zip telemetry dossiers.
 │   │   │   │   ├── class InSetuAgentHandoffPanel # [stale?] External Web-Chat handoff composer with Same-Window Delta vs. New-Window Full context selector.
-│   │   │   │   └── class InSetuAgentPlanStepper # Multi-step execution plan progress bar and TASK_MANAGE confirmation stepper for Agent Chat.
+│   │   │   │   └── class InSetuAgentPlanStepper # [stale?] Multi-step execution plan progress bar and TASK_MANAGE confirmation stepper for Agent Chat.
 │   │   │   ├── agent_routine_studio.js # Declarative Routine Studio and Routine Catalog UI components extracted from agent.js (God-Objects Wave 3.3).
 │   │   │   │   ├── function formatWavefrontBadge(wavefronts) # Formats a compact topological wavefront progression badge string for routine cards.
 │   │   │   │   ├── class InSetuAgentRoutineProjection # Visual DAG step builder and raw Markdown-as-Code routine editor projection.
@@ -312,7 +314,7 @@ insetu/
 │   │   │   │   ├── def save_routine_definition_payload(ctx, raw_payload) # Validates and persists a workspace or user-template routine override (`POST agent/routines/save`).
 │   │   │   │   └── def delete_routine_override_payload(ctx, raw_payload) # Deletes a workspace or user-template routine override (`POST agent/routines/delete`).
 │   │   │   ├── routines/           # Co-located Git declarative DAG routines (/audit and /closeout).
-│   │   │   │   ├── ask.md          # Answers architectural and codebase questions using a 2-stage context expansion funnel without mutating files.
+│   │   │   │   ├── ask.md          # Answers architectural and codebase questions without mutating files; asks for missing files with one QUERY_CONTEXT probe.
 │   │   │   │   ├── bugfix.md       # Performs root-cause analysis on a bug report or stack trace and applies a minimal, non-regressive Yomama fix.
 │   │   │   │   ├── code.md         # Scouts relevant workspace files, generates surgical Yomama patches, and applies them atomically.
 │   │   │   │   ├── debt_ratchet.md # Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and applies a surgical cleanup patch if needed.
@@ -602,11 +604,12 @@ insetu/
 │   │   │   │   ├── function ensureFreshContext(filePath) # [stale?] Emits insetu:ensure-fresh-artifact before copying or sharing a context artifact.
 │   │   │   │   ├── function fetchArtifactText(filePath, { isFS = false, explic...) # Fetches and caches raw text for a file or single-part compiled context artifact.
 │   │   │   │   ├── function fetchAndCopy(filePath, explicitUrl = null) # [stale?] Copies file or context text to the clipboard using the LRU share cache when warm.
-│   │   │   │   ├── function fetchAndDownloadState(filePath, explicitUrl = null) # Downloads a file or compiled context artifact as a local attachment.
+│   │   │   │   ├── function partsOf(filePath) # Resolves all constituent chunk URIs for a multi-part artifact, or returns [filePath] for a single-part file.
+│   │   │   │   ├── function fetchAndDownloadState(filePath, explicitUrl = null) # [stale?] Downloads a file or compiled context artifact as a local attachment.
 │   │   │   │   ├── function shareFiles(baseFile, chunks = null, isFS =...) # [stale?] Shares file or multi-part context chunks via navigator.share with a 0 ms synchronous cache fast-path.
 │   │   │   │   ├── function downloadFile(fetchUrl, fallbackFilename, fetc...) # Streams an authenticated file download to the browser.
-│   │   │   │   ├── function viewInWindow(filename) # Opens a read-only context or file viewer projection in the spatial grid.
-│   │   │   │   ├── function viewAndCopy(filename) # Opens a context artifact in a viewer window and copies its content to the clipboard.
+│   │   │   │   ├── function viewInWindow(filename) # [stale?] Opens a read-only context or file viewer projection in the spatial grid.
+│   │   │   │   ├── function viewAndCopy(filename) # [stale?] Opens a context artifact in a viewer window and copies its content to the clipboard.
 │   │   │   │   ├── function refreshActiveFileViews(oldPath, newPath = null) # Synchronizes open buffer projections when a file is moved or renamed.
 │   │   │   │   ├── function updateManifestState(mutations) # Applies surgical VFS mutation deltas to AppStore.manifest and invalidates stale share cache entries.
 │   │   │   │   ├── function resolveEntityExportTarget(data = {}) # [stale?] Resolves the canonical URI and chunk list for entity export actions.
@@ -810,6 +813,8 @@ insetu/
 │   │   │       ├── def get_model_context_length(workspace_id, model_id) # [stale?] Returns the context_length in tokens for model_id from model_catalog.json, defaulting to 200,000.
 │   │   │       ├── def estimate_call_cost_usd(workspace_id, tier, model_id, prompt_tokens, ...) # Computes the USD cost (or imputed thinking-tier cost for web_chat) for a single inference call.
 │   │   │       ├── def record_llm_call_telemetry(ctx) # [stale?] Scrubs outbound secrets and inserts a bounded row into llm_telemetry.
+│   │   │       ├── def select_session_llm_calls(ctx, session_id, session_min_ts) # One session's `llm_telemetry` rows: calls tagged with the session, plus untagged calls made since it started.
+│   │   │       ├── def select_turn_llm_calls(ctx, turn_msg_id, session_id, start_ts, ...) # One turn's `llm_telemetry` rows: calls tagged with the turn's message, plus its session's untagged calls during it.
 │   │   │       ├── def compute_session_tier_telemetry(ctx, since_ts, session_id) # [stale?] Aggregates per-tier token usage and estimated USD cost from llm_telemetry joined with model_catalog.json.
 │   │   │       ├── def resolve_session_budget_state(ctx, session_id, token_ledger) # [stale?] Single Source of Truth for Two-Level Session Budget State: - Level 1: Resolves `model_context_length` and `context_soft_ceiling` (75% of mod...
 │   │   │       └── def build_web_chat_budget_warning(workspace_id, tier, packed_est_tok, prompt_chars, ...) # Formats the inline buttonless warning for Web-Chat handoff cards when Level 1 (75% window) or Level 2 ($X spend) is reached.
@@ -1724,7 +1729,7 @@ insetu/
         │   ├── def cli_source(label) # A small but working cli.py: the smoke test imports it and runs `insetu --help`.
         │   ├── class TestProposals(_ProtectedCase) # Machine saves and deletes wait and write nothing; moves, recovery-file deletes and insetu's own records are refused.
         │   ├── class TestConfirmation(_ProtectedCase) # Only a person confirms, only the reviewed content, and only against an unchanged file.
-        │   ├── class TestWritersSeeTheHold(_ProtectedCase) # A person's editor save is checked and written; MCP saves and bridge patches come back as pending.
+        │   ├── class TestWritersSeeTheHold(_ProtectedCase) # [stale?] A person's editor save is checked and written; MCP saves and bridge patches come back as pending.
         │   └── class TestProtectedWriteChokepoint(unittest.TestCase) # [stale?] PROTECTED_WRITE_CHOKEPOINT: only the two homes write past the guard or set the policy.
         ├── test_publish_extension.py # Unit tests for document publishing compilation and ephemeral wordcount macro stripping.
         │   └── class TestPublishExtension(unittest.TestCase) # [comment required]
@@ -1764,6 +1769,8 @@ insetu/
         │   └── class TestStepTimer(unittest.TestCase) # StepTimer attributes the time since the previous mark to the named step and passes the step's value through.
         ├── test_sutram_compliance.py # Unit tests verifying Sutram consumer linter and JavaScript fitness compliance across core and extensions.
         │   └── class TestSutramCompliance(unittest.TestCase) # [stale?] Executes Sutram's official consumer linter and inSetu's JavaScript fitness rules against inSetu core UI components and domain extensions to...
+        ├── test_telemetry_domain_rule.py # Tests for TELEMETRY_DB_DOMAIN_ISOLATION: plain, f-string, '+' join and multi-line reads and a write are flagged outside the llm domain; a ta...
+        │   └── class TestTelemetryDomainIsolationRule(unittest.TestCase) # Every way the codebase writes SQL (plain, f-string, '+' join, multi-line) is caught outside the llm domain.
         ├── test_test_command_approval.py # P5 tests: no self-approval, approvals per workspace and repo, approval hidden from MCP and banned in routines.
         │   ├── class TestNoSelfApproval(unittest.TestCase) # The run paths take no approval flag, so whoever asks for a command cannot also approve it.
         │   ├── class TestApprovalRecord(unittest.TestCase) # [stale?] Approvals are recorded per workspace and repository, and checking never records one.
@@ -1783,6 +1790,9 @@ insetu/
         │   └── class TestWorkspaceExtensionApproval(unittest.TestCase) # [stale?] Only approved, unchanged workspace extensions are imported or served; only a person approves.
         ├── test_workspace_mounts.py # Unit tests for InterWorkspaceVFSDriver, ws:// read-only write barriers, and cross-workspace event broadcasting.
         │   └── class TestWorkspaceMounts(unittest.TestCase) # [comment required]
-        └── test_workspace_swap_fsm.py # Behavioral unit tests for the synchronous workspace swap FSM and Bound-Scope StoreRegistry hydration.
-            └── class TestWorkspaceSwapFSM(unittest.TestCase) # [stale?] Behavioral and structural unit tests for the Synchronous Workspace Swap FSM: - Pattern 1: Bound-Scope Store Persistence (_boundScope, _scope...
+        ├── test_workspace_swap_fsm.py # Behavioral unit tests for the synchronous workspace swap FSM and Bound-Scope StoreRegistry hydration.
+        │   └── class TestWorkspaceSwapFSM(unittest.TestCase) # [stale?] Behavioral and structural unit tests for the Synchronous Workspace Swap FSM: - Pattern 1: Bound-Scope Store Persistence (_boundScope, _scope...
+        └── vfs_diagnostics.py      # New helper: describe_vfs_resolution and the vfs_resolution_on_failure context manager.
+            ├── def describe_vfs_resolution(uri, expected_path, workspace_id, expected_text) # One block of text: where `uri` resolves now, against where the test put the file.
+            └── def vfs_resolution_on_failure(uri, expected_path, workspace_id, expected_text) # Run the block; if it fails, re-raise as an AssertionError carrying the resolution before and at failure.
 ```

@@ -11,6 +11,7 @@ import {
     InSetuAgentPlanStepper,
     buildAgentTelemetryMenuItems,
     estimateWorkingSetTokensFromComponent,
+    queueNextPlanStep,
 } from '/static/extensions/agent/agent_handoff_and_plan.js';
 
 export { InSetuAgentContextHud, InSetuAgentHandoffPanel, InSetuAgentPlanStepper, buildAgentTelemetryMenuItems, estimateWorkingSetTokensFromComponent };
@@ -502,16 +503,12 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                                 lastTurnCommittedFiles: activeFiles,
                                                 activePlan: recData?.active_plan !== undefined ? recData.active_plan : s.activePlan
                                             }));
+                                            const appliedPlan = recData?.active_plan;
+                                            const stillActive = (appliedPlan?.tasks || []).find(t => t && t.id === appliedPlan?.active_task_id);
                                             if (recData?.auto_advanced && recData?.next_task) {
-                                                const nt = recData.next_task;
-                                                this.setStatus(`✅ Applied & advancing to [${nt.id}]: ${nt.description}`, 3500);
-                                                AgentStore.setState(s => ({
-                                                    agentMode: 'code',
-                                                    agentRoutineId: 'code',
-                                                    pinnedFiles: Array.isArray(nt.targets) && nt.targets.length > 0 ? nt.targets : s.pinnedFiles,
-                                                    promptInput: `Execute [${nt.id}]: ${nt.description}`
-                                                }));
-                                                this.dispatchEvent(new CustomEvent('insetu-start-next-plan-step', { bubbles: true, composed: true }));
+                                                queueNextPlanStep(this, recData.next_task);
+                                            } else if (stillActive?.test_contract && appliedPlan?.pending_commit_tx) {
+                                                this.setStatus(`✅ Applied. [${stillActive.id}] stays open until its tests are reported: run ${stillActive.test_contract} and paste the result.`, 6000);
                                             } else {
                                                 this.setStatus(`✅ Applied ${activeFiles.length} file(s)!`, 2500);
                                             }

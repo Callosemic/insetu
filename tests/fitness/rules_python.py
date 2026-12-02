@@ -504,6 +504,27 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 "SQL write to chat_sessions/chat_messages outside session_ledger.py is banned. Route all session table mutations through session_ledger.py writers.",
             )
 
+    def _check_llm_telemetry_sql(self, node: ast.AST) -> None:
+        """Flags SQL on llm_telemetry, reads and writes, outside the llm domain (engine_llm.py and llm_telemetry.py)."""
+        if self.is_test or self.filename in ("engine_llm.py", "llm_telemetry.py", "rules_python.py"):
+            return
+        if id(node) in self._nested_str_expr_ids or id(node) in self._docstring_constant_ids:
+            return
+        text = self._extract_static_string_expr(node)
+        if text and re.search(
+            r'(?:\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)|\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO))'
+            r'\s+["`\[]?llm_telemetry\b',
+            text,
+            re.IGNORECASE,
+        ):
+            report_violation(
+                "TELEMETRY_DB_DOMAIN_ISOLATION",
+                self.filepath,
+                getattr(node, "lineno", 0),
+                "SQL on 'llm_telemetry' outside engine_llm.py / llm_telemetry.py is banned, reads included. Write through "
+                "record_llm_call_telemetry(); read through select_session_llm_calls() or select_turn_llm_calls().",
+            )
+
     def _check_session_table_sql_read(self, node: ast.AST) -> None:
         """Flags direct SQL SELECT reads from chat_sessions or chat_messages outside session_ledger.py."""
         if self.is_test or self.filename in ("session_ledger.py", "rules_python.py"):
@@ -1754,6 +1775,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 self._nested_str_expr_ids.add(id(part))
         self._check_session_table_sql_write(node)
         self._check_session_table_sql_read(node)
+        self._check_llm_telemetry_sql(node)
         self.generic_visit(node)
 
     def visit_BinOp(self, node):
@@ -1761,6 +1783,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             if isinstance(node.left, (ast.Constant, ast.JoinedStr, ast.BinOp)) and isinstance(node.right, (ast.Constant, ast.JoinedStr, ast.BinOp)):
                 self._check_session_table_sql_write(node)
                 self._check_session_table_sql_read(node)
+                self._check_llm_telemetry_sql(node)
                 for child in ast.walk(node):
                     if child is not node and isinstance(child, (ast.Constant, ast.JoinedStr, ast.BinOp)):
                         self._nested_str_expr_ids.add(id(child))
@@ -1770,6 +1793,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if isinstance(node.value, str):
             self._check_session_table_sql_write(node)
             self._check_session_table_sql_read(node)
+            self._check_llm_telemetry_sql(node)
         if isinstance(node.value, str) and not self.is_test and any(f"://{host}" in node.value for host in REMOTE_CODE_HOSTS):
             report_violation(
                 "REMOTE_CODE_URL_BAN",
@@ -1836,18 +1860,6 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                     self.filepath,
                     node.lineno,
                     "SQL update to topology_ledger.git_status must not overwrite the 'timestamp' column, as doing so clobbers physical file mutation watermarks."
-                )
-            if (
-                not self.is_test
-                and self.filename not in ("engine_llm.py", "llm_telemetry.py", "rules_python.py")
-                and "llm_telemetry" in node.value
-                and any(tok in node.value.upper() for tok in ("INSERT", "DELETE", "UPDATE"))
-            ):
-                report_violation(
-                    "TELEMETRY_DB_DOMAIN_ISOLATION",
-                    self.filepath,
-                    node.lineno,
-                    "Direct SQL mutation of 'llm_telemetry' outside engine_llm.py / llm_telemetry.py is banned. Route through record_llm_call_telemetry() targeting ctx.get_db('llm')."
                 )
             if not self.is_test and self.filename != "rules_python.py" and node.value == "__DELETED_FILE__":
                 report_violation(

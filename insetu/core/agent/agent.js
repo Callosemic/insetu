@@ -14,6 +14,9 @@ export {
     InSetuCoreAgentSessions, InSetuAgentContextHud, InSetuAgentExecutionTrace, InSetuAgentHandoffPanel, InSetuAgentPlanStepper, InSetuAgentStagedStacks,
 };
 
+// Footer toggles show the label and description the agent settings schema declares, so they match the Settings hub.
+const agentSettingField = (id) => (window.inSetu?.serverSchemas?.agent || []).find(f => f?.id === id) || { label: id, description: '' };
+
 export class InSetuCoreAgent extends InSetuElement {
     static get extensionName() { return 'agent'; }
     static properties = {
@@ -529,7 +532,7 @@ export class InSetuCoreAgent extends InSetuElement {
                     .tokenEst=${tokenEst}>
                 </insetu-agent-context-hud>
 
-                <sutram-stack direction="col" gap="sm" padding="sm" ?flex=${true} @insetu-start-next-plan-step=${() => this._sendPrompt()}>
+                <sutram-stack direction="col" gap="sm" padding="sm" ?flex=${true}>
                     ${this.messages.length === 0 && !this.activeJobMessage ? html`
                         <sutram-surface variant="tinted" intent="primary" padding="lg">
                             <sutram-stack direction="col" align="center" justify="center" gap="sm">
@@ -720,13 +723,15 @@ export class InSetuCoreAgent extends InSetuElement {
                                             @sutram-input-changed=${e => { e.stopPropagation(); AgentStore.getState().updateAgentSetting('helper_mode', e.detail.value); }}>
                                         </sutram-select>
                                         <sutram-toggle
-                                            label="Run Test Gate After /code"
+                                            label=${agentSettingField('run_tests_on_code').label}
+                                            title=${agentSettingField('run_tests_on_code').description}
                                             ?flush=${true}
                                             .checked=${Boolean(this.agentSettings?.run_tests_on_code)}
                                             @sutram-input-changed=${e => { e.stopPropagation(); AgentStore.getState().updateAgentSetting('run_tests_on_code', e.detail.value); }}>
                                         </sutram-toggle>
                                         <sutram-toggle
-                                            label="Auto-Complete Plan Step & Advance on Apply"
+                                            label=${agentSettingField('auto_complete_plan_tasks').label}
+                                            title=${agentSettingField('auto_complete_plan_tasks').description}
                                             ?flush=${true}
                                             .checked=${Boolean(this.agentSettings?.auto_complete_plan_tasks)}
                                             @sutram-input-changed=${e => { e.stopPropagation(); AgentStore.getState().updateAgentSetting('auto_complete_plan_tasks', e.detail.value); }}>

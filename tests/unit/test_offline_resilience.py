@@ -1,6 +1,7 @@
 """Behavioral and contract unit tests for Sutram Offline Micro-Kernel resilience and host policy inversion."""
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -157,11 +158,8 @@ process.exit(0);
     def test_sutram_offline_kernel_has_zero_host_route_leaks(self):
         """sutram/js/offline.js and sw-core.js must remain domain-agnostic without hardcoded inSetu API routes."""
         offline_candidates = [REPO_ROOT / "insetu" / "static" / "vendor" / "sutram" / "js" / "offline.js"]
-        sw_candidates = [REPO_ROOT / "insetu" / "static" / "vendor" / "sutram" / "js" / "sw-core.js"]
         if (SUTRAM_ROOT / "sutram" / "js" / "offline.js").is_file():
             offline_candidates.insert(0, SUTRAM_ROOT / "sutram" / "js" / "offline.js")
-        if (SUTRAM_ROOT / "sutram" / "js" / "sw-core.js").is_file():
-            sw_candidates.insert(0, SUTRAM_ROOT / "sutram" / "js" / "sw-core.js")
 
         offline_src = offline_candidates[0].read_text(encoding="utf-8")
         for banned_route in ("'/deltas'", "'/jobs/'", "'/search'", "'/auth/bootstrap'", "'/api/'", "'/api/system/'"):
@@ -170,11 +168,12 @@ process.exit(0);
         self.assertIn("subscribeTelemetry", offline_src)
         self.assertIn("evictByPrefix", offline_src)
 
-        sw_src = sw_candidates[0].read_text(encoding="utf-8")
-        self.assertIn("APP_SHELL_KEY", sw_src)
-        self.assertIn("_extractSameOriginAssetsFromHtml", sw_src)
-        self.assertIn("502, 503, 504", sw_src)
-        self.assertIn("_isCacheableResponse", sw_src)
+        for sw_path in self._sw_core_candidates():
+            with self.subTest(sw_path=sw_path.as_posix()):
+                sw_src = sw_path.read_text(encoding="utf-8")
+                self.assertIn("APP_SHELL_KEY", sw_src)
+                self.assertIn("_extractSameOriginAssetsFromHtml", sw_src)
+                self.assertIn("_isCacheableResponse", sw_src)
 
         # Verify loadBatchResilient retries failed imports and probes with HEAD so network drops never quarantine modules
         sys_src = (REPO_ROOT / "insetu" / "core" / "system" / "system.js").read_text(encoding="utf-8")
@@ -193,6 +192,178 @@ process.exit(0);
         self.assertIn("Try again", index_src)
         self.assertIn("Reset app", index_src)
         self.assertIn("boot-lifeboat-link", index_src)
+
+    def _sw_core_candidates(self):
+        candidates = [REPO_ROOT / "insetu" / "static" / "vendor" / "sutram" / "js" / "sw-core.js"]
+        sibling = SUTRAM_ROOT / "sutram" / "js" / "sw-core.js"
+        if sibling.is_file():
+            candidates.insert(0, sibling)
+        return candidates
+
+    def _run_sw_core_gateway_fallback_check(self, sw_source: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "sw-core.js").write_text(sw_source, encoding="utf-8")
+            node_script = """
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const ORIGIN = 'http://127.0.0.1:5005';
+
+class FakeCache {
+    constructor() { this.store = new Map(); }
+    _key(req) {
+        const raw = typeof req === 'string' ? req : req.url;
+        const u = new URL(raw, ORIGIN);
+        return u.pathname + u.search;
+    }
+    async match(req, opts = {}) {
+        const raw = typeof req === 'string' ? req : req.url;
+        const u = new URL(raw, ORIGIN);
+        const key = opts.ignoreSearch ? u.pathname : (u.pathname + u.search);
+        const hit = this.store.get(key) || this.store.get(u.pathname);
+        return hit ? hit.clone() : null;
+    }
+    async put(req, res) {
+        this.store.set(this._key(req), res.clone());
+    }
+}
+
+class FakeCacheStorage {
+    constructor() { this.caches = new Map(); }
+    async open(name) {
+        if (!this.caches.has(name)) this.caches.set(name, new FakeCache());
+        return this.caches.get(name);
+    }
+    async keys() { return Array.from(this.caches.keys()); }
+    async delete(name) { return this.caches.delete(name); }
+}
+
+const cacheStorage = new FakeCacheStorage();
+let nextStatus = 200;
+let networkCalls = 0;
+
+async function networkFetch(input) {
+    networkCalls++;
+    const rawUrl = typeof input === 'string' ? input : input.url;
+    const u = new URL(rawUrl, ORIGIN);
+    if (nextStatus !== 200) {
+        return new Response(`gateway_${nextStatus}`, { status: nextStatus });
+    }
+    const body = u.pathname === '/' ? 'fresh_shell' : 'fresh_js';
+    return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': u.pathname === '/' ? 'text/html' : 'application/javascript' }
+    });
+}
+
+const swListeners = {};
+const swSandbox = {
+    OS_CACHE_VERSION: 'v2',
+    OS_BUILD_ID: 'build-v1',
+    HOST_ASSETS: ['/', '/static/app.js'],
+    HOST_BYPASS_PATTERNS: ['/api/'],
+    location: new URL(`${ORIGIN}/sw.js`),
+    caches: cacheStorage,
+    Request,
+    Response,
+    Headers,
+    URL,
+    fetch: networkFetch,
+    skipWaiting: () => Promise.resolve(),
+    clients: { claim: () => Promise.resolve() },
+    addEventListener: (type, fn) => { swListeners[type] = fn; }
+};
+swSandbox.self = swSandbox;
+
+const swSource = fs.readFileSync('./sw-core.js', 'utf8');
+vm.runInNewContext(swSource, swSandbox, { filename: 'sw-core.js' });
+
+const buildCache = await cacheStorage.open('sutram-build-build-v1');
+await buildCache.put('/', new Response('cached_shell', { status: 200, headers: { 'Content-Type': 'text/html' } }));
+await buildCache.put('/static/app.js', new Response('cached_js', { status: 200, headers: { 'Content-Type': 'application/javascript' } }));
+const metaCache = await cacheStorage.open('sutram-meta');
+await metaCache.put('/__sutram_active_build__', new Response('sutram-build-build-v1', { status: 200 }));
+
+async function swFetch(path, headers = {}) {
+    const req = new Request(`${ORIGIN}${path}`, { method: 'GET', headers });
+    let respondedPromise = null;
+    swListeners.fetch({
+        request: req,
+        respondWith: (p) => { respondedPromise = p; }
+    });
+    assert.ok(respondedPromise, `sw-core.js must intercept ${path}`);
+    return await respondedPromise;
+}
+
+for (const status of [502, 503, 504]) {
+    nextStatus = status;
+    const beforeCalls = networkCalls;
+    const navRes = await swFetch('/', { Accept: 'text/html' });
+    assert.equal(networkCalls, beforeCalls + 1, `Loopback origin must hit network before falling back on ${status}`);
+    assert.equal(navRes.status, 200, `Expected cached 200 shell fallback on HTTP ${status}`);
+    assert.equal(await navRes.text(), 'cached_shell', `Expected cached shell body on HTTP ${status}`);
+
+    const assetRes = await swFetch('/static/app.js');
+    assert.equal(assetRes.status, 200, `Expected cached 200 asset fallback on HTTP ${status}`);
+    assert.equal(await assetRes.text(), 'cached_js', `Expected cached asset body on HTTP ${status}`);
+}
+
+nextStatus = 200;
+const liveRes = await swFetch('/static/app.js');
+assert.equal(liveRes.status, 200);
+assert.equal(await liveRes.text(), 'fresh_js', 'Healthy 200 response must return fresh network body');
+
+console.log('SW_GATEWAY_FALLBACK_OK');
+"""
+            (tmp_path / "run_sw_test.mjs").write_text(node_script, encoding="utf-8")
+            return execute_binary(
+                ["node", (tmp_path / "run_sw_test.mjs").as_posix()],
+                cwd=tmp_path.as_posix(),
+                timeout=10.0,
+            )
+
+    def test_sw_core_gateway_error_fallback_in_node(self):
+        """sw-core.js falls back to the cached copy on 502, 503, and 504 responses for both vendored and sibling copies."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        for sw_path in self._sw_core_candidates():
+            with self.subTest(sw_path=sw_path.as_posix()):
+                res = self._run_sw_core_gateway_fallback_check(sw_path.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"sw-core.js gateway fallback test failed for {sw_path}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+                )
+                self.assertIn("SW_GATEWAY_FALLBACK_OK", res.stdout)
+
+    def test_sw_core_gateway_error_fallback_fails_when_removed(self):
+        """Removing the 502/503/504 fallback list from sw-core.js must cause the behavioral fallback test to fail."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        for sw_path in self._sw_core_candidates():
+            with self.subTest(sw_path=sw_path.as_posix()):
+                sw_src = sw_path.read_text(encoding="utf-8")
+                mutated_src, count = re.subn(r"\[\s*502\s*,\s*503\s*,\s*504\s*,\s*511\s*\]", "[]", sw_src)
+                self.assertEqual(
+                    count,
+                    1,
+                    f"Expected gateway error status list to match exactly once in {sw_path}, matched {count} time(s)",
+                )
+                res = self._run_sw_core_gateway_fallback_check(mutated_src)
+                self.assertNotEqual(
+                    res.returncode,
+                    0,
+                    f"Expected behavioral fallback test to fail when 502-504 fallback is removed in {sw_path}",
+                )
+                self.assertIn(
+                    "Expected cached 200 shell fallback on HTTP 502",
+                    res.stderr,
+                    f"Expected mutated fallback check to fail on HTTP 502 assertion in {sw_path}, got:\n{res.stderr}",
+                )
 
     def test_offline_http_provider_and_sutram_db_behavioral_in_node(self):
         """

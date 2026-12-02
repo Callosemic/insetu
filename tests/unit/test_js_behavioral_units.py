@@ -581,6 +581,149 @@ console.log('JS_BEHAVIORAL_UNITS_OK');
         )
         self.assertIn("JS_BEHAVIORAL_UNITS_OK", res.stdout)
 
+    def test_dropdown_entity_actions_expand_variant_sets(self):
+        """The handoff card's context menu filters by action id; grouped Send actions must still reach it."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        node_script = """
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/fs/fs.js');
+
+const ctxData = {
+    filepath: 'ctx://contexts/turn_abc_context.txt',
+    isFS: false,
+    chunks: ['ctx://contexts/turn_abc_context.txt'],
+    suppress: ['file-edit', 'file-browse', 'file-view', 'file-window']
+};
+
+// The registry groups file-copy and file-download under the Send variant set.
+const raw = window.ExtensionRegistry.getEntityActions('file:context', ctxData);
+const sendSet = raw.find(a => a.kind === 'variant-set' && a.setId === 'send');
+assert.ok(sendSet, 'expected a Send variant set for file:context');
+
+// The handoff card's filter, verbatim.
+const items = window.inSetu.utils.getDropdownEntityActions(
+    'file:context',
+    ctxData,
+    a => !a.bulkOnly && ['file-copy', 'file-download', 'file-share', 'file-view-parts'].includes(a.id)
+);
+const ids = items.map(i => i.id);
+assert.ok(ids.includes('file-copy'), 'handoff menu lost Copy: ' + JSON.stringify(ids));
+assert.ok(ids.includes('file-download'), 'handoff menu lost Download: ' + JSON.stringify(ids));
+assert.ok(!ids.some(id => id.startsWith('set-')), 'variant-set wrappers must not reach a flat dropdown');
+assert.ok(items.every(i => typeof i.onClick === 'function' && i.label), 'every item needs a label and onClick');
+
+// Ungrouped actions pass through unchanged (the Prompt + Directives menu).
+const blobItems = window.inSetu.utils.getDropdownEntityActions('text_blob', {
+    textContent: 'x', suggestedFilename: 'p.md', suppress: ['blob-save-vfs']
+});
+assert.ok(blobItems.some(i => i.id === 'blob-copy'));
+
+console.log('DROPDOWN_VARIANT_SETS_OK');
+"""
+        res = execute_binary(
+            ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Node dropdown variant-set test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+        self.assertIn("DROPDOWN_VARIANT_SETS_OK", res.stdout)
+
+
+    def test_plan_step_drafts_and_download_fetches_every_part(self):
+        """The next plan step lands in the composer (never auto-sent), and Download fetches every part of a multi-part artifact."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        node_script = """
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+const fs = await import('/static/extensions/fs/fs.js');
+const plan = await import('/static/extensions/agent/agent_handoff_and_plan.js');
+const { AgentStore } = await import('/static/extensions/agent/agent_store.js');
+
+// 1. Advancing a plan drafts the next step into the composer and sends nothing.
+const sent = [];
+const spy = (e) => sent.push(e.type);
+const stepper = {
+    sessionId: 'ses_plan',
+    statuses: [],
+    setStatus(msg) { this.statuses.push(msg); },
+    dispatchEvent(e) { spy(e); return true; },
+    api: { postJson: async () => ({ active_plan: { tasks: [] }, next_task: { id: 'T2', description: 'Wire the parser', targets: ['vfs://src/p.py'] } }) }
+};
+AgentStore.setState({ promptInput: '', pinnedFiles: [] });
+await plan.InSetuAgentPlanStepper.prototype._completeTask.call(stepper, true, 'T1');
+assert.equal(AgentStore.getState().promptInput, 'Execute [T2]: Wire the parser');
+assert.deepEqual(AgentStore.getState().pinnedFiles, ['vfs://src/p.py']);
+assert.ok(!sent.includes('insetu-start-next-plan-step'), 'completing a step must not auto-send the next one: ' + JSON.stringify(sent));
+assert.ok(stepper.statuses.some(s => s.includes('[T2]') && s.includes('composer')), JSON.stringify(stepper.statuses));
+
+// Mark Complete without drafting still moves the pins to the next step, and leaves the composer alone.
+AgentStore.setState({ promptInput: 'my own words', pinnedFiles: [] });
+await plan.InSetuAgentPlanStepper.prototype._completeTask.call(stepper, false, 'T1');
+assert.equal(AgentStore.getState().promptInput, 'my own words');
+assert.deepEqual(AgentStore.getState().pinnedFiles, ['vfs://src/p.py']);
+
+AgentStore.setState({ promptInput: '' });
+sent.length = 0;
+await plan.InSetuAgentPlanStepper.prototype._applyStagedTaskActions.call(stepper, [{ op: 'complete', task_id: 'T1' }], true);
+assert.equal(AgentStore.getState().promptInput, 'Execute [T2]: Wire the parser');
+assert.ok(!sent.includes('insetu-start-next-plan-step'), 'applying staged actions must not auto-send: ' + JSON.stringify(sent));
+
+// 2. Downloading a multi-part artifact fetches every part, not just part 1.
+const base = 'ctx://contexts/turn_tel_context.txt';
+const parts = ['ctx://contexts/turn_tel_context_part1.txt', 'ctx://contexts/turn_tel_context_part2.txt'];
+window.inSetu.utils.extractManifestFiles = (m, p) => (p === base ? parts : null);
+const fetched = [];
+window.inSetu.api = window.inSetu.api || {};
+window.inSetu.ui = window.inSetu.ui || {};
+const globalStatuses = [];
+window.inSetu.ui.setGlobalStatus = (msg) => globalStatuses.push(msg);
+window.inSetu.api.request = async (url) => {
+    fetched.push(url);
+    return { ok: true, blob: async () => new Blob(['x']), headers: { get: () => null } };
+};
+window.URL.createObjectURL = () => 'blob:x';
+window.URL.revokeObjectURL = () => {};
+const saved = [];
+const origCreateElement = document.createElement.bind(document);
+document.createElement = (tag, ...rest) => {
+    const el = origCreateElement(tag, ...rest);
+    if (String(tag).toLowerCase() === 'a') {
+        el.click = () => saved.push(el.download);
+        if (typeof el.remove !== 'function') el.remove = () => {};
+    }
+    return el;
+};
+await fs.fetchAndDownloadState(base);
+assert.ok(!globalStatuses.some(m => String(m).startsWith('❌')), 'download errored: ' + JSON.stringify(globalStatuses));
+assert.equal(fetched.length, 2, 'expected one download per part: ' + JSON.stringify(fetched));
+assert.ok(fetched[0].includes('part1') && fetched[1].includes('part2'), JSON.stringify(fetched));
+assert.deepEqual(saved, ['turn_tel_context_part1.txt', 'turn_tel_context_part2.txt'], 'each part must be saved as its own file');
+document.createElement = origCreateElement;
+
+console.log('PLAN_DRAFT_AND_DOWNLOAD_OK');
+"""
+        res = execute_binary(
+            ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Node plan-draft/download test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+        self.assertIn("PLAN_DRAFT_AND_DOWNLOAD_OK", res.stdout)
 
 if __name__ == "__main__":
     unittest.main()

@@ -245,14 +245,16 @@ export async function fetchAndCopy(filePath, explicitUrl = null) {
         throw e;
     }
 }
+const partsOf = (filePath) => { const c = getChunks(filePath); return (c && c.length > 0 && !c.includes(filePath)) ? c : [filePath]; }; // every part, or the file itself
 export async function fetchAndDownloadState(filePath, explicitUrl = null) {
     try {
         await ensureFreshContext(filePath);
-        const resolvedChunks = getChunks(filePath);
-        const targetFile = (resolvedChunks && resolvedChunks.length > 0 && !resolvedChunks.includes(filePath)) ? resolvedChunks[0] : filePath;
-        const fetchUrl = (targetFile === filePath && explicitUrl) ? explicitUrl : `${resolveFileFetchUrl(targetFile)}&download=1`;
-        await downloadFile(fetchUrl, new window.inSetu.utils.InSetuURI(targetFile).basename);
-        window.inSetu.ui.setGlobalStatus("✅ Downloaded!", 2000);
+        const parts = partsOf(filePath); // a multi-part artifact downloads every part, one file each
+        for (const [i, part] of parts.entries()) {
+            if (i > 0) await new Promise(r => setTimeout(r, 300)); // browsers drop back-to-back downloads
+            await downloadFile((part === filePath && explicitUrl) ? explicitUrl : `${resolveFileFetchUrl(part)}&download=1`, new window.inSetu.utils.InSetuURI(part).basename);
+        }
+        window.inSetu.ui.setGlobalStatus(parts.length > 1 ? `✅ Downloaded ${parts.length} parts!` : "✅ Downloaded!", 2000);
     } catch (e) {
         window.inSetu.ui.setGlobalStatus("❌ Error: " + e.message, 3000, true);
     }
@@ -334,8 +336,7 @@ export async function downloadFile(fetchUrl, fallbackFilename, fetchOptions = {}
 }
 export async function viewInWindow(filename) {
     await ensureFreshContext(filename);
-    const chunks = getChunks(filename);
-    const targetFile = (chunks && chunks.length > 0 && !chunks.includes(filename)) ? chunks[0] : filename;
+    const targetFile = partsOf(filename)[0];
     const hydrationPromise = hydrateVfsBuffer(targetFile, { isFS: false, forceReload: true });
     routeToSpatialGrid(targetFile);
     closeBrowseModal();
@@ -343,8 +344,7 @@ export async function viewInWindow(filename) {
 }
 export async function viewAndCopy(filename) {
     await ensureFreshContext(filename);
-    const chunks = getChunks(filename);
-    const targetFile = (chunks && chunks.length > 0 && !chunks.includes(filename)) ? chunks[0] : filename;
+    const targetFile = partsOf(filename)[0];
     const browserState = AppStore.getState().browserConfig;
     const isParts = browserState && browserState.isParts;
     const hydrationPromise = hydrateVfsBuffer(targetFile, { isFS: false, forceReload: true });

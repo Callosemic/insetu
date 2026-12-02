@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Tuple
 
+from insetu.core.llm.llm_telemetry import select_session_llm_calls, select_turn_llm_calls
 from insetu.core.sdk import InSetuURI
 
 
@@ -137,20 +138,13 @@ def project_session_msg_lens(
         lines.extend(format_trace_tree_lines(cp_obj.get("execution_trace") or [], indent="  "))
 
     try:
-        llm_conn = ctx.get_db("llm")
-        session_min_ts = _session_ledger.get_session_first_message_ts(ctx, session_id)
-        if session_min_ts > 0:
-            llm_rows = llm_conn.execute(
-                "SELECT call_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, error_message "
-                "FROM llm_telemetry WHERE session_id=? OR (COALESCE(session_id, '')='' AND timestamp >= ?) ORDER BY timestamp ASC LIMIT 80",
-                (session_id, session_min_ts - 5.0),
-            ).fetchall()
-        else:
-            llm_rows = llm_conn.execute(
-                "SELECT call_id, caller_tag, tier, model, status, attempts, latency_ms, prompt_chars, response_chars, error_message "
-                "FROM llm_telemetry WHERE session_id=? ORDER BY timestamp ASC LIMIT 80",
-                (session_id,),
-            ).fetchall()
+        llm_rows = select_session_llm_calls(
+            ctx,
+            session_id,
+            _session_ledger.get_session_first_message_ts(ctx, session_id),
+            columns=("call_id", "caller_tag", "tier", "model", "status", "attempts", "latency_ms", "prompt_chars", "response_chars", "error_message"),
+            limit=80,
+        )
     except Exception:
         llm_rows = []
     if llm_rows:
@@ -267,13 +261,7 @@ def project_turn_dossier(
         lines.extend(format_trace_tree_lines(trace_to_render, indent="  "))
 
     try:
-        llm_conn = ctx.get_db("llm")
-        llm_calls = [
-            dict(r) for r in llm_conn.execute(
-                "SELECT * FROM llm_telemetry WHERE turn_msg_id=? OR (COALESCE(turn_msg_id, '')='' AND session_id=? AND timestamp >= ? AND timestamp <= ?) ORDER BY timestamp ASC",
-                (msg_id, session_id, t_start, t_end),
-            ).fetchall()
-        ]
+        llm_calls = [dict(r) for r in select_turn_llm_calls(ctx, msg_id, session_id, t_start, t_end)]
     except Exception:
         llm_calls = []
     if llm_calls:

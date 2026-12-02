@@ -254,6 +254,22 @@ export async function ensureAgentSessionTelemetryCompiled(comp, { latestTurnOnly
     return { res, uri, chunks };
 }
 
+/**
+ * Moves the composer to the next plan step: pins its targets and, with `draft`, puts its prompt in the composer
+ * for the person to review and send. The one writer of a plan advance's composer state.
+ * It never sends: a message is the person's only when they send it, and a step with a test contract
+ * usually needs their test output added first (review loop step 5).
+ */
+export function queueNextPlanStep(comp, nextTask, { draft = true } = {}) {
+    if (!nextTask) return;
+    const targets = Array.isArray(nextTask.targets) && nextTask.targets.length > 0 ? nextTask.targets : null;
+    AgentStore.setState(s => ({
+        pinnedFiles: targets || s.pinnedFiles,
+        ...(draft ? { agentMode: 'code', agentRoutineId: 'code', promptInput: `Execute [${nextTask.id}]: ${nextTask.description}` } : {})
+    }));
+    if (draft) comp?.setStatus?.(`➡️ Next step [${nextTask.id}] is in the composer. Review it and send when ready.`, 4000);
+}
+
 export function buildAgentTelemetryMenuItems(comp) {
     return [
         {
@@ -487,6 +503,18 @@ export class InSetuAgentHandoffPanel extends InSetuElement {
                             ctxEntityData,
                             a => !a.bulkOnly && ['file-copy', 'file-download', 'file-share', 'file-view-parts'].includes(a.id)
                         );
+                        if (menuItems.length === 0) {
+                            return html`
+                                <sutram-btn
+                                    ?compact=${true}
+                                    ?disabled=${true}
+                                    intent="neutral"
+                                    icon="package"
+                                    title="No send actions are available for this context"
+                                    label=${ctxBtnLabel}>
+                                </sutram-btn>
+                            `;
+                        }
                         return html`
                             <sutram-dropdown align="left" direction="up" .items=${menuItems}>
                                 <sutram-btn
@@ -628,21 +656,9 @@ export class InSetuAgentPlanStepper extends InSetuElement {
             task_actions: actionsToApply
         }).catch(() => null);
         if (!res?.active_plan) return;
-        const nextTask = res.next_task;
-        AgentStore.setState(s => ({
-            activePlan: res.active_plan,
-            pinnedFiles: Array.isArray(nextTask?.targets) && nextTask.targets.length > 0 ? nextTask.targets : s.pinnedFiles
-        }));
+        AgentStore.setState({ activePlan: res.active_plan });
         this.dispatchEvent(new CustomEvent('insetu-clear-task-actions', { bubbles: true, composed: true }));
-        if (startNext && nextTask) {
-            AgentStore.setState(s => ({
-                agentMode: 'code',
-                agentRoutineId: 'code',
-                pinnedFiles: Array.isArray(nextTask.targets) && nextTask.targets.length > 0 ? nextTask.targets : s.pinnedFiles,
-                promptInput: `Execute [${nextTask.id}]: ${nextTask.description}`
-            }));
-            this.dispatchEvent(new CustomEvent('insetu-start-next-plan-step', { bubbles: true, composed: true }));
-        }
+        queueNextPlanStep(this, res.next_task, { draft: startNext });
     }
 
     async _completeTask(startNextTurn = true, taskId = null) {
@@ -653,22 +669,9 @@ export class InSetuAgentPlanStepper extends InSetuElement {
             task_id: taskId || undefined
         }).catch(() => null);
         if (!res || !res.active_plan) return;
-        const nextTask = res.next_task;
-        AgentStore.setState({
-            activePlan: res.active_plan,
-            pinnedFiles: Array.isArray(nextTask?.targets) && nextTask.targets.length > 0 ? nextTask.targets : AgentStore.getState().pinnedFiles
-        });
-        if (startNextTurn && nextTask) {
-            AgentStore.setState(s => ({
-                agentMode: 'code',
-                agentRoutineId: 'code',
-                pinnedFiles: Array.isArray(nextTask.targets) && nextTask.targets.length > 0 ? nextTask.targets : s.pinnedFiles,
-                promptInput: `Execute [${nextTask.id}]: ${nextTask.description}`
-            }));
-            this.dispatchEvent(new CustomEvent('insetu-start-next-plan-step', { bubbles: true, composed: true }));
-        } else if (!nextTask) {
-            this.setStatus('🎉 All steps in the execution plan are complete!', 3500);
-        }
+        AgentStore.setState({ activePlan: res.active_plan });
+        if (res.next_task) queueNextPlanStep(this, res.next_task, { draft: startNextTurn });
+        else this.setStatus('🎉 All steps in the execution plan are complete!', 3500);
     }
 
     async _promoteToPlanFile() {
@@ -725,7 +728,7 @@ export class InSetuAgentPlanStepper extends InSetuElement {
                                 ?compact=${true}
                                 intent="success"
                                 icon="check-circle-2"
-                                label=${`${pendingCommitTx ? `✓ Mark [${activeTask.id}] Done (${pendingCommitTx}) & Start [${nextAfterActive.id}]` : `✓ Mark [${activeTask.id}] Done & Start [${nextAfterActive.id}]`}`}
+                                label=${`${pendingCommitTx ? `✓ Mark [${activeTask.id}] Done (${pendingCommitTx}) & Draft [${nextAfterActive.id}]` : `✓ Mark [${activeTask.id}] Done & Draft [${nextAfterActive.id}]`}`}
                                 .onClick=${() => this._completeTask(true, activeTask.id)}>
                             </sutram-async-btn>
                         ` : ''}
