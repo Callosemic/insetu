@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v0.45.1 (2026-12-02)
+
+### Bug Fixes
+
+- **agent**: Draft the next plan step instead of sending it, and fix #41 test-first through the
+  agent
+  ([`7bc370a`](https://github.com/Callosemic/insetu/commit/7bc370a20477b405b703cba19d798612b072fdaa))
+
+### Testing
+
+- Report VFS resolution when the full-suite flake fires
+  ([#47](https://github.com/Callosemic/insetu/pull/47),
+  [`545362d`](https://github.com/Callosemic/insetu/commit/545362daa56c4fcb1a4227c889d2a3ac63a3eaa9))
+
+
 ## v0.45.0 (2026-12-01)
 
 ### Bug Fixes
