@@ -207,7 +207,7 @@ Item 4 (the dual-track message log) is built and reviewed. Claude fixed four thi
 
 **Cross-Repo / Cross-Lane Handoffs Logged From A2.9 (Tracked in Greenfield Plan Sprint 7):**
 - **`akasa` (`akasa/db.py`, `akasa/vfs.py`):** Lift `session_transaction` (`BEGIN IMMEDIATE` + `in_transaction` nesting guard) into `DatabaseWrapper.transaction(mode="IMMEDIATE")`.
-- **Lane B (`bridge` schema):** Add `session_id` (from `ExecutionFrame` baggage) to `bridge_ledger` so cross-DB missed-commit recovery queries by `session_id` instead of active-plan filepath matching.
+- **`bridge` schema (moved to Lane A, Sprint A2.11 below, 2026-12-02):** Add `session_id` (from `ExecutionFrame` baggage) to `bridge_ledger` so cross-DB missed-commit recovery queries by `session_id` instead of active-plan filepath matching.
 - **Lane C (`insetu/core/protected_changes.py`):** Call `sync_vfs_barrier(workspace_id)` at the end of `_guarded_write()` so confirmed and editor writes to recovery files are on disk before it returns. This is hardening; it is not known to fix the 2026-11-27 full-suite flake in `test_protected_changes.py`, whose cause is still open (see that plan's flake log).
 - **Future Lane A / Fitness:** Add `NO_INTRA_PACKAGE_IMPORT_CYCLES` in `rules_python.py`; consolidate remaining `SELECT` reads on `chat_sessions`/`chat_messages` behind `session_ledger.py` readers (prerequisite for Rewind-Forward); move LLM cold compaction off synchronous turn startup into post-settlement background consolidation.
 
@@ -240,6 +240,34 @@ Item 4 (the dual-track message log) is built and reviewed. Claude fixed four thi
 **Out of scope:** reverting files (still the bridge's `/undo` and git); a purge, the full delete of a message's content, which is a separate action and not needed yet (decided 2026-11-27).
 
 The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 2026-11-27 to forward rewind.
+
+### Sprint A2.11: Every Record a Session Produces Carries Its `session_id`, and Every LLM Call States Its Origin
+*(Added 2026-12-02 by the user's decision. Runs next, before A2.8. Folds in pre-existing issue #57 and the A2.9 handoff for `bridge_ledger.session_id`, which moves from Lane B to Lane A. The origin rule (item 6) and dropping the time window (item 5) were also decided 2026-12-02. It touches the bridge, which Lane B's runs also exercise: say so in the summary, as for any fix in a file Lane B relies on.)*
+
+**Why.** Three records a session produces do not say which session produced them, so the code guesses:
+- `bridge_ledger` has no `session_id`, so missed-commit recovery (`session_ledger.find_unsettled_bridge_commit`) matches by file and time: a session that loses a settlement can claim another session's commit to the same files.
+- Apply in the chat calls `bridge/sync` from the browser outside any session scope, so the healer's LLM calls (`bridge:*`) are recorded with no `session_id`, and `select_session_llm_calls` attributes untagged calls to a session by a time window (from 5 s before its first message). Two sessions running at once each list the other's untagged calls.
+- `bridge_heal_audit` has no session column, so the telemetry export's heal section is workspace-wide while its LLM section is per session.
+
+1. **Schema (the sprint's one schema change):** `bridge_ledger` and `bridge_heal_audit` each gain `session_id` (`TEXT DEFAULT ''`). No backfill: rows written before this sprint keep `''`.
+2. **One source for the session id: the execution frame's baggage.** `telemetry_session_scope` already binds it for agent turns, and it is inherited across threads and workers. Nothing passes `session_id` as a loose argument through the bridge; every writer of the three tables reads it from the active frame.
+3. **Apply binds its session.** When a staged stack came from a chat session, the browser sends that `session_id` with `bridge/sync` (the Apply in `agent_staged_stacks.js` and the bridge card's commit and heal jobs); the sync route runs the job inside `telemetry_session_scope(session_id)`. A sync from outside the chat (the Bridge tab with no session) stays untagged, which is correct.
+4. **Missed-commit recovery asks by session.** `find_unsettled_bridge_commit` takes the `session_id` and selects that session's committed transactions from `bridge_ledger`. A row with `''` (written before this sprint) falls back to today's file-and-time match, so sessions from before the upgrade still recover.
+5. **Telemetry reads by session, through the existing readers.** The heal section of `compile_ai_telemetry_context` reads only the session's heal rows, through a reader in the bridge domain (no raw SQL on `bridge_heal_audit` outside it). `select_session_llm_calls` stops attributing untagged calls by time window (decided 2026-12-02): a session's calls are exactly the calls tagged with it. Older sessions' untagged calls drop out of their per-session view and still show in the workspace-wide export.
+6. **Every LLM call states its origin, enforced at the gateway.** A call made for a session runs in that session's frame (items 2 and 3). A call made for no session names its origin in `caller_tag` (for example `cartographer.enrich`, `bridge.manual`), not the defaults `llm.complete` fills in today (`tier:<tier>`, `schema:<name>`). The gateway (`llm.complete`, `llm.decide`, `api_chat_completions`) treats a call with neither a session in its frame nor an explicit `caller_tag` as unattributed: it refuses it under tests and logs a warning otherwise. No new columns: the origin lives in `caller_tag` and `session_id`. Name the origins as constants where they are called from, not as free strings at each call site.
+7. **Tests first** (the review loop's 1a and 1b), each failing on today's code for its stated reason:
+   - Apply of a stack from session A writes `bridge_ledger` rows with A's `session_id` (fails today: no column).
+   - A heal during that Apply records its LLM call and its `bridge_heal_audit` row with A's `session_id` (fails today: both untagged).
+   - Sessions A and B commit to the same file a second apart; A's missed-commit recovery never claims B's transaction (fails today: file-and-time match picks the newest).
+   - A row with `session_id = ''` is still found by the fallback, so an older session recovers as before (a guard).
+   - Session A's telemetry export lists only A's heals, and an untagged LLM call made during A's time window by a sync outside any session does not appear in A's export (both fail today).
+   - A sync from the Bridge tab with no session writes `''` and nothing else changes (a guard).
+   - Every kind of caller (an agent turn, Apply with a heal, a Bridge-tab sync, the cartographer's enrich pass, `llm.decide`) is recorded with its session or a named origin, never a default tag (fails today: the healer and every caller relying on the default).
+   - Under tests, `llm.complete` called with no session in its frame and no `caller_tag` is refused, and names the rule in its error (fails today: it is recorded as `tier:<tier>`).
+
+**Done when:** every write to `bridge_ledger`, `bridge_heal_audit` and `llm_telemetry` made on a session's behalf carries its `session_id`; no LLM call is recorded without a session or a named origin, and the gateway refuses one under tests; missed-commit recovery matches by session (with the `''` fallback); the export's heal and LLM sections are both per session; the tests pass; no module ceiling rises.
+
+**Out of scope:** backfilling old rows; the bridge's `/undo`; moving Apply out of the browser (P18's staging); scoping `bridge/history` by session (#37, the network pass).
 
 ### Sprint A2.8: Polyglot Step-State Reduction (`EpistemicMode` $\times$ `Scope` $\times$ `ActiveDomains`), `<<<<<<< ASK_USER` Decision Probes & Post-Plan Transitions
 *(Implements `docs/models/agent_orchestrator_and_rag.md` §4.1–4.3, §7.3, §13.5 and `2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md` Sprint 6.)*
