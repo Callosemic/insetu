@@ -32,6 +32,7 @@ from insetu.core.system.engine_system import system_bp  # noqa: F401 - registers
 from insetu.core.topology.engine_topology import TOPOLOGY_SCHEMA, mount_topology_volumes_dynamically
 from tests.fitness.core import FitnessState
 from tests.fitness.rules_python import PROTECTED_WRITE_HOMES, BackendFitnessVisitor
+from tests.unit.vfs_diagnostics import vfs_resolution_on_failure
 
 def cli_source(label):
     """A small but working cli.py: the smoke test imports it and runs `insetu --help`."""
@@ -209,7 +210,8 @@ class TestWritersSeeTheHold(_ProtectedCase):
             body = self._fs_save(CHANGED)  # A save that went through answers like any other: a body, HTTP 200.
         self.assertEqual(body["status"], "accepted", body)
         self.assertTrue(body["base_hash"], "the editor gets the new base hash for its next save")
-        self.assertEqual(self._cli_text(), CHANGED)
+        with vfs_resolution_on_failure(CLI_URI, self.cli, expected_text=CHANGED):
+            self.assertEqual(self._cli_text(), CHANGED)
         self.assertEqual(self._audit_events(), ["proposed", "smoke_failed", "editor_saved"])
         ctx = fs_bp.get_context("default", payload={"file": CLI_URI})
         self.assertTrue(self.caps["fs.protected"]["handler"](ctx)["protected"])

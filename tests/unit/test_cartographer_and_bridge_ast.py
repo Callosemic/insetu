@@ -41,6 +41,7 @@ from insetu.core.bridge.engine_bridge import _replay_ledger_chunks_in_memory
 from insetu.core.utils_core import InSetuURI, execute_binary
 from tests.fitness.core import FitnessState
 from tests.fitness.rules_python import BackendFitnessVisitor
+from tests.unit.vfs_diagnostics import vfs_resolution_on_failure
 
 
 class TestCartographerAndBridgeAst(unittest.TestCase):
@@ -179,7 +180,8 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         sys_ctx = system_bp.get_context("default")
 
         # 1. Python decorated function
-        res_fn = sys_ctx.call("cartographer.extract", filepath="vfs://alpha/metrics.py", symbol="compute_metric")
+        with vfs_resolution_on_failure("vfs://alpha/metrics.py", self.repo_dir / "metrics.py", expected_text=py_code):
+            res_fn = sys_ctx.call("cartographer.extract", filepath="vfs://alpha/metrics.py", symbol="compute_metric")
         self.assertEqual(res_fn["status"], "success")
         self.assertTrue(res_fn["source"].startswith("@logged\ndef compute_metric"))
         self.assertIn("return val * 2", res_fn["source"])
