@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.46.0 (2026-12-03)
+
+### Features
+
+- **agent-bridge**: Attribute bridge/LLM records to session_id and enforce LLM call origins
+  ([`66f1612`](https://github.com/Callosemic/insetu/commit/66f1612399a9dc5feec3f8dbe77ea54a3913b615))
+
+
 ## v0.45.1 (2026-12-02)
 
 ### Bug Fixes
