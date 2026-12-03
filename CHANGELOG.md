@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.46.1 (2026-12-03)
+
+### Bug Fixes
+
+- **deps**: Require akasa 0.12.1 so test resets wait for background hooks
+  ([`8c772c1`](https://github.com/Callosemic/insetu/commit/8c772c1f7515c23e90eb8a90e5699518d84edac4))
+
+
 ## v0.46.0 (2026-12-03)
 
 ### Features
