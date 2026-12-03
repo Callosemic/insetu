@@ -1,23 +1,8 @@
-import os
-import io
-import random
-import datetime
-import ast
-import json
-import subprocess
-import base64
-import hashlib
-import zlib
-import time
-import uuid
-import difflib
-import traceback
+import ast, base64, copy, difflib, hashlib, json, os, random, threading, time, traceback, uuid, zlib
 from pathlib import Path
-import copy
-import threading
-
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from insetu.core.utils_core import BoundedCache, compute_vfs_sha256, get_workspace_physics, get_sister_repos, InSetuURI
+from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id
 from insetu.core.sdk import is_protected_vfs_target
 from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_KEY, SOURCE_KEY as _PROTECTED_SOURCE_KEY
 from insetu.core.languages import PythonLanguageProvider
@@ -1537,10 +1522,11 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
             patch_id = f"ptc_{uuid.uuid4().hex[:12]}"
             patch_count = max(1, len(ledger_chunks))
             chunks_json = json.dumps(ledger_chunks)
+            active_sid = get_active_telemetry_session_id(workspace_id)
             db_conn.execute('''
-                INSERT INTO bridge_ledger (patch_id, transaction_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (patch_id, pid, current_repo, filepath, s_block, r_block, post_patch_hash, 1 if is_snapshot else 0, compressed_state, now_ts, ttl_48h, patch_count, chunks_json))
+                INSERT INTO bridge_ledger (patch_id, transaction_id, session_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (patch_id, pid, active_sid, current_repo, filepath, s_block, r_block, post_patch_hash, 1 if is_snapshot else 0, compressed_state, now_ts, ttl_48h, patch_count, chunks_json))
             if tl.is_deleted:
                 vfs.delete(filepath)
             else:

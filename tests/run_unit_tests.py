@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+
+os.environ.setdefault("AKASA_TEST_MODE", "1")
 import unittest.util
 from pathlib import Path
 

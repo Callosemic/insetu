@@ -392,7 +392,11 @@ class TestSdkImprovements(unittest.TestCase):
             'data: [DONE]\n\n',
         ]
         with patch("insetu.core.llm.llm_drivers.stream_anthropic", return_value=iter(mock_chunks)):
-            res = sys_ctx.call("llm.complete", messages=[{"role": "user", "content": "Update port to 8080"}])
+            res = sys_ctx.call(
+                "llm.complete",
+                messages=[{"role": "user", "content": "Update port to 8080"}],
+                caller_tag="test.sdk_dispatch",
+            )
             self.assertIsInstance(res, dict)
             self.assertIn("port = 8080", res.get("text", ""))
             self.assertEqual(res.get("provider"), "anthropic")

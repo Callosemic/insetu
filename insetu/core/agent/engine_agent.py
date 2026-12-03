@@ -401,8 +401,9 @@ def undo_last_agent_turn(ctx):
         return {"error": "No recorded transaction found to undo for this session."}, 404
     tx_list = [t.strip() for t in tx_id.split(",") if t.strip()]
     rev_res = {}
-    for single_tx in reversed(tx_list):
-        rev_res = ctx.call("bridge.revert", transaction_id=single_tx, target_state="initial", wait=True)
+    with _telemetry_session_scope(session_id, ctx.workspace_id):
+        for single_tx in reversed(tx_list):
+            rev_res = ctx.call("bridge.revert", transaction_id=single_tx, target_state="initial", wait=True)
     return settle_undo(ctx, session_id=session_id, transaction_id=tx_id, revert_result=rev_res)
 
 
@@ -613,9 +614,14 @@ def _execute_agent_turn(
             saved_checkpoint = None
 
     raw_rows = _list_live_session_messages(ctx, session_id or "", include_events=False)
-    history_messages, updated_summary, updated_compacted_view = _compact_session_history(
-        ctx, session_id or "default", raw_rows, existing_summary, existing_compacted_view
+    latest_user_msg_id = turn_message_id or next(
+        (str(r["message_id"]) for r in reversed(raw_rows) if r.get("role") == "user" and r.get("message_id")),
+        "",
     )
+    with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id):
+        history_messages, updated_summary, updated_compacted_view = _compact_session_history(
+            ctx, session_id or "default", raw_rows, existing_summary, existing_compacted_view
+        )
     if not history_messages and user_prompt:
         history_messages = [{"role": "user", "content": user_prompt}]
 
@@ -678,10 +684,6 @@ def _execute_agent_turn(
         except Exception:
             pass
 
-    latest_user_msg_id = turn_message_id or next(
-        (str(r["message_id"]) for r in reversed(raw_rows) if r.get("role") == "user" and r.get("message_id")),
-        "",
-    )
     try:
         with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id):
             routine_result = execute_declarative_routine(

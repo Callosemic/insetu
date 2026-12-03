@@ -47,6 +47,7 @@ from insetu.core.utils_core import (
 )
 
 DEFAULT_AGENT_SYSTEM_PROMPT = "You are the inSetu Workbench agent."
+ROUTINE_CALLER_ORIGIN_PREFIX = "routine"
 
 def _accumulate_scout_candidates(
     ctx,
@@ -423,7 +424,7 @@ def execute_llm_dag_node(
                     profile_id=active_profile_id,
                     output_schema=output_schema,
                     decision_questions=decision_questions,
-                    caller_tag=f"routine:{routine.get('id', routine_id)}:{nid}:map_over",
+                    caller_tag=f"{ROUTINE_CALLER_ORIGIN_PREFIX}.{routine.get('id', routine_id)}.{nid}.map_over",
                     wait=True,
                 )
             return res.get("text", "") if isinstance(res, dict) else str(res)
@@ -488,11 +489,11 @@ def execute_llm_dag_node(
             return None, None
 
         record_llm_call_telemetry(
-            ctx, t_start=node_t0, caller_tag=f"routine:{routine.get('id', routine_id)}:{nid}:web_chat",
+            ctx, t_start=node_t0, caller_tag=f"{ROUTINE_CALLER_ORIGIN_PREFIX}.{routine.get('id', routine_id)}.{nid}.web_chat",
             tier=tier or "thinking", endpoint_id="web_chat", provider="web_chat", model="web-chat-thinking",
             output_schema=output_schema, prompt_joined=rendered_prompt or user_prompt,
             system_prompt=node_system, status_str="ok",
-            attempts_used=1, resp_str=reply_text, session_id=session_id,
+            attempts_used=1, resp_str=reply_text,
         )
         if output_schema:
             from insetu.core.llm.engine_llm import validate_output_schema as _validate_schema
@@ -542,7 +543,7 @@ def execute_llm_dag_node(
                     profile_id=active_profile_id,
                     output_schema=output_schema,
                     decision_questions=decision_questions,
-                    caller_tag=f"routine:{routine.get('id', routine_id)}:{nid}:repeat",
+                    caller_tag=f"{ROUTINE_CALLER_ORIGIN_PREFIX}.{routine.get('id', routine_id)}.{nid}.repeat",
                     wait=True,
                 )
         ensemble_outs = ctx.jobs.map_parallel(_run_repeat_branch, list(range(k)))
@@ -564,13 +565,13 @@ def execute_llm_dag_node(
                 )
                 msgs = [{"role": "user", "content": rendered_prompt or user_prompt}]
             iter_t0 = time.time()
-            tag_suffix = f":hop{iter_idx}" if iter_idx > 1 else ""
+            tag_suffix = f".hop{iter_idx}" if iter_idx > 1 else ""
             with telemetry_session_scope(session_id, ctx.workspace_id):
                 llm_res = ctx.call(
                     "llm.complete", messages=msgs, system=node_system, tier=tier,
                     profile_id=active_profile_id, output_schema=output_schema,
                     decision_questions=decision_questions,
-                    caller_tag=f"routine:{routine.get('id', routine_id)}:{nid}{tag_suffix}", wait=True,
+                    caller_tag=f"{ROUTINE_CALLER_ORIGIN_PREFIX}.{routine.get('id', routine_id)}.{nid}{tag_suffix}", wait=True,
                 )
             reply_text = llm_res.get("text", "") if isinstance(llm_res, dict) else str(llm_res)
             parsed_payload = llm_res.get("parsed") if isinstance(llm_res, dict) else None
@@ -650,7 +651,7 @@ def execute_llm_dag_node(
                     profile_id=active_profile_id,
                     output_schema=output_schema,
                     decision_questions=decision_questions,
-                    caller_tag=f"routine:{routine.get('id', routine_id)}:{nid}:query_hop",
+                    caller_tag=f"{ROUTINE_CALLER_ORIGIN_PREFIX}.{routine.get('id', routine_id)}.{nid}.query_hop",
                     wait=True,
                 )
             reply_text = hop_res.get("text", "") if isinstance(hop_res, dict) else str(hop_res)

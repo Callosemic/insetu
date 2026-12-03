@@ -99,6 +99,7 @@ export const BRIDGE_FLAG_UI_MAP = {
 
 export const BridgeStore = createExtensionStore('Bridge', {
     cells: [],
+    sourceSessionId: null,
     resolutions: {},
     activeSurface: 'bridge',
     repairMode: 'algorithmic',
@@ -168,6 +169,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
     },
     parseAndAppendCells: (text, options = {}) => {
         const stayOnCurrentSurface = Boolean(options?.stayOnCurrentSurface);
+        const incomingSessionId = options?.sourceSessionId || null;
         const normalized = (text || '').replace(/\u00A0/g, ' ').replace(/\r\n/g, '\n');
         const val = blankExampleRegions(normalized);
         if (val !== normalized && window.inSetu?.ui?.setGlobalStatus) {
@@ -306,8 +308,12 @@ export const BridgeStore = createExtensionStore('Bridge', {
                 } else {
                     mergedCells = [...existingCells, ...newCells];
                 }
+                const nextSourceSessionId = existingCells.length === 0
+                    ? incomingSessionId
+                    : (state.sourceSessionId === incomingSessionId ? state.sourceSessionId : null);
                 return {
                     cells: mergedCells,
+                    sourceSessionId: nextSourceSessionId,
                     viewMode: 'input',
                     activeSurface: stayOnCurrentSurface ? (state.activeSurface || 'chat') : 'bridge',
                     drawerOpen: false
@@ -489,6 +495,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         }
         BridgeStore.setState({ 
             cells: [], 
+            sourceSessionId: null,
             resolutions: {},
             activeBridgeJobId: null,
             viewMode: 'input',

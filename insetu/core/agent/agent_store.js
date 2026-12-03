@@ -262,14 +262,14 @@ export const AgentStore = createExtensionStore('Agent', {
             console.error("Failed to fetch messages:", e);
         }
     },
-    applyTurnSettlement: (art, { clearBridgeFirst = false } = {}) => {
+    applyTurnSettlement: (art, { clearBridgeFirst = false, sourceSessionId = null } = {}) => {
         if (!art) return 0;
         const patchText = art.unapplied_patches ?? art.cleaned_patch_text ?? '';
         const bStore = window.inSetu?.stores?.Bridge?.getState();
         let stagedCount = 0;
         if (patchText && bStore?.parseAndAppendCells) {
             if (clearBridgeFirst) bStore.clearPayload();
-            stagedCount = bStore.parseAndAppendCells(patchText, { stayOnCurrentSurface: true });
+            stagedCount = bStore.parseAndAppendCells(patchText, { stayOnCurrentSurface: true, sourceSessionId });
         }
         const tmActs = art.task_manage_actions || art.task_actions;
         AgentStore.setState(s => {

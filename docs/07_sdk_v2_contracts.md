@@ -77,6 +77,7 @@ Route handlers (`@my_ext_bp.route('path', methods=['POST'], risk='ui_only'|'exec
 * **`BoundedCache(name, max_entries=512, ttl=None, copy_mode="json")`** *(Class)*: Thread-safe bounded LRU cache re-exported from `insetu.core.sdk` / `insetu.core.utils_core` with causal `revision` matching, optional `ttl`, defensive cloning, and automatic `reset_kernel_state()` purging (`BESPOKE_MODULE_CACHE_BAN`).
 * **`MemoryVFSTransaction`** *(Class)*: Pure in-memory VFS overlay transaction helper re-exported from `akasa.vfs`.
 * **`get_current_baggage()`** *(Function)*: Returns the active `ExecutionFrame` baggage dictionary (carrying `session_id` and `turn_msg_id` across worker threads).
+* **`is_test_mode()`** *(Function)*: Returns `True` when running under a test runner (`AKASA_TEST_MODE=1`, `PYTEST_CURRENT_TEST`) or an isolated test sandbox.
 * **`is_routine_banned_capability(action, extra_banned=(), ctx=None)`** *(Function)*: SSOT predicate returning `True` when a capability is restricted from declarative routine `exec` steps (via `risk='ui_only'|'exec'`, `DELETE`, `mcp_expose=False`, or `extra_banned`).
 * **`is_read_only_safe_capability(action, extra_allowed=())`** *(Function)*: SSOT predicate returning `True` when a capability is permitted in read-only (`/ask`) mode.
 * **`ctx.sync_vfs_barrier(timeout=5.0)`** *(Method)*: Enqueues an event barrier sentinel onto `_VFS_WRITE_QUEUE` and halts the current thread until all preceding VFS write transactions physically commit.

@@ -785,7 +785,7 @@ def reconcile_missed_bridge_commit(ctx, session_id: str, s_row: Any) -> None:
 
     missed_tx_id, missed_files = session_ledger.find_unsettled_bridge_commit(
         ctx,
-        since_ts=float(s_row.get("updated_at") or 0.0),
+        session_id=session_id, since_ts=float(s_row.get("updated_at") or 0.0),
         tracked_files=tracked_files,
         excluded_tx_ids=excluded_txs,
     )

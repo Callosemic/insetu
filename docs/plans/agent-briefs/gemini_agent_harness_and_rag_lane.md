@@ -241,7 +241,7 @@ Item 4 (the dual-track message log) is built and reviewed. Claude fixed four thi
 
 The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 2026-11-27 to forward rewind.
 
-### Sprint A2.11: Every Record a Session Produces Carries Its `session_id`, and Every LLM Call States Its Origin
+### Sprint A2.11: Every Record a Session Produces Carries Its `session_id`, and Every LLM Call States Its Origin (Done 2026-12-03)
 *(Added 2026-12-02 by the user's decision. Runs next, before A2.8. Folds in pre-existing issue #57 and the A2.9 handoff for `bridge_ledger.session_id`, which moves from Lane B to Lane A. The origin rule (item 6) and dropping the time window (item 5) were also decided 2026-12-02. It touches the bridge, which Lane B's runs also exercise: say so in the summary, as for any fix in a file Lane B relies on.)*
 
 **Why.** Three records a session produces do not say which session produced them, so the code guesses:
@@ -268,6 +268,28 @@ The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 
 **Done when:** every write to `bridge_ledger`, `bridge_heal_audit` and `llm_telemetry` made on a session's behalf carries its `session_id`; no LLM call is recorded without a session or a named origin, and the gateway refuses one under tests; missed-commit recovery matches by session (with the `''` fallback); the export's heal and LLM sections are both per session; the tests pass; no module ceiling rises.
 
 **Out of scope:** backfilling old rows; the bridge's `/undo`; moving Apply out of the browser (P18's staging); scoping `bridge/history` by session (#37, the network pass).
+
+**Done 2026-12-03.** Every `bridge_ledger`, `bridge_heal_audit` and `llm_telemetry` write made for a session reads its `session_id` from the frame. Apply sends the staged stack's own session (`BridgeStore.sourceSessionId`, kept through heal re-staging and cleared when a stack mixes sessions), and `/undo` runs its reverts in the session's scope. Missed-commit recovery matches by session in SQL, takes `''` rows only when they predate akasa's `_schema_migrations` marker, and fails closed without one. The gateway refuses an unattributed call under tests (`LLMOriginAttributionError`, with `is_test_mode()` in akasa and `AKASA_TEST_MODE=1` set by the runner), and `LLM_CALL_ORIGIN_MANDATE` requires a named origin constant at every call site. Tests: `tests/unit/test_session_attribution.py` and akasa's `test_test_mode_and_schema_migrations.py`. akasa ships with this sprint, and insetu's pin moves with it. **Lane B files touched:** `engine_bridge.py`, `bridge_vfs.py`, `bridge_telemetry.py`, `bridge.js`, `bridge_store.js`; Lane B's next turn starts from this state. **Left for later:** S2.T4 and the two Sprint 3 rules added to `2026-11-28-akasa-db-transactions-and-domain-db-isolation.md`; items 2.5 and 3.6 added to `2026-11-02-decomposing-god-objects-across-the-triad.md`; the superseded-message exclusion of that plan's S2.T2 (pre-existing issue #60); splitting `test_session_attribution.py` by domain.
+
+### Sprint A2.12: A Background Test Runner (to be designed)
+*(Added 2026-12-03 by the user's decision. Runs after A2.11 and before A2.8. A stub: the user designs it once A2.11 is done, and nothing here is decided beyond the list under "Decided".)*
+
+**Why.** Testing from a phone means running the suite in the terminal, which dies when you switch surfaces, and copying its output into the chat by hand. `bridge/test` exists, but it runs synchronously with a 120-second timeout (insetu's full suite takes longer), returns compact diagnostics rather than the full output, and nothing in the browser calls it. The `/code` redesign (Roadmap P27) wants a test gate that feeds triage instead of a manual paste, and A2.8's verify state names `bridge.test` and the fitness suite as its sensors; this sprint builds the runner they will use.
+
+**Decided (2026-12-03):**
+- It runs against whatever it is asked to, not only the working tree.
+- It has two homes in the UI: one of its own outside Yomama, and one inside the Yomama and chat flows.
+- It is its own sprint, chosen over moving terminal persistence up (which would not remove the copy and paste, and waits on the akasa ticket item).
+
+**Open questions for the user, before 1a:**
+1. What a target is: the working tree, a staged stack, a commit or range, one repository or several, a test file or pattern. One parameter with several kinds, or separate actions?
+2. What it may run: today only a command a person approved runs (`bridge/test/approve`, human-only). Does every kind of target reuse that approval, or does each need its own?
+3. Where a run lives: a job in the ledger, so it survives reloads and device switches; how long its output is kept; whether a run belongs to a session (A2.11's `session_id`).
+4. What a result is: full output, counts and failing tests, and a comparison with a baseline run (the loop's "this run is the baseline" step, done by hand today).
+5. What the two homes share: one result card in both places, or the standalone view owns runs while Yomama and chat start them and link to them.
+6. Which tests a run covers: only the tests that cover what changed, with the full suite kept for the gate (before a commit, a release, or a step's close)? That needs a map from code to tests; the runner could start from import edges and file names. (Added 2026-12-03: A2.11 alone added about 40 test cases, and insetu's suite now takes about 80 seconds.)
+
+**Existing pieces to start from:** `bridge/test` and `run_repo_test_diagnostics` (`bridge_test.py`), `bridge/test/approve`, the job ledger, and issue #53 (the test gate that never runs from `/code`).
 
 ### Sprint A2.8: Polyglot Step-State Reduction (`EpistemicMode` $\times$ `Scope` $\times$ `ActiveDomains`), `<<<<<<< ASK_USER` Decision Probes & Post-Plan Transitions
 *(Implements `docs/models/agent_orchestrator_and_rag.md` §4.1–4.3, §7.3, §13.5 and `2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md` Sprint 6.)*

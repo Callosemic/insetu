@@ -12,6 +12,9 @@ from insetu.core.utils_core import (
     set_repeater_secret,
 )
 from .llm_catalog import (
+    BUILTIN_WEB_CHAT_ENDPOINT,
+    DEFAULT_COMPUTE_ENDPOINTS,
+    DEFAULT_LLM_PROFILES,
     DRIVER_TIER_DEFAULTS,
     PUBLIC_CATALOG_SOURCES,
     export_public_llm_catalog_file,
@@ -28,50 +31,14 @@ from .llm_drivers import (
     stream_gemini as _stream_gemini,
     stream_openai_compatible as _stream_openai_compatible,
 )
-from .llm_telemetry import LLM_TELEMETRY_TABLE_SCHEMA, record_llm_call_telemetry
+from .llm_telemetry import (
+    LLMOriginAttributionError,
+    LLM_TELEMETRY_TABLE_SCHEMA,
+    enforce_llm_call_origin,
+    record_llm_call_telemetry,
+)
 
 COGNITIVE_TIERS = ("decision", "fast", "standard", "thinking", "frontier")
-
-BUILTIN_WEB_CHAT_ENDPOINT: Dict[str, Any] = {
-    "id": "web_chat",
-    "label": "External Web Chatbot (Copy Context + Prompt Handoff)",
-    "driver": "web_chat",
-    "base_url": "",
-    "api_key": "",
-    "custom_models": ["chatbot"],
-    "models": ["chatbot"],
-    "max_parallel": 1,
-    "enabled": True,
-    "is_system": True,
-}
-
-DEFAULT_COMPUTE_ENDPOINTS: List[Dict[str, Any]] = [
-    {
-        "id": "anthropic_main",
-        "label": "Anthropic Claude API",
-        "driver": "anthropic",
-        "base_url": "",
-        "api_key": "",
-        "custom_models": [],
-        "max_parallel": 4,
-    },
-    dict(BUILTIN_WEB_CHAT_ENDPOINT),
-]
-
-DEFAULT_LLM_PROFILES: List[Dict[str, Any]] = [
-    {
-        "id": "default",
-        "title": "Default Configuration",
-        "description": "Balanced configuration across cognitive tiers.",
-        "tiers": {
-            "decision": {"endpoint": "", "model": ""},
-            "fast": {"endpoint": "anthropic_main", "model": "claude-3-5-haiku-latest"},
-            "standard": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
-            "thinking": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
-            "frontier": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
-        },
-    }
-]
 
 LLM_SETTINGS_SCHEMA = [
     {
@@ -273,7 +240,6 @@ class ChatCompletionPayload(TypedDict, total=False):
     decision_questions: Optional[Dict[str, str]]
     max_retries: Optional[int]
     caller_tag: Optional[str]
-    session_id: Optional[str]
 
 class LlmDecidePayload(TypedDict, total=False):
     context: str
@@ -479,6 +445,8 @@ def api_llm_complete(ctx):
     output_schema = data.get("output_schema")
     decision_questions = data.get("decision_questions") if isinstance(data.get("decision_questions"), dict) else None
     max_retries = max(1, int(data.get("max_retries") or 3))
+    raw_caller_tag = str(data.get("caller_tag") or "").strip()
+    enforce_llm_call_origin(ctx, raw_caller_tag)
 
     target = _resolve_tier_execution_target(ctx, tier=tier, profile_id=profile_id)
     provider = target["provider"]
@@ -499,7 +467,7 @@ def api_llm_complete(ctx):
     if (provider in ("anthropic", "gemini", "decisions") or target.get("raw_driver") == "openrouter") and not api_key:
         return {"error": f"API key is missing for endpoint '{endpoint_id}' ({target.get('raw_driver') or provider}). Please configure your Compute Pool in OS Settings."}, 400
 
-    caller_tag = str(data.get("caller_tag") or (f"schema:{output_schema}" if isinstance(output_schema, str) and output_schema else f"tier:{target['tier']}")).strip()
+    caller_tag = raw_caller_tag or (f"schema:{output_schema}" if isinstance(output_schema, str) and output_schema else f"tier:{target['tier']}")
     prompt_joined = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m, dict))
     t_start = time.time()
 
@@ -508,7 +476,7 @@ def api_llm_complete(ctx):
             ctx, t_start=t_start, caller_tag=caller_tag, tier=target["tier"], endpoint_id=endpoint_id,
             provider=provider, model=model, output_schema=output_schema, prompt_joined=prompt_joined,
             system_prompt=system_prompt, status_str=status_str, attempts_used=attempts_used,
-            resp_str=resp_str, err_str=err_str, session_id=str(data.get("session_id") or "").strip(),
+            resp_str=resp_str, err_str=err_str,
         )
 
     working_messages = list(messages)
@@ -619,6 +587,10 @@ def api_llm_transcribe(ctx):
 @llm_bp.route('chat/completions', methods=['POST'], request_schema=ChatCompletionPayload, docstring="Streams LLM inference utilizing the active cognitive profile and compute pool.")
 def api_chat_completions(ctx):
     data = ctx.payload or {}
+    try:
+        enforce_llm_call_origin(ctx, str(data.get("caller_tag") or "").strip())
+    except LLMOriginAttributionError as exc:
+        return {"error": str(exc)}, 400
     messages = data.get("messages", [])
     system_prompt = data.get("system", "")
     target = _resolve_tier_execution_target(ctx, tier=data.get("tier"), profile_id=data.get("profile_id"))
@@ -747,6 +719,8 @@ def api_llm_decide(ctx):
     profile_id = data.get("profile_id")
     if not questions:
         return {"error": "A non-empty 'questions' dictionary is required."}, 400
+    raw_caller_tag = str(data.get("caller_tag") or "").strip()
+    enforce_llm_call_origin(ctx, raw_caller_tag)
 
     prompt_lines = [
         "Evaluate the following context against the decision options below and respond ONLY with valid JSON:",
@@ -764,7 +738,7 @@ def api_llm_decide(ctx):
         profile_id=profile_id,
         output_schema="json",
         decision_questions=questions,
-        caller_tag=str(data.get("caller_tag") or "llm:decide"),
+        caller_tag=raw_caller_tag,
         max_retries=2,
         wait=True,
     )

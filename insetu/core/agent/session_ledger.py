@@ -546,35 +546,20 @@ def list_all_recorded_session_transactions(ctx) -> set:
 def find_unsettled_bridge_commit(
     ctx,
     *,
+    session_id: str = "",
     since_ts: float,
     tracked_files: set,
     excluded_tx_ids: set,
 ) -> Tuple[Optional[str], List[str]]:
-    """Queries bridge_ledger for the newest committed transaction since `since_ts` touching `tracked_files` and not in `excluded_tx_ids`."""
-    if not tracked_files:
-        return None, []
-    try:
-        bridge_db = ctx.get_db("bridge")
-        rows = bridge_db.execute(
-            "SELECT transaction_id, filepath FROM bridge_ledger WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 40",
-            (since_ts,),
-        ).fetchall()
-    except Exception:
-        return None, []
-
-    missed_tx_id: Optional[str] = None
-    missed_files: List[str] = []
-    for r in rows:
-        tx_id = str(r["transaction_id"] or "").strip()
-        fp = str(r["filepath"] or "").strip()
-        if not tx_id or tx_id.startswith("tx_rev_") or tx_id in excluded_tx_ids:
-            continue
-        if fp in tracked_files:
-            if missed_tx_id is None:
-                missed_tx_id = tx_id
-            if tx_id == missed_tx_id and fp not in missed_files:
-                missed_files.append(fp)
-    return missed_tx_id, missed_files
+    """Delegates missed bridge commit lookup to the bridge-domain reader with session_id and upgrade-cutoff scoping."""
+    from insetu.core.bridge.bridge_telemetry import find_unsettled_bridge_commit as _find_bridge_commit
+    return _find_bridge_commit(
+        ctx,
+        session_id=session_id,
+        since_ts=since_ts,
+        tracked_files=tracked_files,
+        excluded_tx_ids=excluded_tx_ids,
+    )
 
 
 def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:

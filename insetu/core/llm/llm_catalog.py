@@ -3,7 +3,7 @@
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from insetu.core.sdk import atomic_write_text
 from insetu.core.system.security_io import fetch_url
@@ -66,6 +66,47 @@ DRIVER_TIER_DEFAULTS: Dict[str, Dict[str, str]] = {
         "frontier": "web-chat-frontier",
     },
 }
+
+BUILTIN_WEB_CHAT_ENDPOINT: Dict[str, Any] = {
+    "id": "web_chat",
+    "label": "External Web Chatbot (Copy Context + Prompt Handoff)",
+    "driver": "web_chat",
+    "base_url": "",
+    "api_key": "",
+    "custom_models": ["chatbot"],
+    "models": ["chatbot"],
+    "max_parallel": 1,
+    "enabled": True,
+    "is_system": True,
+}
+
+DEFAULT_COMPUTE_ENDPOINTS: List[Dict[str, Any]] = [
+    {
+        "id": "anthropic_main",
+        "label": "Anthropic Claude API",
+        "driver": "anthropic",
+        "base_url": "",
+        "api_key": "",
+        "custom_models": [],
+        "max_parallel": 4,
+    },
+    dict(BUILTIN_WEB_CHAT_ENDPOINT),
+]
+
+DEFAULT_LLM_PROFILES: List[Dict[str, Any]] = [
+    {
+        "id": "default",
+        "title": "Default Configuration",
+        "description": "Balanced configuration across cognitive tiers.",
+        "tiers": {
+            "decision": {"endpoint": "", "model": ""},
+            "fast": {"endpoint": "anthropic_main", "model": "claude-3-5-haiku-latest"},
+            "standard": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
+            "thinking": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
+            "frontier": {"endpoint": "anthropic_main", "model": "claude-3-5-sonnet-latest"},
+        },
+    }
+]
 
 
 def infer_model_cognitive_tier(model_id: str, input_cost_per_1m: float = 0.0, category: str = "generative") -> str:

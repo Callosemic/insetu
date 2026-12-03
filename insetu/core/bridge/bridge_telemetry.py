@@ -6,9 +6,11 @@ Turn-partitioned session & routine telemetry compiler (`00_session_overview.txt`
 Backed directly by the `msg://` Lens Contract (`project_resource_lens`).
 """
 
+import base64
 import io
+import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 import zipfile
 
@@ -18,7 +20,100 @@ from insetu.core.gather.context_assemble import (
     project_resource_lens,
     scrub_outbound_secrets as _scrub_secrets,
 )
-from insetu.core.llm.llm_telemetry import get_active_telemetry_turn_msg_id, select_session_llm_calls
+from insetu.core.llm.llm_telemetry import (
+    get_active_telemetry_session_id,
+    get_active_telemetry_turn_msg_id,
+    select_session_llm_calls,
+)
+
+BRIDGE_HEAL_ORIGIN_PREFIX = "bridge.patch_heal"
+_BRIDGE_SESSION_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
+
+
+def validate_bridge_session_id(raw_sid: Any) -> Tuple[bool, str]:
+    """Validates an optional bridge/sync session_id by format only (empty/None or 1-128 chars of [A-Za-z0-9_-])."""
+    if raw_sid is None or raw_sid == "":
+        return True, ""
+    if not isinstance(raw_sid, str) or not _BRIDGE_SESSION_ID_RE.match(raw_sid):
+        return False, "Invalid session_id: must be 1-128 characters matching [A-Za-z0-9_-]."
+    return True, raw_sid
+
+
+def select_session_bridge_heals(
+    ctx,
+    session_id: Optional[str] = None,
+    *,
+    since_ts: Optional[float] = None,
+    limit: int = 40,
+) -> List[Dict[str, Any]]:
+    """Reads bridge_heal_audit rows scoped strictly to `session_id` when given, or workspace-wide when None."""
+    safe_limit = max(1, min(int(limit or 40), 200))
+    bridge_db = ctx.get_db("bridge")
+    clauses: List[str] = []
+    params: List[Any] = []
+    if session_id:
+        clauses.append("session_id=?")
+        params.append(str(session_id))
+    if since_ts is not None and since_ts > 0:
+        clauses.append("timestamp >= ?")
+        params.append(float(since_ts))
+    where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(safe_limit)
+    rows = bridge_db.execute(
+        f"SELECT * FROM bridge_heal_audit {where_sql}ORDER BY timestamp DESC LIMIT ?",
+        tuple(params),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def find_unsettled_bridge_commit(
+    ctx,
+    *,
+    session_id: str = "",
+    since_ts: float,
+    tracked_files: set,
+    excluded_tx_ids: set,
+) -> Tuple[Optional[str], List[str]]:
+    """Queries bridge_ledger for the newest committed transaction for `session_id` (or pre-upgrade '' row) touching `tracked_files` since `since_ts`."""
+    clean_sid = str(session_id or "").strip()
+    if not tracked_files or not clean_sid:
+        return None, []
+    try:
+        bridge_db = ctx.get_db("bridge")
+        mig_row = bridge_db.execute(
+            "SELECT added_at FROM _schema_migrations WHERE table_name='bridge_ledger' AND col_name='session_id'"
+        ).fetchone()
+        cutoff_ts = float(mig_row["added_at"]) if (mig_row and mig_row["added_at"] is not None) else None
+        if cutoff_ts is not None:
+            rows = bridge_db.execute(
+                "SELECT transaction_id, filepath FROM bridge_ledger "
+                "WHERE timestamp >= ? AND (session_id = ? OR (COALESCE(session_id, '') = '' AND timestamp < ?)) "
+                "ORDER BY timestamp DESC LIMIT 40",
+                (since_ts, clean_sid, cutoff_ts),
+            ).fetchall()
+        else:
+            rows = bridge_db.execute(
+                "SELECT transaction_id, filepath FROM bridge_ledger "
+                "WHERE timestamp >= ? AND session_id = ? "
+                "ORDER BY timestamp DESC LIMIT 40",
+                (since_ts, clean_sid),
+            ).fetchall()
+    except Exception:
+        return None, []
+
+    missed_tx_id: Optional[str] = None
+    missed_files: List[str] = []
+    for r in rows:
+        tx_id = str(r["transaction_id"] or "").strip()
+        fp = str(r["filepath"] or "").strip()
+        if not tx_id or tx_id.startswith("tx_rev_") or tx_id in excluded_tx_ids:
+            continue
+        if fp in tracked_files:
+            if missed_tx_id is None:
+                missed_tx_id = tx_id
+            if tx_id == missed_tx_id and fp not in missed_files:
+                missed_files.append(fp)
+    return missed_tx_id, missed_files
 
 
 def log_bridge_heal_audit(
@@ -49,6 +144,7 @@ def log_bridge_heal_audit(
             "heal_id": f"heal_{uuid.uuid4().hex[:12]}",
             "timestamp": time.time(),
             "transaction_id": transaction_id or get_active_telemetry_turn_msg_id(ctx.workspace_id) or "",
+            "session_id": get_active_telemetry_session_id(ctx.workspace_id),
             "filepath": filepath,
             "cell_id": str(cell_id or ""),
             "pass_number": pass_number,
@@ -107,16 +203,7 @@ def build_session_telemetry_files_map(
 
     safe_limit = max(1, min(int(limit or 40), 200))
     try:
-        if since_ts is not None and since_ts > 0:
-            heal_rows = ctx.get_db("bridge").execute(
-                "SELECT * FROM bridge_heal_audit WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
-                (float(since_ts), safe_limit),
-            ).fetchall()
-        else:
-            heal_rows = ctx.get_db("bridge").execute(
-                "SELECT * FROM bridge_heal_audit ORDER BY timestamp DESC LIMIT ?",
-                (safe_limit,),
-            ).fetchall()
+        heal_rows = select_session_bridge_heals(ctx, target_sid, since_ts=since_ts, limit=safe_limit)
     except Exception:
         heal_rows = []
     if heal_rows:
@@ -156,6 +243,22 @@ def build_session_telemetry_zip_bytes(
     return buf.getvalue()
 
 
+def build_session_telemetry_zip_payload(ctx, data: Optional[Dict[str, Any]] = None):
+    """Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip."""
+    payload = data or {}
+    ok_sid, sid_or_err = validate_bridge_session_id(payload.get("session_id"))
+    if not ok_sid:
+        return {"error": sid_or_err}, 400
+    sid = sid_or_err or "latest"
+    zip_bytes = build_session_telemetry_zip_bytes(ctx, session_id=sid_or_err or None, limit=int(payload.get("limit") or 40))
+    return {
+        "status": "success",
+        "filename": f"session_{sid}_telemetry.zip",
+        "size_bytes": len(zip_bytes),
+        "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+    }
+
+
 def compile_ai_telemetry_context(
     ctx,
     limit: int = 40,
@@ -187,28 +290,22 @@ def compile_ai_telemetry_context(
         limit=3 if latest_turn_only else safe_limit,
         since_ts=latest_turn_ts if latest_turn_only else None,
     )
+    scoped_sid = _resolve_target_session_id(ctx, session_id)
     try:
-        if latest_turn_only:
-            heal_rows = ctx.get_db("bridge").execute(
-                "SELECT heal_id FROM bridge_heal_audit WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 3",
-                (latest_turn_ts,),
-            ).fetchall()
-        else:
-            heal_rows = ctx.get_db("bridge").execute(
-                "SELECT heal_id FROM bridge_heal_audit ORDER BY timestamp DESC LIMIT ?",
-                (safe_limit,),
-            ).fetchall()
+        heal_rows = select_session_bridge_heals(
+            ctx,
+            scoped_sid,
+            since_ts=latest_turn_ts if latest_turn_only else None,
+            limit=3 if latest_turn_only else safe_limit,
+        )
     except Exception:
         heal_rows = []
     llm_rows = []
-    scoped_sid = None
     if not latest_turn_only:
         try:
-            scoped_sid = _resolve_target_session_id(ctx, session_id)
             llm_rows = select_session_llm_calls(
                 ctx,
                 scoped_sid,
-                session_ledger.get_session_first_message_ts(ctx, scoped_sid) if scoped_sid else 0.0,
                 limit=safe_limit,
                 newest_first=True,
             )

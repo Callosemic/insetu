@@ -30,6 +30,9 @@ from insetu.core.utils_core import (
 )
 
 
+AGENT_TEST_HEAL_ORIGIN_PREFIX = "agent.test_heal"
+
+
 def _canon_plan_uri(raw_uri: Any) -> str:
     try:
         return InSetuURI.canonicalize(str(raw_uri)) if raw_uri else ""
@@ -337,7 +340,7 @@ def execute_bridge_sync_and_test_gate(
                             "llm.complete", messages=heal_messages,
                             system="You are the inSetu Yomama Patch Healer. Repair the test regression against the exact disk content provided.",
                             tier="fast", profile_id=active_profile_id, output_schema="yomama_patch",
-                            caller_tag=f"orchestrator:test_heal:{routine.get('id', routine_id)}", wait=True,
+                            caller_tag=f"{AGENT_TEST_HEAL_ORIGIN_PREFIX}.{routine.get('id', routine_id)}", wait=True,
                         )
                         patch_text = heal_llm.get("text", "") if isinstance(heal_llm, dict) else str(heal_llm)
                         final_response_text = patch_text

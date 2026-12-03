@@ -163,6 +163,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
                 messages=[{"role": "user", "content": "Change x to 2"}],
                 tier="thinking",
                 output_schema="yomama_patch",
+                caller_tag="test.bouncer",
                 max_retries=3,
             )
         self.assertEqual(res["attempts"], 2)
@@ -1453,7 +1454,10 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         from insetu.core.agent import session_ledger as _ledger
         from insetu.core.bridge.bridge_telemetry import compile_ai_telemetry_context as _compile_tel
         from insetu.core.llm.engine_llm import LLM_SCHEMA as _LLM_SCHEMA
-        from insetu.core.llm.llm_telemetry import record_llm_call_telemetry as _record_call
+        from insetu.core.llm.llm_telemetry import (
+            record_llm_call_telemetry as _record_call,
+            telemetry_session_scope as _tel_scope,
+        )
 
         apply_declarative_schema("llm", _LLM_SCHEMA, "default")
         agent_ctx = agent_bp.get_context("default")
@@ -1467,11 +1471,12 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
             _ledger.append_session_message(agent_ctx, sid, "user", f"Hello from {sid}", now=time.time())
 
         def _call(tag, sid):
-            _record_call(
-                llm_ctx, t_start=time.time(), caller_tag=tag, tier="fast", endpoint_id="ep", provider="test",
-                model="m", output_schema=None, prompt_joined=f"PROMPT_{tag}", system_prompt="", status_str="ok",
-                attempts_used=1, resp_str=f"RESP_{tag}", session_id=sid,
-            )
+            with _tel_scope(sid, "default"):
+                _record_call(
+                    llm_ctx, t_start=time.time(), caller_tag=tag, tier="fast", endpoint_id="ep", provider="test",
+                    model="m", output_schema=None, prompt_joined=f"PROMPT_{tag}", system_prompt="", status_str="ok",
+                    attempts_used=1, resp_str=f"RESP_{tag}",
+                )
 
         _call("routine:mine:step", "ses_tel_mine")
         _call("routine:other:step", "ses_tel_other")
@@ -1483,7 +1488,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         recent = text.split("=== RECENT TAGGED LLM CALLS", 1)[1]
         self.assertNotIn("routine:other:step", recent, "Another session's calls must not appear in this session's export")
         self.assertIn("routine:mine:step", recent)
-        self.assertIn("bridge:untagged_since_start", recent)
+        self.assertNotIn("bridge:untagged_since_start", recent, "Untagged calls must not appear in a session's export (A2.11)")
         self.assertIn("session ses_tel_mine", recent.splitlines()[0])
         self.assertNotIn("PROMPT_routine:other:step", text)
 

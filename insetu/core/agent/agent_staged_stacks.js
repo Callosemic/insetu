@@ -476,6 +476,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                 if (!bStore) return;
                                 const textVal = bStore.getCompiledPayload();
                                 const activeFiles = bStore.getActiveFiles();
+                                const submitSessionId = bStore.sourceSessionId || null;
                                 const isAiAssisted = (AgentStore.getState()?.agentSettings?.helper_mode || 'ai_assisted') === 'ai_assisted';
                                 const commitJob = this.api.bindJobAction('bridge/sync', {
                                     text: textVal,
@@ -483,16 +484,16 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                     dry_run: false,
                                     repair_mode: bStore.repairMode === 'off' ? 'off' : 'algorithmic',
                                     auto_heal: false,
-                                    profile_id: this.activeProfileId
+                                    profile_id: this.activeProfileId,
+                                    session_id: submitSessionId || undefined
                                 }, {
                                     onComplete: async (sData) => {
                                         const tel = sData?.artifact;
                                         if (tel?.can_commit && tel?.mode === 'live') {
-                                            const activeSesId = AgentStore.getState()?.activeSessionId;
                                             let recData = null;
-                                            if (activeSesId && tel.transaction_id) {
+                                            if (submitSessionId && tel.transaction_id) {
                                                 recData = await this.api.postJson('agent/record_transaction', {
-                                                    session_id: activeSesId,
+                                                    session_id: submitSessionId,
                                                     transaction_id: tel.transaction_id,
                                                     committed_files: activeFiles
                                                 }).catch(() => null);
@@ -520,7 +521,8 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                                 dry_run: true,
                                                 repair_mode: 'ai_assisted',
                                                 auto_heal: true,
-                                                profile_id: this.activeProfileId
+                                                profile_id: this.activeProfileId,
+                                                session_id: submitSessionId || undefined
                                             }, {
                                                 onComplete: (hData) => {
                                                     const hTel = hData?.artifact;
@@ -528,7 +530,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                                         bStore.applyHealedCells(hTel.healed_cells);
                                                     } else if (hTel?.healed_payload && hTel?.can_commit) {
                                                         bStore.clearPayload();
-                                                        bStore.parseAndAppendCells(hTel.healed_payload, { stayOnCurrentSurface: true });
+                                                        bStore.parseAndAppendCells(hTel.healed_payload, { stayOnCurrentSurface: true, sourceSessionId: submitSessionId });
                                                     }
                                                     if (hTel?.can_commit) {
                                                         this.setStatus('✨ AI-repaired staged patch(es) in dry-run — review and click Apply!', 4500);

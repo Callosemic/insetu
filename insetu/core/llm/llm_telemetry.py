@@ -12,7 +12,7 @@ import time
 from typing import Any, Dict, Optional, Sequence, Tuple
 import uuid
 
-from insetu.core.sdk import execution_frame, get_current_baggage
+from insetu.core.sdk import execution_frame, get_current_baggage, is_test_mode
 from insetu.core.utils_core import BoundedCache, get_domain_cache_path, load_json_config
 
 
@@ -42,6 +42,29 @@ def get_active_telemetry_session_id(workspace_id: Optional[str] = None) -> str:
 def get_active_telemetry_turn_msg_id(workspace_id: Optional[str] = None) -> str:
     """Returns the turn_msg_id bound in the active ExecutionFrame baggage."""
     return str(get_current_baggage().get("turn_msg_id") or "")
+
+LLM_ORIGIN_ATTRIBUTION_RULE = "LLM_ORIGIN_ATTRIBUTION"
+
+
+class LLMOriginAttributionError(RuntimeError):
+    """Raised under test mode when an LLM gateway call has neither a session in its frame nor an explicit caller_tag."""
+
+
+def enforce_llm_call_origin(ctx, caller_tag: str = "") -> None:
+    """Validates that an LLM gateway call carries either a session_id in frame baggage or an explicit caller_tag."""
+    sid = get_active_telemetry_session_id(ctx.workspace_id if ctx is not None else None)
+    clean_tag = str(caller_tag or "").strip()
+    has_explicit_origin = bool(clean_tag) and not clean_tag.startswith(("tier:", "schema:"))
+    if sid or has_explicit_origin:
+        return
+    msg = (
+        f"{LLM_ORIGIN_ATTRIBUTION_RULE}: LLM gateway call has neither a session_id in its "
+        "ExecutionFrame nor an explicit caller_tag."
+    )
+    if is_test_mode():
+        raise LLMOriginAttributionError(msg)
+    logging.getLogger(__name__).warning("%s", msg)
+
 
 DEFAULT_STEP_BUDGET = 25
 DEFAULT_TOKEN_BUDGET = 120000
@@ -174,7 +197,6 @@ def record_llm_call_telemetry(
     attempts_used: int,
     resp_str: str,
     err_str: str = "",
-    session_id: str = "",
 ) -> None:
     """Scrubs outbound secrets and inserts a bounded row into llm.db's llm_telemetry table."""
     try:
@@ -187,7 +209,7 @@ def record_llm_call_telemetry(
         safe_prompt = _scrub_secrets((prompt_joined or "")[:4000], secrets_set)
         safe_resp = _scrub_secrets((resp_str or "")[:4000], secrets_set)
         safe_err = _scrub_secrets((err_str or "")[:1000], secrets_set)
-        effective_sid = str(session_id or get_active_telemetry_session_id(ctx.workspace_id) or "").strip()
+        effective_sid = str(get_active_telemetry_session_id(ctx.workspace_id) or "").strip()
         effective_tmid = get_active_telemetry_turn_msg_id(ctx.workspace_id)
         llm_conn = ctx.get_db("llm")
         llm_conn.insert_or_replace("llm_telemetry", {
@@ -232,29 +254,18 @@ def _telemetry_columns(columns: Optional[Sequence[str]]) -> str:
 def select_session_llm_calls(
     ctx,
     session_id: Optional[str],
-    session_min_ts: float = 0.0,
     *,
     columns: Optional[Sequence[str]] = None,
     limit: int = 80,
     newest_first: bool = False,
 ) -> list:
-    """One session's `llm_telemetry` rows: calls tagged with the session, plus untagged calls made since it started.
-
-    The single scoping rule for every telemetry view of a session (the overview table and the export's call details),
-    so another session's calls never appear in this one's telemetry. With no session, the latest calls workspace-wide.
-    """
+    """One session's `llm_telemetry` rows: strictly calls tagged with `session_id`; workspace-wide when `session_id` is None."""
     cols = _telemetry_columns(columns)
     order = "DESC" if newest_first else "ASC"
     safe_limit = max(1, int(limit or 80))
     llm_conn = ctx.get_db("llm")
     if not session_id:
         return llm_conn.execute(f"SELECT {cols} FROM llm_telemetry ORDER BY timestamp {order} LIMIT ?", (safe_limit,)).fetchall()
-    if session_min_ts > 0:
-        return llm_conn.execute(
-            f"SELECT {cols} FROM llm_telemetry WHERE session_id=? OR (COALESCE(session_id, '')='' AND timestamp >= ?) "
-            f"ORDER BY timestamp {order} LIMIT ?",
-            (session_id, session_min_ts - 5.0, safe_limit),
-        ).fetchall()
     return llm_conn.execute(
         f"SELECT {cols} FROM llm_telemetry WHERE session_id=? ORDER BY timestamp {order} LIMIT ?",
         (session_id, safe_limit),
@@ -296,12 +307,12 @@ def compute_session_tier_telemetry(
                 agg_cols + "WHERE session_id = ? GROUP BY tier, provider, model",
                 (str(session_id),),
             ).fetchall()
-        if not rows and since_ts is not None and since_ts > 0:
+        elif since_ts is not None and since_ts > 0:
             rows = llm_conn.execute(
                 agg_cols + "WHERE COALESCE(session_id, '') = '' AND timestamp >= ? GROUP BY tier, provider, model",
                 (float(since_ts),),
             ).fetchall()
-        elif not session_id and since_ts is None:
+        else:
             rows = llm_conn.execute(agg_cols + "GROUP BY tier, provider, model").fetchall()
         for r in rows:
             cnt = int(r["call_cnt"] or 0)

@@ -28,6 +28,7 @@ from .rag_proximity import (
 
 SOFT_TOKEN_CEILING = 12000
 MAX_RAG_FILES_PER_HOP = 15
+GATHER_CONTEXT_SLICE_ORIGIN = "gather.context_slice"
 
 
 def _build_projection_dict(uri: str, requested_lens: str, served_lens: str, text: str, truncated: bool = False, **extra) -> Dict[str, Any]:
@@ -229,6 +230,7 @@ def assemble_context_payload(
             messages=[{"role": "user", "content": f"Select relevant interface references for: {user_message}\nPinned: {clean_edits}"}],
             tier="fast",
             output_schema="context_slice",
+            caller_tag=GATHER_CONTEXT_SLICE_ORIGIN,
             wait=True,
         )
         parsed = res.get("parsed") if isinstance(res, dict) else {}

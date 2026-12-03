@@ -10,6 +10,8 @@ from insetu.core.llm.llm_telemetry import resolve_session_budget_state
 from insetu.core.topology.engine_topology import discover_constitution_files
 from insetu.core.utils_core import InSetuURI
 
+AGENT_COMPACT_HISTORY_ORIGIN = "agent.compact_history"
+
 
 def hydrate_session_payload(
     ctx,
@@ -203,7 +205,7 @@ def compact_session_history(
                     "llm.complete",
                     messages=[{"role": "user", "content": "Condense these conversation turn receipts into a concise architectural summary while preserving key file names, decisions, and [msg_...] reference IDs:\n\n" + cold_digest}],
                     tier="fast",
-                    caller_tag=f"agent:compact_history:{session_id}",
+                    caller_tag=AGENT_COMPACT_HISTORY_ORIGIN,
                     wait=True,
                 )
                 if isinstance(sum_res, dict) and sum_res.get("text"):

@@ -269,17 +269,13 @@ export class InSetuExtBridge extends InSetuElement {
             const activeFiles = bState.getActiveFiles();
             const activeProfileId = window.inSetu?.stores?.Agent?.getState()?.activeProfileId || undefined;
             const curRepairMode = bState.repairMode || 'algorithmic';
+            const submitSessionId = bState.sourceSessionId || null;
             const action = this.api.bindJobAction('bridge/sync', {
-                text: textVal,
-                active_files: activeFiles,
-                dry_run: dryRunActive,
-                repair_mode: curRepairMode,
-                auto_heal: curRepairMode === 'ai_assisted',
-                profile_id: activeProfileId,
+                text: textVal, active_files: activeFiles, dry_run: dryRunActive,
+                repair_mode: curRepairMode, auto_heal: curRepairMode === 'ai_assisted',
+                profile_id: activeProfileId, session_id: submitSessionId || undefined,
                 pinned_repos: Array.from(this.ecosystem.pinnedRepos),
-                resolutions: bState.resolutions || {},
-                ignore_syntax: bypassSandwich,
-                ...overridePayload
+                resolutions: bState.resolutions || {}, ignore_syntax: bypassSandwich, ...overridePayload
             }, {
                 interval: 250,
                 onProgress: (msg) => BridgeStore.setState({ consoleOutput: msg }),
@@ -291,8 +287,8 @@ export class InSetuExtBridge extends InSetuElement {
                         if (!(tel.can_commit && tel.mode === 'live') && tel.healed_cells && Object.keys(tel.healed_cells).length > 0) {
                             BridgeStore.getState().applyHealedCells(tel.healed_cells);
                         } else if (tel.healed_payload && tel.mode === 'dry_run' && tel.can_commit) {
-                            BridgeStore.setState({ cells: [] });
-                            BridgeStore.getState().parseAndAppendCells(tel.healed_payload);
+                            BridgeStore.setState({ cells: [], sourceSessionId: null });
+                            BridgeStore.getState().parseAndAppendCells(tel.healed_payload, { sourceSessionId: submitSessionId });
                             BridgeStore.setState({ viewMode: 'console', telemetry: tel });
                         }
 
@@ -310,7 +306,7 @@ export class InSetuExtBridge extends InSetuElement {
                                 window.inSetu?.stores?.Fs?.getState()?.closeBuffer(`yomama://${curEditId}`);
                             }
                             // Retain console view and telemetry to show the success receipt, but clear the staging cells
-                            BridgeStore.setState({ cells: [], resolutions: {}, editCellId: null, editCellOriginalFile: '' });
+                            BridgeStore.setState({ cells: [], sourceSessionId: null, resolutions: {}, editCellId: null, editCellOriginalFile: '' });
                             if (window.Sutram?.stores?.Layout) {
                                 const layout = window.Sutram.stores.Layout.getState();
                                 layout.closeWindow('bridge:edit-cell');
@@ -376,6 +372,7 @@ export class InSetuExtBridge extends InSetuElement {
             dry_run: false,
             auto_heal: false,
             profile_id: activeProfileId,
+            session_id: bState.sourceSessionId || undefined,
             pinned_repos: Array.from(this.ecosystem.pinnedRepos),
             resolutions: bState.resolutions || {}
         }, {
@@ -385,9 +382,13 @@ export class InSetuExtBridge extends InSetuElement {
                 const resTel = statusData?.artifact;
                 if (resTel && resTel.can_commit && resTel.mode === 'live') {
                     const committedCellIdSet = new Set(cleanCells.map(c => c.id));
-                    BridgeStore.setState(s => ({
-                        cells: (s.cells || []).filter(c => !committedCellIdSet.has(c.id))
-                    }));
+                    BridgeStore.setState(s => {
+                        const remaining = (s.cells || []).filter(c => !committedCellIdSet.has(c.id));
+                        return {
+                            cells: remaining,
+                            sourceSessionId: remaining.length === 0 ? null : s.sourceSessionId
+                        };
+                    });
                     BridgeStore.getState().recomputeOptimisticTelemetry();
                     BridgeStore.getState().fetchHistory();
                     this.setStatus(`✅ Applied ${cleanFiles.size} clean file(s). Remaining failed patches kept in staging.`, 3000);

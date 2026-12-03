@@ -141,7 +141,6 @@ def project_session_msg_lens(
         llm_rows = select_session_llm_calls(
             ctx,
             session_id,
-            _session_ledger.get_session_first_message_ts(ctx, session_id),
             columns=("call_id", "caller_tag", "tier", "model", "status", "attempts", "latency_ms", "prompt_chars", "response_chars", "error_message"),
             limit=80,
         )

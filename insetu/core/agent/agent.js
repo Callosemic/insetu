@@ -165,7 +165,7 @@ export class InSetuCoreAgent extends InSetuElement {
         if (art?.superseded) { this.setStatus('⏪ That turn was rewound before it finished; its reply was dropped.', 3000); return; }
         await AgentStore.getState().fetchSessions();
         await AgentStore.getState().selectSession(sesId);
-        const stagedCount = AgentStore.getState().applyTurnSettlement(art, { clearBridgeFirst: true });
+        const stagedCount = AgentStore.getState().applyTurnSettlement(art, { clearBridgeFirst: true, sourceSessionId: sesId || null });
         if (stagedCount > 0) {
             this.setStatus(`📦 Staged ${stagedCount} patch block(s) in Chat for review.`, 3000);
         }
@@ -400,7 +400,7 @@ export class InSetuCoreAgent extends InSetuElement {
             role: 'assistant',
             raw_text: rawText
         }).catch(() => null);
-        const stagedCount = AgentStore.getState().applyTurnSettlement(res || { unapplied_patches: rawText }, { clearBridgeFirst: false });
+        const stagedCount = AgentStore.getState().applyTurnSettlement(res || { unapplied_patches: rawText }, { clearBridgeFirst: false, sourceSessionId: sesId || null });
         if (res?.quickpack?.base_filename) {
             this._lastQueryQuickpack = res.quickpack;
             this.requestUpdate();

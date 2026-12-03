@@ -19,6 +19,7 @@ from insetu.core.utils_core import InSetuURI, get_repo_path
 ENRICH_BATCH_SIZE = 25
 MAX_ENRICH_BATCHES_PER_REPO = 8
 ENRICH_KEEP = "KEEP"
+CARTOGRAPHER_ENRICH_ORIGIN = "cartographer.enrich"
 ENRICH_SYSTEM_PROMPT = (
     "You maintain the descriptions in a code index. Reply with ONLY a JSON object (no markdown fences) mapping each KEY "
     "to its answer.\n"
@@ -161,6 +162,7 @@ def execute_cartographer_enrich(
                     system=ENRICH_SYSTEM_PROMPT,
                     tier="fast",
                     output_schema="json",
+                    caller_tag=CARTOGRAPHER_ENRICH_ORIGIN,
                     max_retries=2,
                     wait=True,
                 )

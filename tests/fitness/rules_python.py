@@ -319,8 +319,8 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/agent/agent.js": 985,  # Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
     "insetu/core/system/components/ui_system_settings.js": 1845,  # Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
-    "insetu/core/bridge/bridge_vfs.py": 1617,  # Nov 9 (was 1603)
-    "insetu/core/llm/engine_llm.py": 815,  # Nov 16 (was 839): Extracted run_audio_transcription into llm_drivers.py
+    "insetu/core/bridge/bridge_vfs.py": 1586,  # Dec 3 (was 1617)
+    "insetu/core/llm/engine_llm.py": 788,  # Dec 3 (was 815): moved default endpoints/profiles to llm_catalog.py
     "insetu/core/utils_core.py": 1495,  # Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
     "insetu/core/system/system.js": 1439,  # Nov 17 (was 1467): Migrated to AkasaBackendAdapter
@@ -889,10 +889,62 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 f"{name}() outside {', '.join(sorted(homes))}. A change to a protected file goes through the pending-change flow in insetu/core/protected_changes.py, where a person confirms it (S8)."
             )
 
+    def _check_llm_call_origin(self, node):
+        """LLM_CALL_ORIGIN_MANDATE: every llm.complete, llm.decide, and direct record_llm_call_telemetry call must pass a named origin constant (Name, Attribute, or f-string with constant prefix)."""
+        if self.is_test or self.filename in ("rules_python.py", "llm_telemetry.py"):
+            return
+        is_gateway_call = (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "call"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value in ("llm.complete", "llm.decide")
+        )
+        is_direct_record = (
+            self.filename != "engine_llm.py"
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "record_llm_call_telemetry")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "record_llm_call_telemetry")
+            )
+        )
+        if not (is_gateway_call or is_direct_record):
+            return
+        if is_gateway_call and self.filename == "engine_llm.py" and self.current_function_name == "api_llm_decide":
+            return
+        caller_kw = next((kw for kw in node.keywords if kw.arg == "caller_tag"), None)
+        if caller_kw is None:
+            report_violation(
+                "LLM_CALL_ORIGIN_MANDATE",
+                self.filepath,
+                node.lineno,
+                "LLM gateway/telemetry call is missing an explicit 'caller_tag' keyword referencing a named origin constant.",
+            )
+            return
+        def _is_upper_const(expr: ast.AST) -> bool:
+            sym = expr.id if isinstance(expr, ast.Name) else (expr.attr if isinstance(expr, ast.Attribute) else "")
+            return bool(sym and re.fullmatch(r'[A-Z][A-Z0-9_]*', sym))
+
+        val = caller_kw.value
+        is_const_ref = _is_upper_const(val)
+        is_const_prefix_fstr = (
+            isinstance(val, ast.JoinedStr)
+            and bool(val.values)
+            and isinstance(val.values[0], ast.FormattedValue)
+            and _is_upper_const(val.values[0].value)
+        )
+        if not (is_const_ref or is_const_prefix_fstr):
+            report_violation(
+                "LLM_CALL_ORIGIN_MANDATE",
+                self.filepath,
+                node.lineno,
+                "LLM 'caller_tag' must be a named origin constant (Name, Attribute, or f-string with a constant prefix), never a bare string literal.",
+            )
+
     def visit_Call(self, node):
         if not self.is_test:
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
+            self._check_llm_call_origin(node)
             # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_views.py, and session_ledger.py outside session_transaction()
             if (
                 self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_views.py", "session_ledger.py")

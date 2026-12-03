@@ -1,4 +1,4 @@
-import base64, hashlib, json, re, time, traceback, uuid, zlib
+import hashlib, json, re, time, traceback, uuid, zlib
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict, Union
 from insetu.core.sdk import InSetuExtension
 from insetu.core.system.security_io import approve_command
@@ -10,20 +10,23 @@ from .bridge_window import extract_windowed_buffer_context as _extract_windowed_
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
 from .bridge_ast import generate_commit_message_from_ledger
 from insetu.core.prompts.engine_prompts import resolve_prompt_text
-from .bridge_telemetry import build_session_telemetry_zip_bytes, compile_ai_telemetry_context, log_bridge_heal_audit
+from .bridge_telemetry import BRIDGE_HEAL_ORIGIN_PREFIX, build_session_telemetry_zip_payload, compile_ai_telemetry_context, log_bridge_heal_audit, validate_bridge_session_id
 from .bridge_test import run_repo_test_diagnostics
+from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id, telemetry_session_scope
 
 BRIDGE_HEALER_SYSTEM_PROMPT = "You are the inSetu Fast-Tier Yomama Patch Healer. Preceding patches (0 .. n-1) have already been applied to the file buffer provided. Output ONLY the repaired Yomama patch block ('<<<<<<< FILE:' / '<<<<<<< SEARCH' / '=======' / '>>>>>>> REPLACE') that applies cleanly on top of the provided n-1 buffer."
 
 BRIDGE_SCHEMA = {
     "bridge_ledger": {
-        "patch_id": "TEXT PRIMARY KEY", "transaction_id": "TEXT", "repo": "TEXT", "filepath": "TEXT",
+        "patch_id": "TEXT PRIMARY KEY", "transaction_id": "TEXT", "session_id": "TEXT DEFAULT ''",
+        "repo": "TEXT", "filepath": "TEXT",
         "search_block": "TEXT", "replace_block": "TEXT", "post_patch_hash": "TEXT",
         "is_snapshot": "INTEGER DEFAULT 0", "compressed_state": "BLOB", "timestamp": "REAL",
         "ttl_expires_at": "REAL", "patch_count": "INTEGER DEFAULT 1", "chunks_json": "TEXT",
     },
     "bridge_heal_audit": {
-        "heal_id": "TEXT PRIMARY KEY", "timestamp": "REAL", "transaction_id": "TEXT", "filepath": "TEXT",
+        "heal_id": "TEXT PRIMARY KEY", "timestamp": "REAL", "transaction_id": "TEXT",
+        "session_id": "TEXT DEFAULT ''", "filepath": "TEXT",
         "cell_id": "TEXT", "pass_number": "INTEGER DEFAULT 1", "failure_type": "TEXT",
         "original_error": "TEXT", "original_block": "TEXT", "windowed_context_sent": "TEXT",
         "instructions_sent": "TEXT", "healer_raw_output": "TEXT", "healed_block": "TEXT",
@@ -158,10 +161,11 @@ def bridge_revert(ctx):
                 uri = InSetuURI(filepath)
                 repo = uri.repo if uri.repo else (uri.path.partition('/')[0] if '/' in uri.path else "")
                 del_chunks_json = json.dumps([{"type": "delete_file", "search": raw_on_disk, "replace": ""}])
+                active_sid = get_active_telemetry_session_id(ctx.workspace_id)
                 ctx.db.execute('''
-                    INSERT INTO bridge_ledger (patch_id, transaction_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (new_patch_id, new_tx_id, repo, filepath, f"<<<<<<< REVERT DELETE {target['transaction_id']}", "", "", 1, compressed_state, time.time(), time.time() + 172800.0, 1, del_chunks_json))
+                    INSERT INTO bridge_ledger (patch_id, transaction_id, session_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (new_patch_id, new_tx_id, active_sid, repo, filepath, f"<<<<<<< REVERT DELETE {target['transaction_id']}", "", "", 1, compressed_state, time.time(), time.time() + 172800.0, 1, del_chunks_json))
                 vfs.delete(filepath)
                 reverted_count += 1
                 continue
@@ -176,10 +180,11 @@ def bridge_revert(ctx):
             repo = uri.repo if uri.repo else (uri.path.partition('/')[0] if '/' in uri.path else "")
             rev_chunks_json = json.dumps([{"type": "revert", "search": current_on_disk, "replace": content}])
 
+            active_sid = get_active_telemetry_session_id(ctx.workspace_id)
             ctx.db.execute('''
-                INSERT INTO bridge_ledger (patch_id, transaction_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (new_patch_id, new_tx_id, repo, filepath, f"<<<<<<< REVERT TO {target['transaction_id']}", content, post_patch_hash, 1, compressed_state, time.time(), time.time() + 172800.0, 1, rev_chunks_json))
+                INSERT INTO bridge_ledger (patch_id, transaction_id, session_id, repo, filepath, search_block, replace_block, post_patch_hash, is_snapshot, compressed_state, timestamp, ttl_expires_at, patch_count, chunks_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (new_patch_id, new_tx_id, active_sid, repo, filepath, f"<<<<<<< REVERT TO {target['transaction_id']}", content, post_patch_hash, 1, compressed_state, time.time(), time.time() + 172800.0, 1, rev_chunks_json))
 
             vfs.save(filepath, content)
             reverted_count += 1
@@ -193,7 +198,7 @@ class BridgeSyncPayload(TypedDict, total=False):
     text: str; active_files: List[str]; dry_run: bool; pinned_repos: List[str]; allow_deep_search: bool
     ignore_syntax: bool; confirmed_candidates: Dict[str, str]; resolutions: Dict[str, PatchResolution]
     unattended: bool; force: bool; repair_mode: Literal['off', 'algorithmic', 'ai_assisted']
-    auto_heal: bool; max_heal_passes: int; target_cell_id: str; profile_id: str
+    auto_heal: bool; max_heal_passes: int; target_cell_id: str; profile_id: str; session_id: Optional[str]
 @bridge_bp.route('sync', methods=['POST'], request_schema=BridgeSyncPayload, docstring=(
     "Applies modifications to the VFS using the 'Yomama' Patch Protocol.\n\n"
     "The 'text' parameter MUST strictly follow this exact format:\n"
@@ -210,11 +215,15 @@ def bridge_sync(ctx):
     """Receives Yomama payloads from the UI and dispatches the sync."""
     try:
         raw_data = ctx.payload or {}
+        ok_sid, sid_or_err = validate_bridge_session_id(raw_data.get("session_id"))
+        if not ok_sid:
+            return {"error": sid_or_err}, 400
         safe_kwargs = {
             k: v for k, v in raw_data.items()
-            if k not in ("task_name", "coalesce", "job_category", "job_id")
+            if k not in ("task_name", "coalesce", "job_category", "job_id", "session_id")
         }
-        job_id = ctx.jobs.submit("sync_task", coalesce="args", job_category="ui_blocking", **safe_kwargs)
+        with telemetry_session_scope(sid_or_err, workspace_id=ctx.workspace_id):
+            job_id = ctx.jobs.submit("sync_task", coalesce="args", job_category="ui_blocking", **safe_kwargs)
         return {"status": "accepted", "job_id": job_id}, 202
     except Exception as e:
         traceback.print_exc()
@@ -445,15 +454,7 @@ def api_bridge_compile_telemetry(ctx):
 
 @bridge_bp.route('telemetry_zip', methods=['GET', 'POST'], mcp_expose=False, request_schema=BridgeCompileTelemetryPayload, docstring="[sync] Builds a .zip archive containing 00_session_overview.txt and individual turn_<NNN>_dossier.txt files for a session.")
 def api_bridge_telemetry_zip(ctx):
-    data = ctx.payload or {}
-    sid = str(data.get("session_id") or "latest").strip()
-    zip_bytes = build_session_telemetry_zip_bytes(ctx, session_id=data.get("session_id"), limit=int(data.get("limit") or 40))
-    return {
-        "status": "success",
-        "filename": f"session_{sid}_telemetry.zip",
-        "size_bytes": len(zip_bytes),
-        "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
-    }
+    return build_session_telemetry_zip_payload(ctx, ctx.payload)
 
 
 # 3. Background Workers
@@ -666,7 +667,7 @@ def _background_bridge_sync(
                         tier="fast",
                         profile_id=profile_id,
                         output_schema="yomama_patch",
-                        caller_tag=f"bridge:patch_heal:{failure_kind}",
+                        caller_tag=f"{BRIDGE_HEAL_ORIGIN_PREFIX}.{failure_kind}",
                         wait=True,
                     )
                     h_text = h_res.get("text", "") if isinstance(h_res, dict) else str(h_res)
