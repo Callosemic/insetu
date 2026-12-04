@@ -64,20 +64,27 @@ A suite is a folder of JSON files, each `{"cases": [{"name", "input", "expected"
 
 ## Sprints
 
-### Sprint 1: v0.1, built with akasa's move
+### Sprint 0: v0.1, the slice Lane A's Sprint A2.12 needs (decided 2026-12-03)
+Built and released ahead of Sprint 1, for insetu's background test runner, whose contract with a repository is a declared command that writes JUnit XML (insetu needs no kiemma; kiemma is how Callosemic's repositories meet that contract). Departs from decision 4 for this slice only: akasa and insetu adopt it together.
+- [ ] The package, the `pytest11` plugin, `[tool.kiemma]` with two neutral keys, `env` (variables set before collection; insetu sets `AKASA_TEST_MODE`, which answers the test-mode question below for now) and `paths` (directories put on `sys.path`, such as `../akasa`), and the default per-test timeout.
+- [ ] akasa's and insetu's `tests/run_unit_tests.py` as thin pytest wrappers (pytest's `--lf` and `-k` replace the custom ones); insetu's fitness suite as one pytest item in its own `conftest.py`, until the fitness engine.
+- Done when: both suites pass under pytest with the kit and the old runners' test counts; kiemma 0.1.0 is on PyPI.
+- **The report builds on JUnit XML** (decided 2026-12-03): pytest's XML is the per-test record, and the kit's JSON report, when it comes, adds what XML cannot carry (tiers, coverage, mutation survivors) beside it. Comparing two runs belongs to insetu's runner, which every insetu user needs, so the kit has no `compare` command.
+
+### Sprint 1: v0.2, built with akasa's move
 - [ ] Package skeleton, the plugin, settings, tiers, timeouts, the report. **Gemini** builds from this brief; **Claude** reviews.
 - [ ] The fitness engine; port akasa's rules (`KERNEL_RING_DAG_MANDATE`, `KERNEL_TRANSPORT_ISOLATION`, `STRICT_TOP_LEVEL_IMPORTS_MANDATE`, `FORWARDED_HEADER_MEMBRANE`, `CREDENTIALS_STDLIB_ONLY` and the rest) with their examples.
 - [ ] akasa's `conftest.py` with an autouse `reset_state()` fixture.
 - Done when: akasa's full suite passes under pytest with the kit, the test count matches the old runner, every fitness rule has passing examples, and the report is written.
 
-### Sprint 2: v0.2, Axoneme
+### Sprint 2: v0.3, Axoneme
 - [ ] Axoneme's A1 test suite on the kit: its standards as fitness rules, the Morningstar corpus as fixture suites, contract tests as a tier.
 - [ ] Fold in whatever Axoneme needed that akasa did not.
 
-### Sprint 3: v0.3, sutram
+### Sprint 3: v0.4, sutram
 - [ ] sutram's fitness rules and consumer linter on the engine.
 
-### Sprint 4: v0.4, inSetu
+### Sprint 4: v0.5, inSetu
 - [ ] inSetu's runner, fitness rules (whitelists converted to exemptions), parity fixtures as fixture suites, coverage floors and mutation on the pure reducers (the 11-11 test plan's Sprints 3 and 4).
 - Done when: all four repositories use the same kit version; then 1.0.
 
