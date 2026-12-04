@@ -41,7 +41,8 @@ if [ -z "${PYTHONS// /}" ]; then
 fi
 
 extras=""
-[ "$name" = "insetu" ] && extras="[all]"
+[ "$name" = "insetu" ] && extras="[all,test]"
+[ "$name" = "akasa" ] && extras="[test]"
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/callosemic-release-check"
 mkdir -p "$cache_root"
 

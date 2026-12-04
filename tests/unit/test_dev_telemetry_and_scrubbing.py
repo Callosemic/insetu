@@ -9,7 +9,7 @@ from unittest.mock import patch
 from flask import Flask
 
 import akasa
-from akasa.extension import SettingsManager
+from akasa.settings import SettingsManager
 from akasa.workers import _init_worker_schema
 from insetu.core.sdk import reset_kernel_state
 from insetu.extensions.dev import engine_dev as _engine_dev

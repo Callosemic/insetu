@@ -9,12 +9,14 @@ from typing import Optional, List, Dict, Any, Tuple
 from akasa.extension import (
     AkasaExtension,
     ExtensionContext as _BaseExtensionContext,
+    DatabaseWrapper,
+    get_registered_capabilities,
+)
+from akasa.settings import (
     SettingsManager,
     StoreManager,
-    DatabaseWrapper,
     MASKED_SECRET_SENTINEL,
     get_registered_settings_schemas,
-    get_registered_capabilities,
 )
 from akasa.db import (
     get_connection,

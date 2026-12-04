@@ -28,7 +28,7 @@ dependencies = [
     "cryptography>=41.0.0",  # Tier 1 Kernel: Fernet encryption for secrets.json
     "watchdog>=3.0.0",      # Tier 1 VFS: Native filesystem event observer
     "ruamel.yaml>=0.18.0",   # Tier 2 Core: Round-trip YAML frontmatter parser
-    "akasa>=0.12.1,<0.13",    # Tier 1 Kernel: the 0.12 API (0.11's public-origin read-only VFS, ExecutionFrame baggage and BoundedCache, plus is_test_mode() and the _schema_migrations table that Sprint A2.11 needs); 0.12.1 waits for background hooks on reset; bump the upper bound when akasa breaks it
+    "akasa>=0.13.0,<0.14",    # Tier 1 Kernel: 0.13 adds akasa.settings, execute_binary(output_path=...), cancel_immediate_job, and akasa.workers.scratch (Sprint A2.12 Part 1); bump the upper bound when akasa breaks it
 ]
 
 [project.urls]
@@ -71,6 +71,11 @@ update = [
     "python-semantic-release>=9.0.0", # engine_update: Automated versioning
     "build>=1.0.0",                   # engine_update: PEP 517 package building
     "twine>=4.0.0",                   # engine_update: PyPI distribution
+]
+test = [
+    "kiemma==0.1.0",
+    "pytest>=7.0",
+    "pytest-timeout>=2.0",
 ]
 # Full suite target: `pip install insetu[all]`
 all = [
@@ -117,6 +122,16 @@ insetu = [
 "insetu.extensions" = [
     "**/*"
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+
+[tool.kiemma]
+paths = [".", "../akasa"]
+timeout = 60
+
+[tool.kiemma.env]
+AKASA_TEST_MODE = "1"
 
 [tool.semantic_release]
 prerelease_token = "beta"

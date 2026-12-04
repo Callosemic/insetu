@@ -12,7 +12,7 @@ import akasa.db as akasa_db
 from akasa.hooks import hooks as akasa_hooks
 import akasa.utils as akasa_utils
 from akasa.auth import rotate_master_key, _on_security_settings_updated
-from akasa.extension import SettingsManager, _REGISTERED_SETTINGS_SCHEMAS, MASKED_SECRET_SENTINEL
+from akasa.settings import SettingsManager, _REGISTERED_SETTINGS_SCHEMAS, MASKED_SECRET_SENTINEL
 from akasa.utils import load_config, load_json_config, save_json_config
 from akasa.workers import _init_worker_schema
 from insetu.core.sdk import reset_kernel_state

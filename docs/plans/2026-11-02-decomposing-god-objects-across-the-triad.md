@@ -105,11 +105,13 @@ We will extract 3 dedicated modules under `insetu/core/system/` and delete their
 1. **`akasa/workers/__init__.py` (~950 LOC) → Split into 4 cohesive modules:**
    * `akasa/workers/dag.py`: `_prepare_anchored_dag_steps`, `resolve_dag_chain`, `start_dag_chain`, `_merge_state_deltas`, `_dag_coordinators`.
    * `akasa/workers/validation.py`: `_check_type_match`, `validate_worker_kwargs`, `validate_dag_chain_kwargs`, `_callback_specs`.
-   * `akasa/workers/metronome.py`: `_metronome_loop`, `submit_job`, `submit_one_shot_job`, `pause_job`, `resume_job`, `cancel_job`, `sweep_ephemeral_artifacts`.
-   * `akasa/workers/immediate.py`: `submit_immediate_job`, `_execute_immediate_job`, `run_parallel`, `wait_for_jobs`.
+   * `akasa/workers/metronome.py`: `_metronome_loop`, `submit_job`, `submit_one_shot_job`, `pause_job`, `resume_job`, `cancel_job`.
+   * `akasa/workers/immediate.py`: `submit_immediate_job`, `_execute_immediate_job`, `cancel_immediate_job`, `run_parallel`, `wait_for_jobs`.
+   * `akasa/workers/sweep.py`: `sweep_ephemeral_artifacts` and the housekeeping it carries (old finished immediate jobs, old VFS event rows, stale DAG coordinators, week-old corrupt database dumps). Today it lives in `akasa/workers/scratch.py`, added by insetu Sprint A2.12 (akasa 0.13.0), which keeps the job scratch folders, `open_job_output`, `read_file_range` and `register_ephemeral_artifact`.
+   * With the sweep's move: `ephemeral_artifacts` gains a `kind` (file or folder) and checks the workspace's confinement when an artifact is registered, not only when it is used (from A2.12 Part 1's review, 2026-12-04).
    * `akasa/workers/__init__.py`: Clean Ring 1 boundary barrel re-exporting public worker primitives.
 2. **`akasa/extension.py` (~780 LOC) → Split into 3 cohesive modules:**
-   * `akasa/settings.py`: `SettingsManager`, `StoreManager`, `get_registered_settings_schemas`, `_materialize_schema_node`.
+   * `akasa/settings.py`: `SettingsManager`, `StoreManager`, `get_registered_settings_schemas`, `_materialize_schema_node`. **Done** in insetu Sprint A2.12 (akasa 0.13.0); `akasa.extension` re-exports the public names for akasa's published API.
    * `akasa/ipc.py`: `_CAPABILITY_REGISTRY`, `get_registered_capabilities`, `_extract_http_request_payload`, `_marshal_http_return`.
    * `akasa/extension.py`: `AkasaExtension`, `ExtensionContext`, `JobManager`, `DatabaseWrapper` + Ring 1 barrel re-exports.
 
@@ -183,8 +185,8 @@ Each wave is independently executable and verified by the full test and architec
   3. **Module size ratchet (E2):** Record the current line counts of the 15 largest modules across `akasa`, `sutram`, `insetu/core`, and `insetu/extensions` (excluding vendored files) as shrinking ceilings, and fail if any unlisted module exceeds 800 lines.
 
 ### Wave 2 — `akasa` & `sutram` Kernel Decomposition
-* [ ] **2.1** Split `akasa/workers/__init__.py` into `dag.py`, `validation.py`, `metronome.py`, and `immediate.py` (re-exported via `workers/__init__.py`).
-* [ ] **2.2** Split `akasa/extension.py` into `settings.py`, `ipc.py`, and `extension.py`. Run `pytest` in `akasa`.
+* [ ] **2.1** Split `akasa/workers/__init__.py` into `dag.py`, `validation.py`, `metronome.py`, and `immediate.py` (re-exported via `workers/__init__.py`), move `sweep_ephemeral_artifacts` out of `workers/scratch.py` into `workers/sweep.py`, and give `ephemeral_artifacts` its `kind` column and registration-time confinement (section 3.1). `workers/__init__.py` is at 1198 of its 1200-line ceiling after A2.12 (2026-12-04).
+* [ ] **2.2** Split `akasa/extension.py` into `settings.py`, `ipc.py`, and `extension.py`. Run `pytest` in `akasa`. *`settings.py` done in insetu Sprint A2.12 (akasa 0.13.0, `extension.py` down to 922 lines); `ipc.py` remains.*
 * [ ] **2.3** Split `sutram/sutram/js/primitives.js` (`chassis_adapter.js`, `settings_engine.js`, `action_broker.js`, `composites.js`) and `sutram/sutram/js/sutram_sdk.js` (`store_kernel.js`, `layout_store.js`), and remove/lower the `sutram/sutram/js/primitives.js` and `sutram/sutram/js/sutram_sdk.js` entries in `insetu/tests/fitness/rules_python.py` (`MODULE_LINE_RATCHET`) below `< 800` lines each in the same commit.
 * [ ] **2.4** Add `<yenvui-progress-bar>` / `<sutram-progress-bar>` and `<sutram-auth-gate>`, move inline `style="..."` attributes on internal HTML tags in `app_shell.js` and `primitives.js` into `static styles` (locked by an `INTERNAL_SUTRAM_INLINE_STYLE_RATCHET` rule in `sutram/tests/fitness/rules_sutram.py`), and strip the remaining inline `style="..."` leaks from `offline_ui.js`, `fs.js`, and `system.js`. Run `sutram` tests, then release/vendor `sutram`.
 * [ ] **2.5** Split `akasa/context.py` (796 of 800 lines after insetu Sprint A2.11, reached by putting `is_test_mode()` on one line): it keeps only Ring-0 execution context (the frame, `is_test_mode()`, process and file primitives); template interpolation, DAG wavefronts and the tree helpers move to a sibling Ring-0 module (`akasa/templates.py` or `akasa/dag.py`), with no re-export shims, and its ceiling is lowered in the same commit. Needs an akasa release. (From Sprint A2.11's review, 2026-12-03.)

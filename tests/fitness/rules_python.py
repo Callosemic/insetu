@@ -341,7 +341,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer
     "sutram/sutram/js/app_shell.js": 1549,  # U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
     "akasa/akasa/vfs.py": 1119,  # Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
-    "akasa/akasa/extension.py": 1223,
+    "akasa/akasa/extension.py": 922,
     "akasa/akasa/workers/__init__.py": 1200,
     "sutram/sutram/js/offline.js": 1058,  # Nov 18 (was 1018): adapter routing and bounded shell sync; split the app-shell vault into its own module
 }
@@ -1396,6 +1396,13 @@ class BackendFitnessVisitor(ast.NodeVisitor):
     def visit_Import(self, node):
         self._check_sqlite_import(node)
         for alias in node.names:
+            if not self.is_test and (alias.name == 'kiemma' or alias.name.startswith('kiemma.')):
+                report_violation(
+                    "KIEMMA_IMPORT_ISOLATION",
+                    self.filepath,
+                    node.lineno,
+                    f"Production code in insetu must never import test kit '{alias.name}'."
+                )
             if not self.is_test and not self.is_membrane_whitelisted and (alias.name == 'akasa' or alias.name.startswith('akasa.')):
                 report_violation(
                     "AKASA_MEMBRANE_ISOLATION",
@@ -1652,6 +1659,13 @@ class BackendFitnessVisitor(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node):
         self._check_sqlite_import(node)
+        if not self.is_test and node.module and (node.module == 'kiemma' or node.module.startswith('kiemma.')):
+            report_violation(
+                "KIEMMA_IMPORT_ISOLATION",
+                self.filepath,
+                node.lineno,
+                f"Production code in insetu must never import test kit '{node.module}'."
+            )
         if node.module == "insetu.core.sdk" and self.rel_posix in SDK_BARREL_LEAF_FILES:
             for alias in node.names:
                 if alias.name in SDK_BARREL_LAZY_REEXPORTS:

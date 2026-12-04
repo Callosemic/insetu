@@ -120,7 +120,7 @@ jobs:
 
           python -m pip install --upgrade pip
           # insetu first: in pinned mode this pulls akasa from PyPI exactly as a user's install would.
-          pip install -e "$STACK/insetu[all]"
+          pip install -e "$STACK/insetu[all,test]"
 
           if [ "$TRIGGER_REPO" = akasa ] || [ "$MODE" = main ]; then
             akasa_ref="$(resolve akasa)"; checkout akasa "$akasa_ref"

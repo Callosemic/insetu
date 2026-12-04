@@ -1569,6 +1569,11 @@ insetu/
 │   ├── vendor_zustand.sh           # Local esbuild vendorization script for Zustand modules.
 │   └── x-ray-dom-nodes-and-events.js # DOM node and event listener X-Ray diagnostic tool.
 └── tests/                          # Automated testing suite.
+    ├── conftest.py                 # 1b stub for insetu's pytest conftest collecting the fitness suite as one pytest item scoped to pytest's rootdir.
+    │   ├── def pytest_addoption(parser) # [comment required]
+    │   ├── class FitnessItem(pytest.Item) # [stale?] 1b stub: runs the fitness suite against config.rootpath (reports no violations yet).
+    │   ├── class FitnessFile(pytest.File) # Virtual pytest.File parent giving FitnessItem the canonical node id tests/fitness_functions.py::fitness.
+    │   └── def pytest_collection_modifyitems(session, config, items) # [comment required]
     ├── fitness/                    # The AST and Regex architectural linter rules.
     │   ├── __init__.py             # Module initialization.
     │   │   └── def run_all()       # Executes all registered sanity and fitness checks for the project codebase.
@@ -1621,7 +1626,7 @@ insetu/
     │       ├── def over_budget(measured, budget) # One line per budgeted part that ran over, or that the app no longer reports (so a budget cannot go quiet).
     │       ├── def run_check(check, fetch_path) # Warms a check up, samples it, and returns (medians, the parts over budget).
     │       └── def main(argv)      # Measures system response times against budgets defined in JSON, reporting status for each check.
-    ├── run_unit_tests.py           # Master CLI runner for behavioral unit and integration test suite.
+    ├── run_unit_tests.py           # Thin pytest wrapper for the inSetu unit and fitness test suite.
     └── unit/                       # Dynamic behavioral unit and integration test suite.
         ├── __init__.py             # Module initialization.
         ├── js_loader.mjs           # Zero-dependency Node.js ESM loader and minimal browser environment shim for inSetu unit tests.
@@ -1739,6 +1744,10 @@ insetu/
         │   └── class TestProtectedWriteChokepoint(unittest.TestCase) # [stale?] PROTECTED_WRITE_CHOKEPOINT: only the two homes write past the guard or set the policy.
         ├── test_publish_extension.py # Unit tests for document publishing compilation and ephemeral wordcount macro stripping.
         │   └── class TestPublishExtension(unittest.TestCase) # [comment required]
+        ├── test_pytest_adoption.py # Row 1.8 wrapper-parity guards, Row 1.9 fitness pytest item, and Row 1.10 KIEMMA_IMPORT_ISOLATION.
+        │   ├── class TestWrapperCliParityGuards(unittest.TestCase) # Row 1.8: verifies pytest wrapper CLI flags (--lf/--failed/--last-failed, -q, -k, positional, --no-fitness, unit-only).
+        │   ├── class TestFitnessPytestItem(unittest.TestCase) # Row 1.9: insetu's fitness suite runs as one pytest item scoped to pytest's rootdir and reports RULE-ID path:line message.
+        │   └── class TestKiemmaImportIsolation(unittest.TestCase) # Row 1.10: production code in insetu must never import kiemma (any import form).
         ├── test_python_version_floor_rule.py # Checks the Python version floor rule: the f-string forms only Python 3.12 accepts, newer-only statements and standard-library names, guarded...
         │   └── class TestPythonVersionFloorRule(unittest.TestCase) # PYTHON_VERSION_FLOOR finds newer-only syntax and standard-library names from any Python version.
         ├── test_recovery_path.py   # Test the smoke tests, the last-good lifeboat and credential store, the panic fallback and auth rotate
