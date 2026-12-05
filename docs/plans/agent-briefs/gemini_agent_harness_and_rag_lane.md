@@ -342,6 +342,7 @@ The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 
 - Declared runner kind in `testing.md` instead of `is_py_runner` substring matching (`pytest`/`python`/`run_unit_tests`): deferred until non-Python selection patterns are added.
 - Drop legacy uppercase `TestStatus` literals (`PASSED`/`FAILED`/`ERROR`/`SKIPPED`) from `diagnostics.py`: deferred to the diagnostics schema move into `insetu/core/testing/`.
 - Add `--deselect`, `--confcutdir`, `--ignore-glob`, and `--import-mode` to `kiemma/tests/run_unit_tests.py`'s option table: deferred to the shared test kit plan's wrapper cleanup (with today's callers, an unlisted option only leaves a path unresolved).
+- akasa `_run_with_tree_timeout`: when `on_spawn` raises, the child's tree is killed but `proc.wait()` is not called and `capture_output` pipes are left to garbage collection; add a bounded wait and close the pipes there (not by moving `on_spawn` inside `with proc:`, whose exit waits for the child). Deferred: a brief zombie or descriptor lag on an error path, found at the A2.12 session close; lands with the next akasa change.
 
 ### Sprint A2.8: Polyglot Step-State Reduction (`EpistemicMode` $\times$ `Scope` $\times$ `ActiveDomains`), `<<<<<<< ASK_USER` Decision Probes & Post-Plan Transitions
 *(Implements `docs/models/agent_orchestrator_and_rag.md` §4.1–4.3, §7.3, §13.5 and `2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md` Sprint 6.)*
