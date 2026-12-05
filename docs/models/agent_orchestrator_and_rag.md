@@ -127,7 +127,7 @@ $$\text{StepState}(T_k) = \bigl(\text{EpistemicMode},\; \text{Scope},\; \text{Ac
    - **`explore` (`ORIENT` / `SCOUT`):** Inspect structural outlines (`outline_root`), read candidate specs, or pause for `QUERY_CONTEXT` / `ASK_USER` disambiguation.
    - **`plan` (`ARCHITECT`):** Synthesize, split, or refine `meta.active_plan` (`TASK_MANAGE` or `PlanDocument`).
    - **`edit` (`EXECUTE`):** Mutate the step's scoped target artifacts via Yomama blocks (`SEARCH/REPLACE`, `TEXTEDIT`, `JSON_PATCH`, `RELOCATE`, `RENAME`).
-   - **`verify` (`TEST` / `SENSOR`):** Execute deterministic domain sensors (`bridge.test`, `fitness_functions`, `mddb.audit_upkeep`) and repair failures.
+   - **`verify` (`TEST` / `SENSOR`):** Execute deterministic domain sensors (`testing.run`, `fitness_functions`, `mddb.audit_upkeep`) and repair failures.
    - **`audit` (`REVIEW` / `CRITIQUE`):** Inspect cumulative diffs (`lens: "diff"`) + deterministic sensor telemetry + `governance` standards to identify bugs, drift, or technical/editorial debt (appending remediation tasks `T_{n+1}` via `TASK_MANAGE` or proposing options via `ASK_USER`).
    - **`explain` (`SYNTHESIZE` / `STATUS` / `HORIZON`):** Read-only architectural walkthroughs, progress matrices comparing `[x] T1..TN` against the governing brief, or *"what's next?"* horizon discovery.
 
@@ -144,7 +144,7 @@ $$\text{StepState}(T_k) = \bigl(\text{EpistemicMode},\; \text{Scope},\; \text{Ac
 
 4. **Axis 3 — Artifact-Driven Domain Craft Projection (`ActiveDomains(B_data)`):**
    Rather than hardcoding code-specific instructions into routine skeletons, `compile_llm_node_request` inspects the URI schemes and file types actually mounted in `Bucket 4: data` for the current step and projects only the matching **Domain Craft Lenses** into `Bucket 6: prompt` (and runs only the matching deterministic sensors in `Bucket 5: telemetry`):
-   - **Code Targets (`.py`, `.js`, `.ts`, `.rs`) in `data`:** Projects AST `SEARCH/REPLACE` & `RELOCATE`/`RENAME` rules, `MODULE_SIZE_RATCHET` / fitness invariants, and pairs edits with `bridge.test` + Tree-Sitter syntax gates.
+   - **Code Targets (`.py`, `.js`, `.ts`, `.rs`) in `data`:** Projects AST `SEARCH/REPLACE` & `RELOCATE`/`RENAME` rules, `MODULE_SIZE_RATCHET` / fitness invariants, and pairs edits with `testing.run` + Tree-Sitter syntax gates.
    - **Two-Axis `md-db` Targets (`mddb://` or managed `.md` records) in `data`:** Projects `JSON_PATCH` frontmatter/sub-record rules, the Bounded 2-Level Folder Law, `allowed_children` & `ur:` attestation invariants, and pairs edits with `ctx.mddb.audit_upkeep`.
    - **Prose / Documentation Targets (`.md`, `.txt`, `.typ`) in `data`:** Projects inline `TEXTEDIT` (`{{-del}}{{+ins}}`) and section `SEARCH/REPLACE` rules, heading hierarchy & `[link]`/`[[wikilink]]`/`[@citation]` integrity checks, and voice/tone directives.
    - **Polyglot Steps (Multiple Domains in `data`):** Composes the active domain lenses for each target type present in the step's working set.
@@ -152,7 +152,7 @@ $$\text{StepState}(T_k) = \bigl(\text{EpistemicMode},\; \text{Scope},\; \text{Ac
    When all tasks `T1..TN` in `meta.active_plan` reach `completed: True` (`active_task_id: None`), the working set is sitting on only the final step `TN`'s targets. Subsequent turns therefore transition `meta.active_plan` and `data` based on the user's post-plan intent:
    - **Post-Plan Audit & Self-Review (*"review your work and check for bugs and technical debt"* / `/audit`):**
      - Rather than reviewing only `TN`'s files or re-mounting all `T1..TN` files at full text cost, the harness collects the union of all `transaction_id`s recorded across `T1..TN` (`plan.transaction_ids`) and mounts the **cumulative turn diff (`bridge.turn_diff` / `lens: "diff"`)** alongside `full`/`slice` projections of every file modified across the entire plan.
-     - An upstream deterministic sensor pass (`bridge.test` / fitness ratchets / `topology.audit_upkeep`) populates `Bucket 5: telemetry` with any test or ratchet violations across the touched repositories.
+     - An upstream deterministic sensor pass (`testing.run` / fitness ratchets / `topology.audit_upkeep`) populates `Bucket 5: telemetry` with any test or ratchet violations across the touched repositories.
      - If defects or tech-debt items are found, the thinking model appends remediation tasks (`ADD: T5 | ...`) via `<<<<<<< TASK_MANAGE` and emits the repair patches immediately.
    - **Next-Horizon Discovery (*"what's next?"* /New Multi-Step Request):**
      - Projects the completed plan for one turn as a compact `[COMPLETED PLAN RECEIPT]` in `Bucket 3: meta`, inspects any remaining unchecked sections in the attached `global_files` brief/plan (`docs/plans/*.md`) and active workspace Tracker/notices, and either proposes the next plan via `<<<<<<< ASK_USER` (`single_choice` horizon options) or replaces the completed ephemeral plan with the newly requested `T1..TM` plan.
@@ -180,13 +180,13 @@ $$\text{StepState}(T_k) = \bigl(\text{EpistemicMode},\; \text{Scope},\; \text{Ac
 
 ## 6. Self-Contained Healing Loops (Epistemic Reconciliation)
 
-Outputs from `llm` nodes are treated as **hypotheses** until ratified by a deterministic `exec` sensor (`topology`, `bridge.sync`, or `bridge.test`). Whenever a hypothesis meets a physical system boundary, reconciliation occurs through a **self-contained healing loop**:
+Outputs from `llm` nodes are treated as **hypotheses** until ratified by a deterministic `exec` sensor (`topology`, `bridge.sync`, or `testing.run`). Whenever a hypothesis meets a physical system boundary, reconciliation occurs through a **self-contained healing loop**:
 
 1. **Topological Reconciliation:** Candidate file URIs proposed by an LLM scout are clamped against `topology_ledger` (`clamp_uris_to_topology`) before entering `data`.
 2. **Syntactic, Anchor & Out-of-Band Collision Reconciliation (Yomama Bridge Loop):**
   - Proposed patch blocks are evaluated in canonical order (`0 .. n`) in memory (`bridge.sync`). If patch `n` fails to anchor or introduces an AST syntax error, an isolated healing loop runs with `[data.pre_buffer_n_minus_1, telemetry.syntax_or_anchor_error, prompt.failed_block_n]` and substitutes the repaired block in-place at index `n`.
   - **Out-of-Band Edit Guard (`snapshot_sha256`):** When `data` mounts a file, the envelope records its `LIVE` disk hash (`snapshot_sha256`). If the developer manually edits and saves the file while an `llm` node is mid-inference, `bridge.sync` detects the hash divergence prior to disk flush, attempts a non-overlapping 3-way rebase against the new `LIVE` state, and—if the modified lines collide—holds the patch in `VIRTUAL` (`diff:live..virtual`) for human review rather than clobbering the out-of-band edit.
-3. **Behavioral Reconciliation (Test Diagnostic Loop):** Once patches pass syntax verification, `bridge.test` executes the repository's test suite and writes structured failures (`TestDiagnosticSchema`) into `telemetry`. If `telemetry` reports failures, a bounded convergence loop (`type: loop`) projects `[data.modified_files, telemetry.test_failures]` to repair the regression or atomically rolls back the transaction via `bridge.revert`.
+3. **Behavioral Reconciliation (Test Diagnostic Loop):** Once patches pass syntax verification, `testing.run` executes the repository's approved test command and writes structured failures (`TestDiagnosticSchema`) into `telemetry`. If `telemetry` reports failures, a bounded convergence loop (`type: loop`) projects `[data.modified_files, telemetry.test_failures]` to repair the regression or atomically rolls back the transaction via `bridge.revert`. Until P18 stages agent writes, routines call `testing.request` (a person starts the run from the test run card) and strict rollback is refused before commit.
 
 ---
 
@@ -195,7 +195,7 @@ Outputs from `llm` nodes are treated as **hypotheses** until ratified by a deter
 1. **Everything Deterministic Is a Routine Step (`type: exec`) & No-Intervention Paths:**
     - Any deterministic sequence of operations in `inSetu` exposed as a capability (scouting relevant tests for a diff, auditing symbol drift, assembling blast-radius slices, running tests, committing patches, or executing `git.commit` / `git.push` at a milestone sink) must be composable as standard `type: exec` nodes within a Routine DAG.
     - `exec` nodes execute in-process prior to or between `llm` nodes, reading from and mutating the 6 canonical buckets deterministically.
-    - **Declarative Intervention Policy & `/yolo` Mode (`intervention: yolo | none | on_failure | review`):** Routines may declare no-intervention default execution paths—or be invoked under `/yolo` mode—where all manual staging and confirmation gates are bypassed. Provided deterministic gates (`bridge.sync` anchor/syntax verification, `snapshot_sha256` collision check, and `bridge.test` exit code `0`) pass, or heal within bounded convergence loops, the DAG advances straight through disk flush and commit/push sink nodes without human intervention.
+    - **Declarative Intervention Policy & `/yolo` Mode (`intervention: yolo | none | on_failure | review`):** Routines may declare no-intervention default execution paths—or be invoked under `/yolo` mode—where all manual staging and confirmation gates are bypassed. Provided deterministic gates (`bridge.sync` anchor/syntax verification, `snapshot_sha256` collision check, and `testing.run` status `passed`) pass, or heal within bounded convergence loops, the DAG advances straight through disk flush and commit/push sink nodes without human intervention.
 
 2. **Frontmatter `includes:` Are Initial Envelope Seeds (No Prebuilt Workflow Contexts):**
     - A Routine's frontmatter `includes:` list is strictly a declarative seed list that populates the initial buckets (`governance`, `hierarchy`, `meta`, `data`) when the Routine is invoked.
@@ -393,8 +393,8 @@ Routines support bounded autonomous iteration (`max_iterations: M`, `until: "<co
 
 ### 12.1 The Two Loop Scales
 1. **Inner Tactical Convergence Loops (e.g., `max_iterations: 5` — Test & Lint Clearing):**
-  - **Objective:** Drive a concrete empirical sensor in `telemetry` to zero errors (`until: "{{ telemetry.test_diagnostics.exit_code }} == 0"`).
-  - **Cycle:** `exec (bridge.test)` $\rightarrow$ `llm (triage_and_fix)` $\rightarrow$ `exec (bridge.sync)` $\rightarrow$ repeat until `exit_code == 0` or `iteration == 5`.
+  - **Objective:** Drive a concrete empirical sensor in `telemetry` to zero errors (`until: "{{ telemetry.test_diagnostics.status }} == 'passed'"`).
+  - **Cycle:** `exec (testing.request)` $\rightarrow$ `llm (triage_and_fix)` $\rightarrow$ `exec (bridge.sync)` $\rightarrow$ repeat until `status == 'passed'` or `iteration == 5`. Until P18, `testing.run` is banned in routines, so each pass waits for a person to start the requested run.
 2. **Outer Strategic Execution Loops (e.g., `max_iterations: 20` — Plan $\rightarrow$ Execute $\rightarrow$ Test):**
   - **Objective:** Autonomously step through a multi-task architectural plan (`meta.active_plan`) until all tasks are complete (`until: "{{ meta.active_plan.unchecked_count }} == 0"`).
   - **Cycle:** On iteration $k$, a deterministic cursor selects the next unchecked task `- [ ] [S1.T_k]` from `meta.active_plan`, rotates the `data` bucket to mount that task's `targets` (`full` lens), blast-radius interfaces (`slice` lens), and `test_contract` (`full` lens), executes the edit and inner test verification, marks `[x] [S1.T_k] (tx_...)` in `meta.active_plan`, and advances to iteration $k+1$.
@@ -421,7 +421,7 @@ While predictable pipeline stages (`bridge.sync`, test gates, upfront RAG scouti
 1. **Declarative Capability Whitelisting (`capabilities:`):**
   - **Default Read-Only Probes:** Every `llm` node (unless `max_probes: 0`) automatically possesses read-only epistemic probe authority to fetch/promote `vfs://` resource lenses (`full`, `slice`, `diff`, `outline`), slice AST symbols (`cartographer.extract`), and search workspace text (`fs.search`).
   - **Scoped Node Grants:** A node may declare `capabilities: ["<ext>.<verb>", ...]` (or namespace wildcards such as `tracker.*`) to grant the LLM permission to invoke specific registered capabilities during that step.
-  - **Hard Security Ceiling (Tier 0 Guardrail):** Capabilities in `ROUTINE_BANNED_CAPABILITIES` (`dev.exec`, `bridge.test.approve`, `preview.open_lan`, `system.extensions.workspace.approve`, etc.) and routes with `mcp_expose=False` can **never** be granted to or invoked by an `llm` node. In read-only modes (`/ask`), grants are further clamped to `READ_ONLY_MODE_ALLOWED_CAPABILITIES`. All source code file modifications must still flow through Yomama `FILE:` patch blocks into `bridge.sync`.
+  - **Hard Security Ceiling (Tier 0 Guardrail):** Capabilities in `ROUTINE_BANNED_CAPABILITIES` (`dev.exec`, `testing.approve`, `testing.run`, `preview.open_lan`, `system.extensions.workspace.approve`, etc.) and routes with `mcp_expose=False` can **never** be granted to or invoked by an `llm` node. In read-only modes (`/ask`), grants are further clamped to `READ_ONLY_MODE_ALLOWED_CAPABILITIES`. All source code file modifications must still flow through Yomama `FILE:` patch blocks into `bridge.sync`.
 
 2. **JIT Schema Projection into the `prompt` Bucket:**
   - For each capability granted to an `llm` node, the prompt compiler inspects `get_registered_capabilities()` and projects the route's docstring and `TypedDict` request schema (`typeddict_to_openapi`) into the node's `prompt` bucket.

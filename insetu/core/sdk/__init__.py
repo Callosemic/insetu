@@ -131,12 +131,13 @@ from akasa.vfs import (
     three_way_merge_text,
     has_pending_vfs_write,
 )
-from akasa.workers import ChainStepSchema, ChainStepArtifact, resolve_dag_chain, run_parallel
+from akasa.process import JobCancelledError
+from akasa.workers import ChainStepSchema, ChainStepArtifact, cancel_immediate_job, resolve_dag_chain, run_parallel
+from akasa.workers.scratch import create_scratch_dir, open_job_output, read_file_range, register_ephemeral_artifact, remove_scratch_dir, write_scratch_files
 
 CORE_MODULES_TUPLE = (
-    "bridge", "gather", "cartographer", "config", "editor", "fs",
-    "system", "workers", "auth", "security", "topology", "offline",
-    "llm", "agent", "prompts", "mcp", "remote"
+    "bridge", "gather", "cartographer", "config", "editor", "fs", "system", "workers", "auth",
+    "security", "topology", "offline", "llm", "agent", "prompts", "mcp", "remote", "testing",
 )
 
 configure_kernel = _akasa.configure
@@ -160,6 +161,8 @@ INSETU_PROTECTED_VFS_TARGETS = (
     (".insetu-data/settings.local", "agent.md"),
     (".insetu/data/settings", "agent.md"),
     (".insetu/data/settings/.templates/user", "agent.md"),
+    ("", "conftest.py"), ("tests", "run_unit_tests.py"), ("", "pyproject.toml"),
+    (".insetu-data/settings", "testing.md"), (".insetu-data/settings.local", "testing.md"),
 ) + tuple((".insetu", name) for name in INSETU_CONTROL_STORE_NAMES)
 
 _REGISTERED_EXTENSION_INSTANCES: List["InSetuExtension"] = []
@@ -239,7 +242,6 @@ _SECURITY_IO_REEXPORTS = frozenset({
     "revoke_workspace_extension",
     "get_workspace_extension_approvals",
     "is_command_approved",
-    "is_test_command_approved",
     "get_approved_commands",
     "is_secret_env_name",
     "get_child_env_passthrough",
@@ -738,7 +740,7 @@ class InSetuExtension(AkasaExtension):
 ROUTE_RISK_LABELS = frozenset({"", "ui_only", "exec", "read"})
 _DYNAMIC_ROUTINE_BANNED_CAPABILITIES: set = {
     "dev.exec", "fs.download_zip", "topology.clean_conflicts",
-    "bridge.test.approve", "preview.approve_command",
+    "testing.approve", "testing.run", "preview.approve_command",
     "system.directives.accept", "system.directives.revoke", "system.directives.save",
     "preview.open_lan", "dev.sql.query", "system.reboot", "system.panic", "system.workspaces.delete",
     "system.extensions.install_deps", "system.extensions.workspace.approve", "system.extensions.workspace.revoke",
@@ -751,7 +753,7 @@ _DYNAMIC_READ_ONLY_SAFE_CAPABILITIES: set = {
     "topology.overview", "topology.landmarks", "topology.verify_plan_targets", "topology.audit_upkeep",
     "context.assemble", "gather.context.assemble", "gather.context.query", "gather.pack_selection",
     "cartographer.extract", "cartographer.verify_plan_targets",
-    "agent.resolve_test_command", "fs.fetch", "fs.exists", "fs.git_diff", "fs.search",
+    "fs.fetch", "fs.exists", "fs.git_diff", "fs.search",
     "git.compile_diffs", "git.list_dirty_diff_buckets", "prompts.resolve", "bridge.turn_diff",
     "bridge.commit_message", "bridge.compile_telemetry",
 }

@@ -58,10 +58,6 @@ from .routine_loader import (
     save_routine_definition_payload as _save_routine_definition_payload,
 )
 from insetu.core.agent.routine_check import attach_routine_problems, forget_routine_problems
-from insetu.core.bridge.bridge_test import (
-    resolve_test_command_payload as _resolve_test_command_payload,
-    run_repo_test_diagnostics,
-)
 from insetu.core.gather.context_assemble import discover_constitution_files
 from insetu.core.step_timer import StepTimer
 from .orchestrator import execute_declarative_routine
@@ -77,14 +73,14 @@ AGENT_SETTINGS_SCHEMA = [
         "description": "Single switch governing whether RAG scouting, rolling history compaction, and Yomama patch repair use 0-token deterministic algorithms or Fast-tier LLM assistance."
     },
     {
-        "id": "run_tests_on_code", "label": "Run Diagnostic Test Gate After /code Commits",
+        "id": "run_tests_on_code", "label": "Request Test Run After Live-Writing Routine Commits",
         "type": "boolean", "scope": "workspace", "default": False,
-        "description": "Automatically runs bridge.test (JUnit XML + fallback) after syntax-valid /code commits."
+        "description": "Requests a test run (testing.request) after live-writing routine commits; applies only to routines that write live until P18."
     },
     {
-        "id": "strict_test_enforcement", "label": "Strict Test Gate Enforcement (Rollback on Test Failure)",
+        "id": "strict_test_enforcement", "label": "Strict Test Gate Enforcement (Refused Until P18)",
         "type": "boolean", "scope": "workspace", "default": False,
-        "description": "When enabled, failing unit tests trigger up to 2 self-heal retries before rolling back to the zlib snapshot. Prose agent directives live in the Markdown body of agent.md across user, workspace, and repository tiers."
+        "description": "Refuses live routine commits before writing until P18 enables agent-started test runs."
     },
     {
         "id": "budget_limit_usd", "label": "Initial Session Budget Checkpoint ($X_0 in USD)",
@@ -244,31 +240,7 @@ def api_ensure_plan_file(ctx):
     return _ensure_plan_file_payload(ctx, ctx.payload or {})
 
 
-ResolveTestCommandPayload = TypedDict("ResolveTestCommandPayload", {"repo": Optional[str], "target": Optional[str]}, total=False)
-@agent_bp.route('resolve_test_command', methods=['GET', 'POST'], request_schema=ResolveTestCommandPayload, docstring="[sync] Inspects workspace repository configuration files to determine the appropriate test runner command.")
-def api_resolve_test_command(ctx):
-    return _resolve_test_command_payload(ctx, ctx.payload or {})
-AgentRunTestPayload = TypedDict("AgentRunTestPayload", {"repo": Optional[str], "command": Optional[str], "target": Optional[str], "timeout": Optional[int]}, total=False)
 
-
-@agent_bp.route('run_test', methods=['POST'], request_schema=AgentRunTestPayload, docstring="[sync] Executes an approved repository test command via the unified bridge test runner and slices failures for triage.")
-def api_agent_run_test(ctx):
-    data = ctx.payload or {}
-    repos = [r.get("repo_dir") for r in ctx.config.get("target_repos", []) if r.get("repo_dir")]
-    repo = str(data.get("repo") or (repos[0] if repos else "")).strip()
-    target_str = str(data.get("target") or "").strip()
-    target_files = [target_str] if target_str else None
-    diag_res = run_repo_test_diagnostics(
-        ctx,
-        repo=repo,
-        command_override=data.get("command"),
-        target_files=target_files,
-        timeout=max(1, min(int(data.get("timeout") or 120), 120)),
-    )
-    if diag_res.get("status") == "needs_approval":
-        return diag_res, 403
-    norm_status = "passed" if diag_res.get("exit_code") == 0 else "failed"
-    return {**diag_res, "status": norm_status}
 
 @agent_bp.route('sessions', methods=['GET'], docstring="[sync] Retrieves lightweight metadata for all chat sessions in the active workspace.")
 def get_sessions(ctx):

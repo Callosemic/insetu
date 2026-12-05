@@ -67,7 +67,7 @@ nodes:
       repo: "{{ inputs.repo }}"
   - id: verify_test_suite
     type: exec
-    capability: agent.run_test
+    capability: testing.request
     parents:
       - verify_updated_symbols
     order: 70

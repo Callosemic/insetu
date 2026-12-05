@@ -10,6 +10,7 @@ import shutil
 import json
 from pathlib import Path
 from typing import TypedDict, Optional
+from insetu.core.protected_changes import save_from_ui_tool_or_raise
 from insetu.core.sdk import InSetuExtension, child_env, execute_binary, fetch_url, get_repo_path
 from insetu.extensions.git.engine_git import execute_git
 # Declarative schema for Semantic Release parameters
@@ -84,6 +85,11 @@ class UpdateRepoPayload(TypedDict):
 class UpdatePreviewBumpPayload(TypedDict, total=False):
     repo: str
     prerelease: Optional[bool]
+def _save_pyproject(ctx, logical_pyproject: str, content: str) -> None:
+    save_from_ui_tool_or_raise(ctx.workspace_id, logical_pyproject, content, source="update")
+    ctx.sync_vfs_barrier()
+
+
 def _get_valid_repo_path(ctx, repo):
     """Helper to resolve and validate physical repository boundaries."""
     repo_path = get_repo_path(repo, ctx.workspace_id)
@@ -706,8 +712,7 @@ def _background_update_toml_config(
             new_content = re.sub(r'^vcs_release\s*=\s*(true|false)', f'vcs_release = {vcs_str}', new_content, flags=re.MULTILINE | re.IGNORECASE)
         else:
             new_content = re.sub(r'(\[tool\.semantic_release\])', r'\1\nvcs_release = ' + vcs_str, new_content)
-    ctx.vfs.save(logical_pyproject, new_content)
-    ctx.sync_vfs_barrier()
+    _save_pyproject(ctx, logical_pyproject, new_content)
 
     execute_git(repo_path, ['add', 'pyproject.toml'], check=False)
     status_res = execute_git(repo_path, ['status', '--porcelain', 'pyproject.toml'], check=False)
@@ -797,9 +802,7 @@ def _background_force_version(ctx, repo: str, new_version: str):
         raise ValueError("pyproject.toml not found.")
 
     new_content = re.sub(r'^version\s*=\s*[\'"][^\'"]+[\'"]', f'version = "{new_version}"', content, flags=re.MULTILINE)
-    # Enforce Event Ledger Parity via VFS and apply barrier for synchronous Git staging
-    ctx.vfs.save(logical_pyproject, new_content)
-    ctx.sync_vfs_barrier()
+    _save_pyproject(ctx, logical_pyproject, new_content)
     ctx.jobs.update_progress("Committing and tagging new version...")
 
     execute_git(repo_path, ['add', 'pyproject.toml'])
@@ -867,9 +870,7 @@ exclude_commit_patterns = [
 ]
 '''
     content += psr_config
-    # Enforce Event Ledger Parity via VFS and apply barrier for synchronous Git staging
-    ctx.vfs.save(logical_pyproject, content)
-    ctx.sync_vfs_barrier()
+    _save_pyproject(ctx, logical_pyproject, content)
     ctx.jobs.update_progress("Committing and tagging initial version...")
     execute_git(repo_path, ['add', 'pyproject.toml'])
     status_res = execute_git(repo_path, ['status', '--porcelain', 'pyproject.toml'], check=False)
@@ -905,9 +906,7 @@ build_command = ""
 prerelease_token = "rc"
 {allow_zero}
 '''
-    # Enforce Event Ledger Parity via VFS and apply barrier for synchronous Git staging
-    ctx.vfs.save(logical_pyproject, content)
-    ctx.sync_vfs_barrier()
+    _save_pyproject(ctx, logical_pyproject, content)
     ctx.jobs.update_progress("Committing and tagging basic pyproject.toml...")
     execute_git(repo_path, ['add', 'pyproject.toml'])
     status_res = execute_git(repo_path, ['status', '--porcelain', 'pyproject.toml'], check=False)

@@ -44,6 +44,13 @@ def _translate_args(raw_args, caller_cwd: Path):
                 val = (caller_cwd / val).resolve().as_posix()
             pytest_args.extend([arg, val])
             idx += 1
+        elif arg.startswith("-") and "=" in arg:
+            opt, _, val = arg.partition("=")
+            if opt in _PATH_VALUE_OPTIONS and val and not Path(val).is_absolute():
+                val = (caller_cwd / val).resolve().as_posix()
+                pytest_args.append(f"{opt}={val}")
+            else:
+                pytest_args.append(arg)
         elif not arg.startswith("-"):
             resolved = _resolve_path_or_node_id(arg, caller_cwd)
             if resolved is not None:

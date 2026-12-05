@@ -115,21 +115,7 @@ def is_command_approved(workspace_id: str, kind: str, repo: str, command: str) -
     sig = _command_signature(kind, repo, clean_cmd)
     return _attestations.is_attested("command", _command_subject(workspace_id, sig), sig)
 
-def is_test_command_approved(
-    workspace_id: str,
-    repo: str,
-    command: str,
-    default_command: str,
-) -> bool:
-    """
-    True when `command` may run in `workspace_id` for `repo`: the repository's default test command,
-    or a custom command a person approved earlier through bridge.test.approve. Never approves anything itself.
-    """
-    clean_cmd = (command or "").strip()
-    clean_default = (default_command or "").strip()
-    if not clean_cmd or clean_cmd == clean_default:
-        return True
-    return is_command_approved(workspace_id, "test", repo, clean_cmd)
+
 
 def is_secret_env_name(name: str) -> bool:
     """True for environment variable names that look like credentials (API keys, tokens, passwords, SSH_AUTH_SOCK)."""

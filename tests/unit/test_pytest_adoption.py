@@ -128,6 +128,21 @@ class TestWrapperCliParityGuards(unittest.TestCase):
         self.assertEqual(tmp_res.returncode, 0, tmp_res.stdout + tmp_res.stderr)
         self.assertEqual([ln.strip() for ln in tmp_res.stdout.splitlines() if "::" in ln], root_ids)
 
+    def test_wrapper_equals_option_path_resolves_against_caller_cwd(self):
+        stray = INSETU_ROOT / "out_eq.xml"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                res = execute_binary(
+                    [sys.executable, RUNNER, "-q", "--junitxml=out_eq.xml", "-k", "TestStepTimer"],
+                    cwd=tmp,
+                    timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertFalse(stray.exists(), "--junitxml=out_eq.xml must not write into repo root")
+                self.assertTrue((Path(tmp) / "out_eq.xml").is_file(), "--junitxml=out_eq.xml must write relative to caller cwd")
+        finally:
+            stray.unlink(missing_ok=True)
+
 
 class TestFitnessPytestItem(unittest.TestCase):
     """Row 1.9: insetu's fitness suite runs as one pytest item scoped to pytest's rootdir and reports RULE-ID path:line message."""

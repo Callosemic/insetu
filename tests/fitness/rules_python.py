@@ -55,8 +55,7 @@ SETTINGS_ACCESS_RATCHET: Dict[str, Tuple[int, str]] = {
     "insetu/core/gather/engine_gather.py": (4, "Phase 3: gather declarations and the compiler reading target_repos."),
     "insetu/core/cartographer/cartographer.py": (2, "Phase 3: map_repositories and _background_enrich reading target_repos."),
     "insetu/core/prompts/engine_prompts.py": (1, "Phase 3: prompt config mutation hook."),
-    "insetu/core/agent/engine_agent.py": (1, "Phase 3: plan and test-command helpers reading target_repos."),
-    "insetu/core/bridge/bridge_test.py": (1, "Phase 3: the test runner resolving its repository config."),
+
     "insetu/core/bridge/bridge_vfs.py": (1, "Phase 4: the control-plane filename write guard, until protected targets replace it."),
     "insetu/core/mcp/engine_mcp.py": (1, "Phase 3: the MCP resource list iterating target_repos."),
     "insetu/core/remote/engine_remote.py": (1, "Phase 4: the legacy Tailscale settings migration in host.json."),
@@ -333,7 +332,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/extensions/update/engine_update.py": 957,
     "insetu/extensions/preview/engine_preview.py": 928,
     "insetu/extensions/skills/ext_skills.js": 828,
-    "insetu/core/bridge/engine_bridge.py": 920,  # Nov 16 (was 1023): Extracted bridge_telemetry.py
+    "insetu/core/bridge/engine_bridge.py": 867,  # Dec 4 (was 920): Removed bridge/test routes
     "insetu/core/bridge/bridge_fuzzy.py": 754,  # Nov 17 (was 974): Extracted bridge_sandwich.py
     "insetu/core/system/engine_system.py": 814,
     # Ring 1 (akasa) and Ring 2 (sutram) modules currently above 800 lines (shrinking in Wave 2):
@@ -2100,33 +2099,17 @@ def check_python_files():
             BackendFitnessVisitor(engine_tpl_path, engine_tpl_path.name).visit(tpl_tree)
         except SyntaxError as e:
             report_violation("TEMPLATE_SYNTAX_ERROR", engine_tpl_path, e.lineno or 1, f"Syntax error in engine_template_py.txt: {e}")
-    # Validate unit test files for unittest.TestLoader discovery and import safety compliance
+    # Validate unit test files for pytest discovery and import safety compliance
     unit_tests_dir = PROJECT_ROOT / "tests" / "unit"
     if unit_tests_dir.exists():
         for test_fp in sorted(unit_tests_dir.glob("test_*.py")):
             try:
                 t_tree = ast.parse(test_fp.read_text(encoding="utf-8"), filename=str(test_fp))
                 BackendFitnessVisitor(test_fp, test_fp.name).visit(t_tree)
-                has_testcase_class = False
-                for stmt in t_tree.body:
-                    if isinstance(stmt, ast.FunctionDef) and stmt.name.startswith("test_"):
-                        report_violation(
-                            "UNITTEST_DISCOVERY_MANDATE",
-                            test_fp,
-                            stmt.lineno,
-                            f"Top-level function '{stmt.name}()' is ignored by unittest.TestLoader().discover(). Place all test methods inside a unittest.TestCase subclass."
-                        )
-                    elif isinstance(stmt, ast.ClassDef):
-                        has_testcase_class = True
-                if not has_testcase_class:
-                    report_violation(
-                        "UNITTEST_DISCOVERY_MANDATE",
-                        test_fp,
-                        1,
-                        f"Test module '{test_fp.name}' contains no unittest.TestCase classes and will not be executed by run_unit_tests.py."
-                    )
             except SyntaxError as e:
                 report_violation("UNITTEST_SYNTAX_ERROR", test_fp, e.lineno or 1, f"Syntax error in unit test file: {e}")
+    check_pytest_discovery_mandate(PROJECT_ROOT, report=True)
+    check_single_test_runner_mandate(PROJECT_ROOT, report=True)
     # Legacy Directory Detector: Ensure the retired insetu/core/gather/languages/ shim directory does not exist on disk
     legacy_gather_langs_dir = BACKEND_DIR / "core" / "gather" / "languages"
     if legacy_gather_langs_dir.exists():
@@ -2244,6 +2227,132 @@ def check_internal_imports_resolve(repo_root: Path = PROJECT_ROOT, report: bool 
                     violations.append(f"❌ [VIOLATION: BROKEN_INTERNAL_IMPORT_BAN] {rel_src}:{node.lineno} — {msg}")
                     if report:
                         report_violation("BROKEN_INTERNAL_IMPORT_BAN", py_file, node.lineno, msg)
+    return violations
+
+
+def check_pytest_discovery_mandate(repo_root: Path = PROJECT_ROOT, report: bool = False) -> List[str]:
+    """PYTEST_DISCOVERY_MANDATE: flags patterns in tests/unit/ that pytest would silently skip."""
+    violations: List[str] = []
+    unit_dir = Path(repo_root) / "tests" / "unit"
+    if not unit_dir.is_dir():
+        return violations
+
+    def _flag(fp: Path, line: int, msg: str) -> None:
+        rel = fp.relative_to(repo_root).as_posix()
+        violations.append(f"❌ [VIOLATION: PYTEST_DISCOVERY_MANDATE] {rel}:{line} — {msg}")
+        if report:
+            report_violation("PYTEST_DISCOVERY_MANDATE", fp, line, msg)
+
+    def _is_testcase_base(base: ast.expr) -> bool:
+        name = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else "")
+        return name in ("TestCase", "IsolatedAsyncioTestCase")
+
+    for py_file in sorted(unit_dir.glob("*.py")):
+        if py_file.name in ("__init__.py", "conftest.py"):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError):
+            continue
+        is_test_file = py_file.name.startswith("test_")
+        collectable = 0
+        seen_top = set()
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test_"):
+                if not is_test_file:
+                    _flag(py_file, stmt.lineno, f"Test function '{stmt.name}' in non-test file '{py_file.name}' is skipped by pytest.")
+                if stmt.name in seen_top:
+                    _flag(py_file, stmt.lineno, f"Duplicate test function name '{stmt.name}' in '{py_file.name}'.")
+                seen_top.add(stmt.name)
+                collectable += 1
+                for dec in stmt.decorator_list:
+                    if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == "parametrize":
+                        if len(dec.args) >= 2 and isinstance(dec.args[1], (ast.List, ast.Tuple)) and len(dec.args[1].elts) == 0:
+                            _flag(py_file, dec.lineno, f"Empty parametrize list on '{stmt.name}' collects 0 tests.")
+            elif isinstance(stmt, ast.ClassDef):
+                is_tc = any(_is_testcase_base(b) for b in stmt.bases)
+                is_test_cls = stmt.name.startswith("Test")
+                test_methods = [m for m in stmt.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test_")]
+                has_init = any(isinstance(m, ast.FunctionDef) and m.name == "__init__" for m in stmt.body)
+                if not is_test_file and (is_test_cls or test_methods):
+                    _flag(py_file, stmt.lineno, f"Test class '{stmt.name}' in non-test file '{py_file.name}' is skipped by pytest.")
+                if test_methods and not is_test_cls and not is_tc:
+                    _flag(py_file, stmt.lineno, f"Class '{stmt.name}' has test_ methods but is neither named Test* nor a TestCase subclass.")
+                if is_test_cls and not is_tc and has_init:
+                    _flag(py_file, stmt.lineno, f"Test class '{stmt.name}' defines __init__ and will be skipped by pytest.")
+                seen_m = set()
+                for m in test_methods:
+                    if m.name in seen_m:
+                        _flag(py_file, m.lineno, f"Duplicate test method '{m.name}' in '{stmt.name}'.")
+                    seen_m.add(m.name)
+                    collectable += 1
+        if is_test_file and collectable == 0:
+            _flag(py_file, 1, f"Test file '{py_file.name}' contains no collectable tests.")
+    return violations
+
+
+def check_single_test_runner_mandate(repo_root: Path = PROJECT_ROOT, report: bool = False) -> List[str]:
+    """SINGLE_TEST_RUNNER_MANDATE: bans running test commands outside insetu/core/testing/ (exempting tests/, scripts/, .github/)."""
+    violations: List[str] = []
+    insetu_dir = Path(repo_root) / "insetu"
+    if not insetu_dir.is_dir():
+        return violations
+
+    def _flag(fp: Path, line: int, msg: str) -> None:
+        rel = fp.relative_to(repo_root).as_posix()
+        violations.append(f"❌ [VIOLATION: SINGLE_TEST_RUNNER_MANDATE] {rel}:{line} — {msg}")
+        if report:
+            report_violation("SINGLE_TEST_RUNNER_MANDATE", fp, line, msg)
+
+    def _is_test_cmd_arg(node: ast.AST) -> bool:
+        tokens: List[str] = []
+        if isinstance(node, (ast.List, ast.Tuple)):
+            for elt in node.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    tokens.append(elt.value)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            tokens.append(node.value)
+        joined = " ".join(tokens)
+        return any(tok in joined for tok in ("pytest", "run_unit_tests", "-m unittest"))
+
+    for fp in sorted(insetu_dir.rglob("*")):
+        if not fp.is_file() or "__pycache__" in fp.parts or "vendor" in fp.parts:
+            continue
+        rel = fp.relative_to(repo_root).as_posix()
+        if rel.startswith(("tests/", "scripts/", ".github/", "insetu/core/testing/")):
+            continue
+        if fp.suffix == ".py":
+            try:
+                tree = ast.parse(fp.read_text(encoding="utf-8"), filename=str(fp))
+            except (OSError, SyntaxError):
+                continue
+            exec_aliases = {"execute_binary"}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ImportFrom):
+                    for a in n.names:
+                        if a.name == "execute_binary":
+                            exec_aliases.add(a.asname or a.name)
+                        if a.name == "run_repo_test_diagnostics":
+                            _flag(fp, n.lineno, "Direct import of retired 'run_repo_test_diagnostics' is banned; use testing.run.")
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                is_exec = (
+                    (isinstance(n.func, ast.Name) and n.func.id in exec_aliases)
+                    or (isinstance(n.func, ast.Attribute) and n.func.attr in ("run", "popen") and isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "exec")
+                )
+                if is_exec and n.args and _is_test_cmd_arg(n.args[0]):
+                    _flag(fp, n.lineno, "Test runner command executed outside insetu/core/testing/.")
+                if isinstance(n.func, ast.Attribute) and n.func.attr == "call" and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value in ("bridge.test", "agent.run_test"):
+                    _flag(fp, n.lineno, f"Legacy test capability '{n.args[0].value}' invoked outside insetu/core/testing/.")
+        elif fp.suffix == ".md" and "routines" in fp.parts:
+            for idx, line in enumerate(fp.read_text(encoding="utf-8").splitlines(), start=1):
+                if re.search(r"capability:\s*(?:bridge\.test|agent\.run_test)\b", line):
+                    _flag(fp, idx, "Legacy test capability in routine YAML; use testing.request.")
+        elif fp.suffix == ".js":
+            for idx, line in enumerate(fp.read_text(encoding="utf-8").splitlines(), start=1):
+                if re.search(r'["\'](?:bridge/test|agent/run_test)["\']', line):
+                    _flag(fp, idx, "Legacy test route called from JS; use testing/* routes.")
     return violations
 
 

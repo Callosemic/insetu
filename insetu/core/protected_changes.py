@@ -304,8 +304,9 @@ def handle_protected_write(request: Dict[str, Any]) -> Tuple[Dict[str, Any], int
     )
 
 
-def save_from_editor(workspace_id: str, filepath: str, content: Optional[str], is_absolute: bool = False) -> Tuple[Dict[str, Any], int]:
-    """A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy."""
+def _save_from_human_ui(
+    workspace_id: str, filepath: str, content: Optional[str], source: str, audit_event: str, is_absolute: bool = False
+) -> Tuple[Dict[str, Any], int]:
     current = _read_text(workspace_id, filepath, is_absolute)
     if content is not None and content == current:
         return {"status": "accepted", "protected": True, "message": f"'{filepath}' is unchanged."}, 202
@@ -317,15 +318,39 @@ def save_from_editor(workspace_id: str, filepath: str, content: Optional[str], i
         "base_hash": ABSENT if current is None else content_hash(current),
         "result_hash": content_hash(content),
         "content": content,
-        "proposed_by": {"origin": "ui", "source": EDITOR_SOURCE},
+        "proposed_by": {"origin": "ui", "source": source},
     }
     with _LOCK:
         failure = _guarded_write(change)
         if failure:
             body, status = failure
             return {**body, "protected": True, "message": body.get("error"), "status_code": status}, status
-        _audit("editor_saved", change)
+        _audit(audit_event, change)
     return {"status": "accepted", "protected": True, "message": f"Saved '{filepath}' after its checks passed."}, 202
+
+
+def save_from_ui_tool(workspace_id: str, filepath: str, content: Optional[str], source: str, is_absolute: bool = False) -> Tuple[Dict[str, Any], int]:
+    """UI-originated write from a trusted extension (e.g. update bumping pyproject.toml); audits extension as source."""
+    if get_current_origin() != "ui":
+        return propose(workspace_id, filepath, content, is_absolute=is_absolute, origin=get_current_origin(), source=source)
+    return _save_from_human_ui(workspace_id, filepath, content, source=source, audit_event="ui_tool_saved", is_absolute=is_absolute)
+
+
+def save_from_ui_tool_or_raise(workspace_id: str, filepath: str, content: Optional[str], source: str, is_absolute: bool = False) -> None:
+    """Writes a protected file on UI origin via save_from_ui_tool, raising RuntimeError if held or refused."""
+    body, _ = save_from_ui_tool(workspace_id, filepath, content, source=source, is_absolute=is_absolute)
+    status = body.get("status") if isinstance(body, dict) else None
+    if status == "accepted":
+        return
+    if status == "pending_confirmation":
+        raise RuntimeError(f"Change to {filepath} was held awaiting a person's confirmation.")
+    reason = (body.get("message") or body.get("error")) if isinstance(body, dict) else str(body)
+    raise RuntimeError(f"Refused to write {filepath}: {reason}")
+
+
+def save_from_editor(workspace_id: str, filepath: str, content: Optional[str], is_absolute: bool = False) -> Tuple[Dict[str, Any], int]:
+    """A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy."""
+    return _save_from_human_ui(workspace_id, filepath, content, source=EDITOR_SOURCE, audit_event="editor_saved", is_absolute=is_absolute)
 
 
 def propose(

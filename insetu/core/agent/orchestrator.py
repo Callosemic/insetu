@@ -56,6 +56,17 @@ ROUTINE_BANNED_CAPABILITIES = get_dynamic_routine_banned_capabilities()
 READ_ONLY_MODE_ALLOWED_CAPABILITIES = get_dynamic_read_only_capabilities()
 
 
+def interpolate_payload_values(value: Any, scope: Dict[str, Any]) -> Any:
+    """Recursively interpolates mustache placeholders in strings inside lists and dicts; non-strings pass through unchanged."""
+    if isinstance(value, str):
+        return _interpolate_all_syntax(value, scope)
+    if isinstance(value, list):
+        return [interpolate_payload_values(item, scope) for item in value]
+    if isinstance(value, dict):
+        return {k: interpolate_payload_values(v, scope) for k, v in value.items()}
+    return value
+
+
 
 def execute_declarative_routine(ctx, **kwargs) -> Dict[str, Any]:
     """
@@ -453,10 +464,7 @@ def _execute_declarative_routine_body(
             else:
                 scope_now = envelope.to_scope_dict(ctx)
                 raw_args = node.get("args") or node.get("payload") or {}
-                resolved_args = {
-                    k: (_interpolate_all_syntax(v, scope_now) if isinstance(v, str) else v)
-                    for k, v in raw_args.items()
-                }
+                resolved_args = interpolate_payload_values(raw_args, scope_now)
                 if action == "topology.overview" and "repos" not in resolved_args:
                     resolved_args["repos"] = list(all_sister_repos)
                 exec_res = ctx.call(action, wait=True, **resolved_args)

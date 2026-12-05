@@ -73,7 +73,7 @@ Built and released ahead of Sprint 1, for insetu's background test runner, whose
 
 ### Sprint 1: v0.2, built with akasa's move
 - [ ] Package skeleton, the plugin, settings, tiers, timeouts, the report. **Gemini** builds from this brief; **Claude** reviews.
-- [ ] The fitness engine; port akasa's rules (`KERNEL_RING_DAG_MANDATE`, `KERNEL_TRANSPORT_ISOLATION`, `STRICT_TOP_LEVEL_IMPORTS_MANDATE`, `FORWARDED_HEADER_MEMBRANE`, `CREDENTIALS_STDLIB_ONLY` and the rest) with their examples.
+- [ ] The fitness engine; port akasa's rules (`KERNEL_RING_DAG_MANDATE`, `KERNEL_TRANSPORT_ISOLATION`, `STRICT_TOP_LEVEL_IMPORTS_MANDATE`, `FORWARDED_HEADER_MEMBRANE`, `CREDENTIALS_STDLIB_ONLY` and the rest) with their examples. Expand `SINGLE_TEST_RUNNER_MANDATE` (variables, f-strings, subprocess, JS template literals) and `PYTEST_DISCOVERY_MANDATE` (methods, `argvalues=`, subfolders, indirect `TestCase` bases).
 - [ ] akasa's `conftest.py` with an autouse `reset_state()` fixture.
 - [ ] akasa's existing `TestCase` files move to pytest functions, fixtures and `parametrize` (the user's decision, 2026-12-04: one test pattern in every repository on kiemma; until then a file converts when it is substantially rewritten).
 - Done when: akasa's full suite passes under pytest with the kit, the test count matches the old runner, every fitness rule has passing examples, and the report is written.
@@ -88,7 +88,7 @@ Built and released ahead of Sprint 1, for insetu's background test runner, whose
 ### Sprint 4: v0.5, inSetu
 - [ ] inSetu's runner, fitness rules (whitelists converted to exemptions), parity fixtures as fixture suites, coverage floors and mutation on the pure reducers (the 11-11 test plan's Sprints 3 and 4).
 - [ ] Retire what Sprint 0 left as stopgaps in insetu: the fitness item in `tests/conftest.py` (`FitnessItem`, `FitnessFile` and the rootdir branch only its own test uses) gives way to the kit's fitness engine, and `tests/run_unit_tests.py`'s legacy argument translation (`--failed`, bare filter words, the table of options that take a value) goes, leaving the wrapper that pins the repository root.
-- [ ] insetu's existing `TestCase` files move to pytest functions, fixtures and `parametrize` (the user's decision, 2026-12-04).
+- [ ] insetu's existing `TestCase` files move to pytest functions, fixtures and `parametrize` (the user's decision, 2026-12-04); split `test_testing_runner.py` by concern and replace wall-clock sleeps in `test_run_returns_202_and_streams_log_by_offset`.
 - Done when: all four repositories use the same kit version; then 1.0.
 
 ## Open questions

@@ -67,6 +67,7 @@ insetu/
 │   │   ├── 0105-six-bucket-routine-envelope-lens-projector-dual-track-session-ledger-and-index-claims.md # ADR 0105: Six-Bucket RoutineEnvelope, Multi-Scheme Lens Projector, Dual-Track Session Ledger, Shared-Clone Index Claims, and Python Floor Ga...
 │   │   ├── 0106-pure-routine-envelope-two-sided-llm-contract-msg-lens-and-akasa-adapter.md # ADR 0106: Pure Zero-I/O RoutineEnvelope, Two-Sided LLM Compute Contract, msg:// Turn Dossiers, Conversation Rewind, AkasaBackendAdapter Transport Unifi...
 │   │   ├── 0107-one-writer-session-ledger-atomic-turn-settlement-and-forward-rewind.md # ADR 0107, replacing Gemini's draft: the single writer and atomic settlement, the committing-wrapper rule, the cross-store ordering, and forw...
+│   │   ├── 0108-unified-background-test-runner-junit-contract-and-human-gated-execution.md # ADR 0108: Unified background test runner domain (insetu.core.testing), declared JUnit XML contract, human-gated execution, and scratch patch...
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -253,8 +254,6 @@ insetu/
 │   │   │   │   ├── def api_save_routine(ctx) # [stale?] Validates and saves a declarative routine in ctx://routines/.
 │   │   │   │   ├── def api_delete_routine(ctx) # [stale?] Deletes a workspace or user-template routine override.
 │   │   │   │   ├── def api_ensure_plan_file(ctx) # [stale?] Resolves or creates a canonical Markdown plan file URI for /plan.
-│   │   │   │   ├── def api_resolve_test_command(ctx) # [stale?] Inspects repository files to determine the appropriate test runner command.
-│   │   │   │   ├── def api_agent_run_test(ctx) # Executes an approved repository test command with shell=False.
 │   │   │   │   ├── def get_sessions(ctx) # [stale?] Retrieves all chat sessions for the active workspace.
 │   │   │   │   ├── def create_session(ctx) # [stale?] Creates a new chat session record in SQLite.
 │   │   │   │   ├── def api_rename_session(ctx) # [stale?] Renames an existing chat session.
@@ -283,6 +282,7 @@ insetu/
 │   │   │   │   ├── def collect_wavefront_handoff_branches(ctx, active_wave_nodes, handoff_responses, routine, ...) # [stale?] Evaluates active `type: llm` nodes in a wavefront before execution: - Compiles `pending_handoff_branches` for any `web_chat` node lacking a...
 │   │   │   │   └── def execute_llm_dag_node(ctx, node, routine, routine_id, ...) # [stale?] Executes a `type: llm` node under the Unified Ingress/Egress Compute Contract.
 │   │   │   ├── orchestrator.py     # Declarative YAML routine DAG interpreter, conditional evaluator, and 256KB scratch vaulter.
+│   │   │   │   ├── def interpolate_payload_values(value, scope) # Recursively interpolates mustache placeholders in strings inside lists and dicts; non-strings pass through unchanged.
 │   │   │   │   └── def execute_declarative_routine(ctx, **kwargs) # Runs a declarative routine with origin 'routine' (S8): every tool call, file write and job it starts is marked as machine work, so protected...
 │   │   │   ├── plan_ledger.py      # Pure plan state reductions and VFS plan-file projection helpers for multi-step execution plans and TASK_MANAGE directives.
 │   │   │   │   ├── def apply_task_manage_to_plan(plan_obj, actions) # Pure plan-state reducer wrapper over `reduce_plan_actions` with zero SQL or VFS I/O.
@@ -324,7 +324,7 @@ insetu/
 │   │   │   │   ├── refactor.md     # Executes behavior-preserving structural refactorings using Yomama RELOCATE, RENAME, and SEARCH/REPLACE blocks.
 │   │   │   │   ├── scout_context.md # Scores candidate workspace files in parallel using the fast model tier to prune irrelevant context before synthesis.
 │   │   │   │   ├── symbol_refactor.md # Declarative Markdown-as-Code routine for surgical AST symbol relocation and token-aware renaming across files (migrated from symbol_refactor...
-│   │   │   │   ├── test.md         # Resolves and runs the repository test suite in a bounded loop, triaging and patching failures automatically.
+│   │   │   │   ├── test.md         # Requests a background test run (testing.request) for a person to start from the test run card.
 │   │   │   │   ├── upkeep.md       # Two-stage maintenance routine for documentation/symbol drift, zero-logic God-object modularization, and test suite relevance.
 │   │   │   │   ├── workspace_turn.md # Classifies turn intent, synthesizes response and Yomama patches, and applies code/plan mutations atomically.
 │   │   │   │   └── yomama.md       # Validates and commits Yomama patch blocks, automatically healing failed hunks against live VFS file contents in a bounded loop.
@@ -334,11 +334,13 @@ insetu/
 │   │   │   │   │   ├── def list_registered_schemas() # Returns a sorted list of registered schema contract identifiers.
 │   │   │   │   │   ├── def get_schema_directive(schema_name) # Returns the prompt instruction directive for the requested schema.
 │   │   │   │   │   ├── def validate_schema_response(schema_spec, raw_text) # Validates LLM output against a named registered contract or a JSON Schema dictionary.
+│   │   │   │   │   ├── def strip_query_context_directives(raw_text) # Removes bounded <<<<<<< QUERY_CONTEXT ...
 │   │   │   │   │   └── def extract_query_context_directives(raw_text) # Extracts bounded QUERY_CONTEXT directives and expands macro shorthands from an LLM response.
 │   │   │   │   ├── diagnostics.py  # Test diagnostic contracts and JUnit XML parser for post-syntax test verification.
 │   │   │   │   │   ├── class TestFailureItem # Structured record of a single failing test assertion or error.
-│   │   │   │   │   ├── class TestDiagnosticSchema # Unified test run diagnostic emitted by bridge.test and ingested by test.md.
-│   │   │   │   │   ├── def parse_junit_xml(xml_content, exit_code) # Parses JUnit XML output, extracting failure nodes while stripping all passing noise.
+│   │   │   │   │   ├── class TestDiagnosticSchema # [stale?] Unified test run diagnostic emitted by bridge.test and ingested by test.md.
+│   │   │   │   │   ├── def resolve_junit_node_id(classname, name, repo_root) # [stale?] Resolves JUnit classname + name to a pytest node ID using the longest existing .py prefix in repo_root.
+│   │   │   │   │   ├── def parse_junit_xml(xml_content, exit_code, repo_root) # Parses JUnit XML output once, extracting failure nodes and passed/failed IDs.
 │   │   │   │   │   ├── def parse_test_tail_output(output_text, exit_code) # Fallback parser extracting failure slices from raw stdout/stderr when JUnit XML is absent.
 │   │   │   │   │   ├── def get_test_diagnostic_directive() # Returns the prompt directive for test diagnostic responses.
 │   │   │   │   │   └── def validate_test_diagnostic_response(raw_text) # Validates an LLM output against the TestDiagnosticSchema contract.
@@ -481,9 +483,6 @@ insetu/
 │   │   │   │   ├── def build_session_telemetry_zip_bytes(ctx, session_id, limit) # Packages `00_session_overview.txt` and all `turn_<NNN>_dossier.txt` files into an in-memory `.zip` archive.
 │   │   │   │   ├── def build_session_telemetry_zip_payload(ctx, data) # [stale?] Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip.
 │   │   │   │   └── def compile_ai_telemetry_context(ctx, limit, session_id, turn_msg_id, ...) # [stale?] Compiles `ctx://contexts/ai_telemetry_context.txt` (or `ctx://contexts/ai_latest_turn_telemetry.txt` when `latest_turn_only=True`) using the...
-│   │   │   ├── bridge_test.py      # JUnit XML test runner adapter and exit-code fallback diagnostic extractor.
-│   │   │   │   ├── def resolve_test_command_payload(ctx, data) # Inspects workspace repository configuration files to determine the appropriate test runner command.
-│   │   │   │   └── def run_repo_test_diagnostics(ctx, repo, command_override, target_files, ...) # Executes the configured test runner for repo and extracts compact diagnostics.
 │   │   │   ├── bridge_vfs.py       # Async VFS commit pipelines and concurrency locks.
 │   │   │   │   ├── def clear_bridge_eval_cache() # [stale?] Clears the in-memory content-addressed FileEvalSig and PatchEvalSig caches.
 │   │   │   │   ├── def compute_file_eval_signature(workspace_id, target_file, disk_hash, blocks, ...) # Tier 1 Per-File Bundle Signature (FileEvalSig): Pure function of the target file's on-disk SHA-256 hash, the ordered list of active patch bl...
@@ -511,10 +510,6 @@ insetu/
 │   │   │   │   ├── class BridgeAstRenamePayload(TypedDict) # Request schema for token-aware symbol renaming across a URI scope.
 │   │   │   │   ├── def bridge_ast_rename(ctx) # Dispatches a token-aware symbol rename transaction across matching files.
 │   │   │   │   ├── class BridgeCommitMessageQuery(TypedDict) # Query schema for synthesizing a Conventional Commit message from bridge_ledger.
-│   │   │   │   ├── class BridgeTestPayload(TypedDict) # Request schema for running repository test diagnostics via bridge.test.
-│   │   │   │   ├── class BridgeTestApprovePayload(TypedDict) # Request schema for a person approving one custom test command for a repository (P5).
-│   │   │   │   ├── def bridge_run_test_gate(ctx) # Executes an approved repository test suite and returns structured JUnit/tail diagnostics.
-│   │   │   │   ├── def bridge_approve_test_command(ctx) # Records a person's approval of a custom repository test command; hidden from MCP and banned in routines (P5).
 │   │   │   │   ├── def bridge_commit_message(ctx) # Synthesizes a Conventional Commit message from recent bridge_ledger intent comments.
 │   │   │   │   ├── class BridgeTurnDiffPayload(TypedDict) # Request schema for collecting unified/interleaved diffs across one or more transaction IDs.
 │   │   │   │   ├── def bridge_turn_diff(ctx) # Renders interleaved AST diffs and new/deleted file blocks for specified bridge transactions.
@@ -868,7 +863,9 @@ insetu/
 │   │   │   ├── def content_hash(content) # The hash a person confirms: SHA-256 of the UTF-8 text, or DELETE for a delete.
 │   │   │   ├── def count_pending() # Number of pending protected changes, read from disk without waiting for queued writes.
 │   │   │   ├── def handle_protected_write(request) # The kernel's protected-write handler: stage the change, or refuse it.
-│   │   │   ├── def save_from_editor(workspace_id, filepath, content, is_absolute) # A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy.
+│   │   │   ├── def save_from_ui_tool(workspace_id, filepath, content, source, ...) # [stale?] UI-originated write from a trusted extension (e.g.
+│   │   │   ├── def save_from_ui_tool_or_raise(workspace_id, filepath, content, source, ...) # Writes a protected file on UI origin via save_from_ui_tool, raising RuntimeError if held or refused.
+│   │   │   ├── def save_from_editor(workspace_id, filepath, content, is_absolute) # [stale?] A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy.
 │   │   │   ├── def propose(workspace_id, filepath, content, is_absolute, ...) # Stages a change to a protected file (content None deletes it) and returns the answer the writer gets.
 │   │   │   ├── def list_pending()  # Every pending change, oldest first, with the file as it is now and whether it changed since the proposal.
 │   │   │   ├── def confirm(change_id, result_hash) # Writes a pending change, if the person saw exactly this result and the file is still as it was proposed against.
@@ -1054,7 +1051,6 @@ insetu/
 │   │   │   │   ├── def get_approved_commands(workspace_id) # Returns the approved command signatures for workspace_id from host.json (P5).
 │   │   │   │   ├── def approve_command(workspace_id, kind, repo, command) # Records a person's approval of one exact command of a kind ('test', 'preview') for a repository.
 │   │   │   │   ├── def is_command_approved(workspace_id, kind, repo, command) # True only when the attestation store holds a person's approval of this exact command of this kind for this repository.
-│   │   │   │   ├── def is_test_command_approved(workspace_id, repo, command, default_command) # True for the repository's default test command, or a custom command a person approved; never approves anything itself (P5).
 │   │   │   │   ├── def is_secret_env_name(name) # True for environment variable names that look like credentials (API keys, tokens, passwords, SSH_AUTH_SOCK).
 │   │   │   │   ├── def get_child_env_passthrough(workspace_id, repo) # The credential-like variable names a person allowed through to this repository's processes.
 │   │   │   │   ├── def child_env(purpose, workspace_id, repo, extra) # Builds the environment for a child process.
@@ -1086,6 +1082,39 @@ insetu/
 │   │   │   └── watchdog.py         # Out-of-band filesystem observer and deterministic content-addressed VFS echo filter.
 │   │   │       ├── def start_filesystem_observer(**kwargs) # Initializes a unified Watchdog observer for all active workspaces.
 │   │   │       └── def stop_filesystem_observer(**kwargs) # Gracefully halts the background filesystem observer thread upon system shutdown.
+│   │   ├── testing/                # Unified background test runner domain for inSetu.
+│   │   │   ├── __init__.py         # Package marker for insetu.core.testing (the unified background test runner domain).
+│   │   │   ├── engine_testing.py   # Tier 2 Core Testing Engine: background test runs, approvals, offset log streaming, and baseline pinning on a JUnit XML contract.
+│   │   │   │   ├── class RunPayload(TypedDict) # Request schema for starting or requesting a test run.
+│   │   │   │   ├── class ApprovePayload(TypedDict) # Request schema for a person approving a repository test command template.
+│   │   │   │   ├── class RunIdPayload(TypedDict) # Request schema naming a single test run_id for stop or pin actions.
+│   │   │   │   ├── def api_testing_run(ctx) # Starts a new test run or a requested run by id (human origins only).
+│   │   │   │   ├── def api_testing_request(ctx) # Creates a requested test run without spawning any process (open to agents, routines, and MCP).
+│   │   │   │   ├── def api_testing_approve(ctx) # Records a person's approval of a repository test command template and protects its entry script.
+│   │   │   │   ├── def api_testing_stop(ctx) # Stops a running test job and kills its process tree (human origins only).
+│   │   │   │   ├── def api_testing_runs(ctx) # Lists recorded test runs with hydrated diagnostics and interrupted-job reconciliation.
+│   │   │   │   ├── def api_testing_run_detail(ctx, run_id) # Returns hydrated detail for a single test run.
+│   │   │   │   ├── def api_testing_run_log(ctx, run_id) # Reads a test run's output log from a byte offset via read_file_range.
+│   │   │   │   ├── def api_testing_pin(ctx) # Pins or unpins a finished test run as a repository baseline, copying log/XML into ctx://test_runs/.
+│   │   │   │   ├── def api_testing_compare(ctx) # Compares a test run against its pinned, explicit, or last full working_tree baseline.
+│   │   │   │   └── def api_testing_run_text(ctx, run_id) # Returns the copy-ready text summary for a test run.
+│   │   │   ├── run_ledger.py       # Single SQL writer and reader for test_runs in testing.db with unpinned run retention sweeping.
+│   │   │   │   ├── def insert_run_record(ctx, record) # Inserts a new test_runs row into testing.db.
+│   │   │   │   ├── def update_run_record(ctx, run_id, fields) # Updates allowed columns on a test_runs row in testing.db.
+│   │   │   │   ├── def get_run_record(ctx, run_id) # Reads a single test_runs row by run_id.
+│   │   │   │   ├── def list_run_records(ctx, repo, limit) # Lists test_runs rows ordered newest first.
+│   │   │   │   └── def sweep_old_unpinned_runs(ctx, repo, keep) # Keeps the newest finished unpinned runs per repo and deletes ctx://test_runs/ copies before dropping rows.
+│   │   │   └── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
+│   │   │       ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations.
+│   │   │       ├── def validate_command_timeout(raw_timeout) # D2: timeout must be a positive integer, capped at 600s.
+│   │   │       ├── def suggest_test_command(ctx, repo) # Suggests a default command template for an undeclared repo without approving or running it.
+│   │   │       ├── def extract_entry_script_from_template(template, repo_root) # Returns the relative entry script path if a template invokes a local script (tokens[0], script arg, or python -m).
+│   │   │       ├── def validate_selection(ctx, repo, selection) # Validates {tests} selection items against strict confinement, pytest test-file patterns, and known-id rules.
+│   │   │       ├── def classify_run_result() # Classifies a test run outcome into TestDiagnosticSchema (single XML parse).
+│   │   │       ├── def compare_runs(baseline_result, current_result) # Compares current run against baseline (newly_failing, fixed, still_failing, added, removed).
+│   │   │       ├── def mark_expected_failures(current_result, expected_failures) # Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly.
+│   │   │       ├── def render_run_text(run_record, comparison, max_failures) # Renders a copy-ready text summary for a model, capped at max_failures.
+│   │   │       └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy.
 │   │   ├── topology/               # Central SSOT for logical workspace topologies.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   └── engine_topology.py  # Tracks the active layout of repositories and buckets, and resolves repository landmarks from core and extension-registered kinds.
@@ -1598,6 +1627,8 @@ insetu/
     │   │   ├── class BackendFitnessVisitor(ast.NodeVisitor) # [comment required]
     │   │   ├── def check_python_files() # [comment required]
     │   │   ├── def check_internal_imports_resolve(repo_root, report) # Verifies that every `from insetu.<mod> import <name>` across `insetu/` and `tests/` resolves to an existing symbol in `<mod>`.
+    │   │   ├── def check_pytest_discovery_mandate(repo_root, report) # PYTEST_DISCOVERY_MANDATE: flags patterns in tests/unit/ that pytest would silently skip.
+    │   │   ├── def check_single_test_runner_mandate(repo_root, report) # SINGLE_TEST_RUNNER_MANDATE: bans running test commands outside insetu/core/testing/ (exempting tests/, scripts/, .github/).
     │   │   └── def check_module_size_ratchet(repo_root, report) # [stale?] Wave 1 A4.3 (E2): Enforces shrinking line-count ceilings on MODULE_LINE_RATCHET entries and fails if any unlisted Python or JS module in ins...
     │   └── rules_python_floor.py   # Fitness rule PYTHON_VERSION_FLOOR: reports, from any Python version, the syntax and standard-library names that the oldest supported Python...
     │       ├── def read_python_floor(pyproject_text) # Returns the oldest supported Python from a pyproject.toml's `requires-python = ">=3.x"`, or the default.
@@ -1745,7 +1776,7 @@ insetu/
         ├── test_publish_extension.py # Unit tests for document publishing compilation and ephemeral wordcount macro stripping.
         │   └── class TestPublishExtension(unittest.TestCase) # [comment required]
         ├── test_pytest_adoption.py # Row 1.8 wrapper-parity guards, Row 1.9 fitness pytest item, and Row 1.10 KIEMMA_IMPORT_ISOLATION.
-        │   ├── class TestWrapperCliParityGuards(unittest.TestCase) # Row 1.8: verifies pytest wrapper CLI flags (--lf/--failed/--last-failed, -q, -k, positional, --no-fitness, unit-only).
+        │   ├── class TestWrapperCliParityGuards(unittest.TestCase) # [stale?] Row 1.8: verifies pytest wrapper CLI flags (--lf/--failed/--last-failed, -q, -k, positional, --no-fitness, unit-only).
         │   ├── class TestFitnessPytestItem(unittest.TestCase) # Row 1.9: insetu's fitness suite runs as one pytest item scoped to pytest's rootdir and reports RULE-ID path:line message.
         │   └── class TestKiemmaImportIsolation(unittest.TestCase) # Row 1.10: production code in insetu must never import kiemma (any import form).
         ├── test_python_version_floor_rule.py # Checks the Python version floor rule: the f-string forms only Python 3.12 accepts, newer-only statements and standard-library names, guarded...
@@ -1789,9 +1820,69 @@ insetu/
         ├── test_telemetry_domain_rule.py # Tests for TELEMETRY_DB_DOMAIN_ISOLATION: plain, f-string, '+' join and multi-line reads and a write are flagged outside the llm domain; a ta...
         │   └── class TestTelemetryDomainIsolationRule(unittest.TestCase) # Every way the codebase writes SQL (plain, f-string, '+' join, multi-line) is caught outside the llm domain.
         ├── test_test_command_approval.py # P5 tests: no self-approval, approvals per workspace and repo, approval hidden from MCP and banned in routines.
-        │   ├── class TestNoSelfApproval(unittest.TestCase) # The run paths take no approval flag, so whoever asks for a command cannot also approve it.
+        │   ├── class TestNoSelfApproval(unittest.TestCase) # [stale?] The run paths take no approval flag, so whoever asks for a command cannot also approve it.
         │   ├── class TestApprovalRecord(unittest.TestCase) # [stale?] Approvals are recorded per workspace and repository, and checking never records one.
-        │   └── class TestApprovalStaysHuman(unittest.TestCase) # The approval route exists for people, and is unreachable from MCP and routines.
+        │   └── class TestApprovalStaysHuman(unittest.TestCase) # [stale?] The approval route exists for people, and is unreachable from MCP and routines.
+        ├── test_testing_runner.py  # Complete Part 2 1b test suite with local tmp_path fixtures, immediate_jobs count assertions, full patch-target real-tree + scratch assertion...
+        │   ├── def testing_workspace(tmp_path) # Creates an isolated workspace with repo 'alpha' using tmp_path and always resets kernel state.
+        │   ├── def testing_workspace_two_repos(tmp_path) # Creates an isolated workspace with both 'alpha' and 'beta' declared before load_config.
+        │   ├── def testing_client(testing_workspace) # [comment required]
+        │   ├── def test_sdk_reexports_akasa_scratch_helpers() # Carry-over Item 6: insetu.core.sdk re-exports akasa's scratch helpers for Part 2's runner.
+        │   ├── def test_approved_template_with_selection(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_junit_xml_filled_only_by_insetu(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_command_without_tests_placeholder_refuses_selection(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_edited_template_needs_approval(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_undeclared_repo_needs_approval(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_approve_refuses_non_human_origins(testing_workspace, testing_client, origin) # [comment required]
+        │   ├── def test_approve_hidden_from_mcp() # Guard: testing.approve and testing.run are hidden from MCP.
+        │   ├── def test_selection_rejects_unsafe_kind(testing_workspace, bad_sel) # [comment required]
+        │   ├── def test_run_rejects_unsafe_selection_and_spawns_nothing(testing_workspace, testing_client, bad_sel) # [comment required]
+        │   ├── def test_selection_accepts_valid_kind_and_marks_partial(testing_workspace, good_sel, kwargs) # [comment required]
+        │   ├── def test_run_starts_for_human_origins(testing_workspace, testing_client, origin) # [comment required]
+        │   ├── def test_request_creates_requested_run_without_spawning(testing_workspace, testing_client, origin) # [comment required]
+        │   ├── def test_run_starts_requested_run_by_id(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_protected_target_machine_held_editor_allowed(testing_workspace, rel_target) # [comment required]
+        │   ├── def test_approved_entry_script_stays_protected_after_restart(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_run_returns_202_and_streams_log_by_offset(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_run_coalesces_duplicate_request(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_stop_kills_tree_and_marks_cancelled(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_restart_failed_job_reads_interrupted(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_child_survival_across_restart_probe(testing_workspace, testing_client) # [stale?] Starts a sleeping run, simulates worker restart, and asserts status='interrupted' and child_survived boolean recorded.
+        │   ├── def test_two_repos_share_group_id(testing_workspace_two_repos) # [comment required]
+        │   ├── def test_run_session_attribution(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_run_retention_and_pinned_baseline(testing_workspace) # Rule: last 20 unpinned runs are kept; pinned runs do not count toward the 20 and are never swept.
+        │   ├── def test_scratch_swept_after_restart(testing_workspace) # Guard: expired scratch directory is swept by sweep_ephemeral_artifacts.
+        │   ├── def test_result_classification(exit_code, xml_text, output_tail, timed_out, ...) # [comment required]
+        │   ├── def test_baseline_comparison_categories() # [comment required]
+        │   ├── def test_partial_run_compares_own_tests_only() # [comment required]
+        │   ├── def test_expected_failures_marking() # [comment required]
+        │   ├── def test_patch_target_kind(testing_workspace, kind, patch_text, expect_ok, ...) # [comment required]
+        │   ├── def test_patch_run_removes_scratch_after_pass_fail_or_stop(testing_workspace, testing_client, outcome, expected_status) # [comment required]
+        │   ├── def test_patch_single_repo_resolves_sibling_akasa(testing_workspace) # [comment required]
+        │   ├── def test_patch_two_repos_sees_both_patched_copies(testing_workspace_two_repos) # [comment required]
+        │   ├── def test_patch_touching_protected_file_applies_in_scratch_without_live_hold(testing_workspace) # [comment required]
+        │   ├── def test_patch_ignores_task_manage_and_query_context(testing_workspace) # [comment required]
+        │   ├── def test_ref_target_refused(testing_workspace, testing_client) # [comment required]
+        │   ├── def test_single_test_runner_rule_catches_form(rel_path, source) # [comment required]
+        │   ├── def test_single_test_runner_rule_exempts_allowed_paths(rel_path) # Guard: tests/, scripts/, .github/, and insetu/core/testing/ are exempt.
+        │   ├── def test_pytest_discovery_mandate_catches_form(rel_path, source) # [comment required]
+        │   ├── def test_pytest_discovery_mandate_allows_valid_forms(rel_path, source) # Guard: TestCase subclasses with any name, conftest.py, and helper modules are allowed.
+        │   ├── def test_requested_patch_run_persists_patch_and_verifies_digest(testing_workspace, testing_client) # [stale?] Item 2i: testing.request stores patch text and digest; testing.run uses stored patch and refuses tampering.
+        │   ├── def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_workspace) # Decision 1a: #53 gate calls testing.request without failing in non-strict mode, and refuses strict mode before commit.
+        │   ├── def test_routines_test_and_upkeep_read_no_missing_request_fields(testing_workspace) # Decision 1b: /test and /upkeep parse cleanly, use testing.request, and read no exit_code/stdout/stderr from it.
+        │   ├── def test_patch_runs_with_different_digests_do_not_coalesce(testing_workspace, testing_client) # Issue #1: patch runs with different digests must not coalesce.
+        │   ├── def test_stop_and_pin_refuse_non_human_origins(testing_workspace, testing_client) # Issue #18: stop and pin refuse non-human origins with 403.
+        │   ├── def test_invalid_repo_target_and_string_list_fields_rejected_400(testing_workspace, testing_client) # Issue #17: unknown repo, unknown target, and string list fields return 400.
+        │   ├── def test_pin_moves_artifacts_to_data_test_runs_and_unpin_keeps_ctx_paths(testing_workspace, testing_client) # Issue #4 & F4: pinning copies log/XML to ctx://test_runs/<id>/; unpinning flips pinned=False and keeps ctx:// paths readable.
+        │   ├── def test_sweep_deletes_unpinned_ctx_artifacts_and_row(testing_workspace, testing_client) # F4 follow-up: sweeping a previously pinned, now unpinned run deletes its ctx://test_runs/ files and its row.
+        │   ├── def test_pin_refuses_unfinished_run_and_over_cap_artifact(testing_workspace, testing_client) # F2 & F3: pinning an unfinished run returns 409; pinning over the 20 MB cap returns 413 without pinning.
+        │   ├── def test_junit_node_id_and_selection_reject_absolute_or_escaping_segments(testing_workspace) # F1: resolve_junit_node_id and validate_selection refuse absolute-path segments pointing outside the repo.
+        │   ├── def test_stop_refuses_finished_run_and_preserves_status(testing_workspace, testing_client) # Issue #8: stopping a finished run returns 409 and preserves its status.
+        │   ├── def test_update_pyproject_ui_writes_and_agent_held(testing_workspace) # [stale?] Decision D1 / Issue #13: UI update writes pyproject.toml via save_from_ui_tool; agent write is held.
+        │   ├── def test_stop_on_pending_job_sets_finished_at(testing_workspace, testing_client) # Item 2: stopping a run whose job is still pending sets finished_at immediately.
+        │   ├── def test_interpolate_payload_values_recursive_and_preserves_non_strings() # Round 4: interpolate_payload_values interpolates nested lists/dicts and leaves int, bool, and None unchanged.
+        │   ├── def test_routine_test_with_and_without_target(testing_workspace) # Item 3: /test with target sends selection=[target]; bare /test omits selection (never ['']).
+        │   └── def test_runner_strips_secret_env_vars() # Guard (2.14): child_env('repo_code') strips secret-named variables.
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # [stale?] Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.

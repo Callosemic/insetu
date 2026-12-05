@@ -1,7 +1,7 @@
 # ADR 0094: Formal Response Schema Registry, Post-Commit Test Diagnostics Gate, Adaptive Working-Set Compaction, and Context Budget HUD
 
 ## Status
-Accepted (2026-10-30)
+Accepted (2026-10-30). Its Post-Commit Test Diagnostics Gate mechanism (synchronous `bridge.test`, rollback under `strict_test_enforcement`) is superseded by ADR 0108 (2026-12-05); the schema registry, working-set compaction and budget HUD stand.
 
 ## Context
 Following the stabilization of app server exposure leases and command approvals (ADR 0093), several autonomous agent execution and multi-turn collaborative seams required structural consolidation:

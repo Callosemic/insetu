@@ -57,10 +57,10 @@ Synthesize the final response and Yomama patches based on `{{ nodes.step_one.tex
 ### 3. Execution Primitives & Capabilities
 * **Parallel Execution:** Nodes whose `parents` lists are satisfied in the same stage execute concurrently.
 * **Fan-Out (`map_over` & `repeat`):** Add `map_over: "{{ nodes.prev.items }}"` to map a node across a list concurrently, or `repeat: 3` to run a parallel K-way ensemble.
-* **Bounded Loops (`type: loop`):** Use `type: loop` with `max_iterations: 3`, `until: "{{ ... }}"`, and a nested `body:` node list for iterative convergence (e.g. running `agent.run_test` until `exit_code == 0`).
+* **Bounded Loops (`type: loop`):** Use `type: loop` with `max_iterations: 3`, `until: "{{ ... }}"`, and a nested `body:` node list for iterative convergence.
 * **Common `exec` Capabilities:**
   * `topology.overview`, `topology.verify_plan_targets`, `topology.audit_upkeep`
   * `gather.pack_selection`
   * `cartographer.extract`, `cartographer.verify_symbols`, `cartographer.enrich`
   * `bridge.sync`, `bridge.turn_diff`, `bridge.commit_message`
-  * `agent.resolve_test_command`, `agent.run_test`, `agent.ensure_plan_file`
+  * `testing.request`, `agent.ensure_plan_file`

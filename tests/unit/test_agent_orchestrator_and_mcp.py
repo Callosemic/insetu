@@ -53,6 +53,8 @@ from insetu.core.llm.engine_llm import (
 from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
 from insetu.core.prompts.engine_prompts import prompts_bp
 from insetu.core.system.engine_system import system_bp
+from insetu.core.testing.engine_testing import testing_bp
+from insetu.core.testing.run_ledger import TESTING_SCHEMA
 from insetu.core.topology.engine_topology import (
     TOPOLOGY_SCHEMA,
     force_topology_scan,
@@ -1026,31 +1028,44 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertIn("Always check edge cases.", copied_prompt)
         self.assertIn("<<<<<<< FILE:", copied_prompt)
 
-        # 4. agent/run_test refuses an unapproved custom command (403), and the caller cannot approve it.
-        #    Only the human-only bridge/test/approve route records an approval (P5).
+        # 4. testing/run refuses an unapproved template (403); only human-only testing/approve records an approval (P5).
+        apply_declarative_schema("testing", TESTING_SCHEMA, "default")
         app = Flask(__name__)
-        app.register_blueprint(agent_bp.bp)
-        app.register_blueprint(bridge_bp.bp)
+        app.register_blueprint(testing_bp.bp)
         client = app.test_client()
         command = "python3 -c \"print('custom test ok')\""
-        unapproved_resp = client.post("/api/default/agent/run_test", json={"repo": "alpha", "command": command})
+        (self.repo_dir / ".insetu-data" / "settings").mkdir(parents=True, exist_ok=True)
+        (self.repo_dir / ".insetu-data" / "settings" / "testing.md").write_text(
+            f"---\ncommands:\n  unit:\n    template: {json.dumps(command)}\n---\n", encoding="utf-8"
+        )
+        unapproved_resp = client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit"})
         self.assertEqual(unapproved_resp.status_code, 403)
         self.assertEqual(unapproved_resp.get_json()["status"], "needs_approval")
 
-        # A stale 'approve' flag from before P5 must not approve anything.
-        self_approve_resp = client.post("/api/default/agent/run_test", json={"repo": "alpha", "command": command, "approve": True})
+        from insetu.core.sdk import execution_frame as _ef
+        with _ef(origin="agent"):
+            self_approve_resp = client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit", "approve": True})
         self.assertEqual(self_approve_resp.status_code, 403)
-        self.assertEqual(self_approve_resp.get_json()["status"], "needs_approval")
 
-        approval_resp = client.post("/api/default/bridge/test/approve", json={"repo": "alpha", "command": command})
+        approval_resp = client.post("/api/default/testing/approve", json={"repo": "alpha", "command_name": "unit", "template": command})
         self.assertEqual(approval_resp.status_code, 200)
         self.assertEqual(approval_resp.get_json()["status"], "approved")
 
-        # Once a person approved it, the same command runs, and the approval persists in host.json.
-        approved_resp = client.post("/api/default/agent/run_test", json={"repo": "alpha", "command": command})
-        self.assertEqual(approved_resp.status_code, 200)
-        self.assertEqual(approved_resp.get_json()["status"], "passed")
-        self.assertIn("custom test ok", approved_resp.get_json()["stdout"])
+        approved_resp = client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit"})
+        self.assertEqual(approved_resp.status_code, 202)
+        run_id = approved_resp.get_json()["run_id"]
+        deadline = time.time() + 10.0
+        detail = {}
+        while time.time() < deadline:
+            d_resp = client.get(f"/api/default/testing/run/{run_id}")
+            if d_resp.status_code == 200:
+                detail = d_resp.get_json() or {}
+                if detail.get("status") in ("passed", "failed", "errored"):
+                    break
+            time.sleep(0.05)
+        self.assertEqual(detail.get("status"), "passed")
+        log_resp = client.get(f"/api/default/testing/run/{run_id}/log?offset=0").get_json()
+        self.assertIn("custom test ok", log_resp.get("text", ""))
 
     def test_cartographer_symbol_drift_watermark_and_topology_audit_upkeep(self):
         """Cartographer flags modified functions with [stale?] when their CODE_INDEX.md comment is unchanged, and topology.audit_upkeep + colon-scoped /upkeep:docs resolve cleanly."""

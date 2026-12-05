@@ -1,6 +1,6 @@
 ## Test Failure Triage Rubric
 
-When analyzing test suite failures from `agent.run_test`:
+When analyzing test suite failures from `testing.run`:
 1. **Classify the Failure:**
    * **Code Regression:** The implementation violated an established contract, raised an unhandled exception, or broke an invariant. Fix the implementation file.
    * **Stale Test Expectation:** An intentional architectural change updated a return schema, function signature, or UI tag, and the test assertion reflects the old contract. Update the test file.

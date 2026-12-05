@@ -186,6 +186,13 @@ _QUERY_CONTEXT_RE = re.compile(
 )
 
 
+def strip_query_context_directives(raw_text: str) -> str:
+    """Removes bounded <<<<<<< QUERY_CONTEXT ... >>>>>>> EXECUTE blocks from raw_text."""
+    if not raw_text or "QUERY_CONTEXT" not in raw_text:
+        return raw_text or ""
+    return _QUERY_CONTEXT_RE.sub("", raw_text)
+
+
 def extract_query_context_directives(raw_text: str) -> List[str]:
     """Extracts bounded <<<<<<< QUERY_CONTEXT read directives from an LLM response, tolerating web-chat chevron meltdown."""
     if not raw_text or "QUERY_CONTEXT" not in raw_text:
@@ -292,4 +299,6 @@ __all__ = [
     "TestFailureItem",
     "parse_junit_xml",
     "parse_test_tail_output",
+    "extract_query_context_directives",
+    "strip_query_context_directives",
 ]

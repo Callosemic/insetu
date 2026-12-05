@@ -1,0 +1,382 @@
+"""Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison."""
+import shlex
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from insetu.core.agent.schemas import strip_query_context_directives
+from insetu.core.agent.schemas.diagnostics import TestDiagnosticSchema, parse_junit_xml, parse_test_tail_output
+from insetu.core.agent.schemas.plan import extract_task_manage_directives
+from insetu.core.bridge.bridge_vfs import process_sync_transaction
+from insetu.core.bridge.parser import parse_blocks
+from insetu.core.sdk import (
+    create_scratch_dir,
+    is_subpath,
+    write_scratch_files,
+)
+from insetu.core.utils_core import InSetuURI, get_repo_path, get_sister_repos, get_workspace_physics, parse_frontmatter
+
+SCRATCH_EXCLUDE_NAMES = (
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".insetu",
+    ".venv",
+    "venv",
+)
+
+MAX_RUN_TIMEOUT_SECONDS = 600
+
+
+def load_repo_test_commands(ctx, repo: str) -> Dict[str, Dict[str, Any]]:
+    """Loads shared (.insetu-data/settings/testing.md) and local (.insetu-data/settings.local/testing.md) command declarations."""
+    commands: Dict[str, Dict[str, Any]] = {}
+    for tier_rel in (".insetu-data/settings/testing.md", ".insetu-data/settings.local/testing.md"):
+        raw = ctx.vfs.read(f"vfs://{repo}/{tier_rel}")
+        if not raw:
+            continue
+        meta, _, _ = parse_frontmatter(raw)
+        if not isinstance(meta, dict):
+            continue
+        raw_cmds = meta.get("commands")
+        if isinstance(raw_cmds, dict):
+            for name, spec in raw_cmds.items():
+                if isinstance(spec, dict) and spec.get("template"):
+                    raw_timeout = spec.get("timeout", 300)
+                    commands[str(name)] = {
+                        "template": str(spec["template"]).strip(),
+                        "timeout": raw_timeout,
+                    }
+    return commands
+
+
+def validate_command_timeout(raw_timeout: Any) -> Tuple[bool, int, str]:
+    """D2: timeout must be a positive integer, capped at 600s."""
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
+        return False, 0, f"Invalid 'timeout' in testing.md: expected a positive integer, got {raw_timeout!r}."
+    return True, min(raw_timeout, MAX_RUN_TIMEOUT_SECONDS), ""
+
+
+def suggest_test_command(ctx, repo: str) -> Dict[str, Any]:
+    """Suggests a default command template for an undeclared repo without approving or running it."""
+    if ctx.vfs.read(f"vfs://{repo}/tests/run_unit_tests.py"):
+        return {"command_name": "unit", "template": "python3 tests/run_unit_tests.py {tests} --junitxml={junit_xml}"}
+    if ctx.vfs.read(f"vfs://{repo}/pyproject.toml") or ctx.resolve_path(f"vfs://{repo}/tests", must_exist=True, allow_heal=False):
+        return {"command_name": "unit", "template": "pytest {tests} --junitxml={junit_xml}"}
+    if ctx.vfs.read(f"vfs://{repo}/package.json"):
+        return {"command_name": "unit", "template": "npm test"}
+    if ctx.vfs.read(f"vfs://{repo}/Cargo.toml"):
+        return {"command_name": "unit", "template": "cargo test"}
+    return {"command_name": "unit", "template": "pytest {tests} --junitxml={junit_xml}"}
+
+
+def _strip_dot_slash(raw: str) -> str:
+    norm = raw.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def extract_entry_script_from_template(template: str, repo_root: Optional[Path] = None) -> Optional[str]:
+    """Returns the relative entry script path if a template invokes a local script (tokens[0], script arg, or python -m)."""
+    try:
+        tokens = shlex.split(template or "")
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    # Check python -m <module>
+    for idx, tok in enumerate(tokens[:-1]):
+        if tok == "-m" and idx >= 1:
+            mod_rel = tokens[idx + 1].replace(".", "/")
+            if repo_root is not None:
+                for cand in (f"{mod_rel}.py", f"{mod_rel}/__init__.py"):
+                    if (repo_root / cand).is_file():
+                        return cand
+            return None
+    for idx, tok in enumerate(tokens):
+        if tok.startswith("-") or "{" in tok or Path(tok).is_absolute() or ".." in tok:
+            continue
+        clean = _strip_dot_slash(tok)
+        if not clean:
+            continue
+        if clean.endswith((".py", ".sh", ".mjs", ".js")):
+            return clean
+        if "/" in clean and repo_root is not None and (repo_root / clean).is_file():
+            return clean
+    return None
+
+
+def _is_pytest_test_filename(name: str) -> bool:
+    return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def validate_selection(
+    ctx,
+    repo: str,
+    selection: List[str],
+    *,
+    known_test_ids: Optional[List[str]] = None,
+    last_failed_ids: Optional[List[str]] = None,
+    patch_touched_files: Optional[List[str]] = None,
+    is_python_runner: bool = True,
+) -> Tuple[bool, List[str], str]:
+    """Validates {tests} selection items against strict confinement, pytest test-file patterns, and known-id rules."""
+    repo_root = Path(get_repo_path(repo, ctx.workspace_id)).resolve()
+    known_set = set(known_test_ids or [])
+    expanded_raw: List[str] = []
+    for raw_item in (selection or []):
+        item = str(raw_item or "").strip()
+        if not item:
+            return False, [], "Empty selection item is refused."
+        if item == "last_failed":
+            expanded_raw.extend(last_failed_ids or [])
+        elif item == "patch_touched":
+            expanded_raw.extend(patch_touched_files or [])
+        else:
+            expanded_raw.append(item)
+
+    resolved: List[str] = []
+    for item in expanded_raw:
+        item = str(item or "").strip()
+        if not item:
+            return False, [], "Empty selection item is refused."
+        if item.startswith("-"):
+            return False, [], f"Selection item '{item}' must not start with '-'."
+        if "::" in item:
+            if not is_python_runner:
+                return False, [], "Test IDs ('::') are only supported for Python/pytest runners; pass file paths instead."
+            if item not in known_set:
+                return False, [], f"Unknown test id '{item}'."
+            file_part = item.split("::", 1)[0]
+            fp = Path(file_part)
+            if fp.is_absolute() or ".." in fp.parts:
+                return False, [], f"Selection test id '{item}' must reference a relative path inside the repository."
+            real_fp = (repo_root / fp).resolve()
+            if not is_subpath(real_fp, repo_root):
+                return False, [], f"Selection test id '{item}' escapes the repository."
+            if not real_fp.is_file() or not _is_pytest_test_filename(real_fp.name):
+                return False, [], f"Selection test id '{item}' does not reference an existing test file."
+            resolved.append(item)
+            continue
+        p = Path(item)
+        if p.is_absolute() or ".." in p.parts:
+            return False, [], f"Selection path '{item}' must be relative inside the repository."
+        cand = repo_root / p
+        real_cand = cand.resolve()
+        if not is_subpath(real_cand, repo_root):
+            return False, [], f"Selection path '{item}' escapes the repository."
+        if not real_cand.is_file():
+            return False, [], f"Selection file '{item}' does not exist."
+        if is_python_runner and not _is_pytest_test_filename(real_cand.name):
+            return False, [], f"Selection file '{item}' is not a test file (expected test_*.py or *_test.py)."
+        resolved.append(real_cand.relative_to(repo_root).as_posix())
+    return True, resolved, ""
+
+
+def classify_run_result(
+    *,
+    exit_code: int,
+    xml_text: Optional[str],
+    output_tail: str = "",
+    timed_out: bool = False,
+    cancelled: bool = False,
+    partial: bool = False,
+    repo_root: Optional[Path] = None,
+    log_path: str = "",
+    xml_path: str = "",
+) -> Dict[str, Any]:
+    """Classifies a test run outcome into TestDiagnosticSchema (single XML parse)."""
+    if cancelled:
+        return TestDiagnosticSchema(status="cancelled", partial=partial, degraded=False, log_path=log_path, xml_path=xml_path, exit_code=exit_code).to_dict()
+    if timed_out:
+        return TestDiagnosticSchema(status="timed_out", partial=partial, degraded=False, log_path=log_path, xml_path=xml_path, exit_code=exit_code).to_dict()
+
+    if xml_text and xml_text.strip():
+        ok, diag, _ = parse_junit_xml(xml_text, exit_code=exit_code, repo_root=repo_root)
+        if ok and diag is not None:
+            diag.partial = partial
+            diag.degraded = False
+            diag.log_path = log_path
+            diag.xml_path = xml_path
+            return diag.to_dict()
+
+    tail_diag = parse_test_tail_output(output_tail or "", exit_code=exit_code)
+    if exit_code != 0 and (
+        "Traceback (most recent call last):" in (output_tail or "")
+        or "INTERNALERROR>" in (output_tail or "")
+        or exit_code in (126, 127)
+    ):
+        return TestDiagnosticSchema(
+            status="errored",
+            partial=partial,
+            degraded=True,
+            label="no per-test results",
+            error_count=1,
+            total_count=1,
+            raw_tail=output_tail,
+            log_path=log_path,
+            xml_path=xml_path,
+            runner_type="exit_code",
+            exit_code=exit_code,
+        ).to_dict()
+
+    tail_diag.status = "passed" if exit_code == 0 else "failed"
+    tail_diag.partial = partial
+    tail_diag.degraded = True
+    tail_diag.label = "no per-test results"
+    tail_diag.log_path = log_path
+    tail_diag.xml_path = xml_path
+    return tail_diag.to_dict()
+
+
+def compare_runs(baseline_result: Dict[str, Any], current_result: Dict[str, Any], *, partial: bool = False) -> Dict[str, Any]:
+    """Compares current run against baseline: newly_failing, fixed, still_failing, added, removed."""
+    b_pass = set(baseline_result.get("passed_ids") or [])
+    b_fail = set(baseline_result.get("failed_ids") or [])
+    c_pass = set(current_result.get("passed_ids") or [])
+    c_fail = set(current_result.get("failed_ids") or [])
+    b_all = b_pass | b_fail
+    c_all = c_pass | c_fail
+    return {
+        "newly_failing": sorted(c_fail - b_fail),
+        "fixed": sorted(c_pass & b_fail),
+        "still_failing": sorted(c_fail & b_fail),
+        "added": sorted(c_all - b_all),
+        "removed": [] if partial else sorted(b_all - c_all),
+    }
+
+
+def mark_expected_failures(current_result: Dict[str, Any], expected_failures: List[str]) -> Dict[str, Any]:
+    """Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly."""
+    expected = set(expected_failures or [])
+    c_pass = set(current_result.get("passed_ids") or [])
+    c_fail = set(current_result.get("failed_ids") or [])
+    msg_by_id = {
+        str(f.get("test_id") or ""): str(f.get("message") or "")
+        for f in (current_result.get("failures") or [])
+        if isinstance(f, dict)
+    }
+    return {
+        "failed_as_expected": sorted(c_fail & expected),
+        "passed_unexpectedly": sorted(c_pass & expected),
+        "failed_unexpectedly": sorted(c_fail - expected),
+        "messages": {tid: msg_by_id.get(tid, "") for tid in sorted(c_fail | (c_pass & expected))},
+    }
+
+
+def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, Any]] = None, max_failures: int = 35) -> str:
+    """Renders a copy-ready text summary for a model, capped at max_failures."""
+    res = run_record.get("result") or {}
+    failures = list(res.get("failures") or [])
+    lines = [
+        f"Test Run {run_record.get('run_id', '')} ({run_record.get('repo', '')}): {run_record.get('status', res.get('status', 'unknown'))}",
+        f"Passed: {res.get('passed_count', 0)} | Failed: {res.get('failed_count', 0)} | Errors: {res.get('error_count', 0)}",
+    ]
+    if comparison:
+        lines.append(
+            f"Comparison: +{len(comparison.get('newly_failing', []))} newly failing, "
+            f"{len(comparison.get('fixed', []))} fixed, {len(comparison.get('still_failing', []))} still failing"
+        )
+    shown = failures[:max_failures]
+    for item in shown:
+        lines.append(f"- {item.get('test_id', 'test')}: {item.get('message', '')}")
+    omitted = len(failures) - len(shown)
+    if omitted > 0:
+        lines.append(f"... and {omitted} more failure(s) omitted.")
+    if run_record.get("log_path"):
+        lines.append(f"Log: {run_record['log_path']}")
+    return "\n".join(lines)
+
+
+def _build_scratch_gate_resolutions(parsed: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Dict[str, str]]:
+    """Approves only live-tree overwrite/delete confirmations (DESTRUCTIVE_DELETE, OVERWRITE_EXISTING); never syntax."""
+    resolutions: Dict[str, Dict[str, str]] = {}
+    for raw_fp, blocks in parsed.items():
+        for blk in blocks:
+            b_type = blk.get("type", "exact")
+            cid = blk.get("id")
+            if b_type == "delete_file":
+                key = cid or raw_fp
+                resolutions[key] = {"approved_gate": "DESTRUCTIVE_DELETE"}
+            elif b_type == "exact" and not (blk.get("search") or "").strip():
+                key = cid or raw_fp
+                resolutions[key] = {"approved_gate": "OVERWRITE_EXISTING"}
+    return resolutions
+
+
+def apply_patch_to_scratch(
+    ctx,
+    patch_text: str,
+    repos: List[str],
+    scratch_root: str,
+) -> Tuple[bool, str, Dict[str, str]]:
+    """Evaluates patch via bridge dry-run (no healing, no force=True, no live writes) and materializes into a job-owned scratch copy."""
+    _, cleaned_tm = extract_task_manage_directives(patch_text or "")
+    cleaned = strip_query_context_directives(cleaned_tm or "").strip()
+    parsed = parse_blocks(cleaned)
+    for blocks in parsed.values():
+        for blk in blocks:
+            if blk.get("type") == "rename":
+                return False, "RENAME isn't supported in patch runs yet.", {}
+
+    sister_repos = get_sister_repos(ctx.workspace_id)
+    _, ws_root = get_workspace_physics(ctx.workspace_id)
+    gate_resolutions = _build_scratch_gate_resolutions(parsed)
+    with ctx.vfs as vfs:
+        tel, buffers, _ = process_sync_transaction(
+            vfs,
+            ctx.workspace_id,
+            {
+                "text": cleaned,
+                "dry_run": True,
+                "repair_mode": "off",
+                "auto_heal": False,
+                "unattended": False,
+                "resolutions": gate_resolutions,
+            },
+            sister_repos,
+            ws_root,
+            return_buffers=True,
+            ctx=ctx,
+        )
+    auto_skipped = [
+        p for p in (tel.get("patches") or [])
+        if p.get("status") == "auto_skipped" and "already_applied" not in (p.get("flags") or [])
+    ]
+    if auto_skipped:
+        reasons = "; ".join(str(p.get("error_message") or p.get("resolution_type") or "auto_skipped") for p in auto_skipped)
+        return False, f"Patch block was auto_skipped and not applied: {reasons}", {}
+    if not tel.get("can_commit"):
+        err_msgs = [p.get("error_message") or p.get("status") for p in (tel.get("patches") or []) if p.get("status") != "resolved"]
+        return False, "; ".join(str(m) for m in err_msgs) or tel.get("message") or "Patch did not apply cleanly.", {}
+
+    sources = {r: get_repo_path(r, ctx.workspace_id) for r in repos}
+    parent_dir = Path(next(iter(sources.values()))).resolve().parent.as_posix() if sources else ws_root
+    create_scratch_dir(
+        scratch_root,
+        sources,
+        exclude_names=SCRATCH_EXCLUDE_NAMES,
+        ttl_seconds=3600,
+        owner="testing_scratch",
+        workspace_id=ctx.workspace_id,
+        link_siblings_of=parent_dir,
+    )
+    deleted_uris = {
+        p.get("resolved_file")
+        for p in (tel.get("patches") or [])
+        if p.get("resolution_type") in ("delete_file", "move_file", "archive_file") and p.get("resolved_file")
+    }
+    rel_buffers: Dict[str, Optional[str]] = {}
+    for uri_str, content in (buffers or {}).items():
+        try:
+            u = InSetuURI(uri_str)
+        except Exception:
+            continue
+        if u.scheme == "vfs" and u.repo in sources and u.path and "*" not in u.path and "?" not in u.path:
+            rel_key = f"{u.repo}/{u.path.lstrip('/')}"
+            rel_buffers[rel_key] = None if (uri_str in deleted_uris and content == "") else content
+    write_scratch_files(scratch_root, rel_buffers, workspace_id=ctx.workspace_id)
+    return True, "", {r: (Path(scratch_root) / r).as_posix() for r in repos}

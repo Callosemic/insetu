@@ -7,7 +7,6 @@ Contains zero SQL writes and zero database commits; session persistence is owned
 """
 
 from datetime import datetime
-import json
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
@@ -18,7 +17,6 @@ from insetu.core.agent.schemas.plan import (
     tick_task_in_plan_markdown,
 )
 from insetu.core.bridge.parser import (
-    collect_live_files_for_patch_healing as _collect_live_files_for_patch_healing,
     parse_blocks,
     serialize_block_chunk,
 )
@@ -28,9 +26,6 @@ from insetu.core.utils_core import (
     get_sister_repos,
     interpolate_mustache_chain as _interpolate_all_syntax,
 )
-
-
-AGENT_TEST_HEAL_ORIGIN_PREFIX = "agent.test_heal"
 
 
 def _canon_plan_uri(raw_uri: Any) -> str:
@@ -236,8 +231,8 @@ def execute_bridge_sync_and_test_gate(
     set_node_state_fn: Callable[[str, Dict[str, Any]], Dict[str, Any]],
 ) -> Tuple[str, Optional[str]]:
     """
-    Executes the `bridge.sync` verification/commit step with bounded `n-1` test-failure self-healing
-    and transactional rollback under `strict_test_enforcement`.
+    Executes the `bridge.sync` verification/commit step. With `run_tests_on_code`, a live commit files a
+    `testing.request` for a person to start; `strict_test_enforcement` is refused before writing until P18.
     Returns `(updated_final_response_text, updated_last_transaction_id)`.
     """
     nid = node["id"]
@@ -257,6 +252,11 @@ def execute_bridge_sync_and_test_gate(
 
     raw_dry_flag = node_payload.get("validate_only") if "validate_only" in node_payload else node_payload.get("dry_run")
     is_validate_only = (raw_dry_flag.strip().lower() in ("true", "1", "yes")) if isinstance(raw_dry_flag, str) else bool(raw_dry_flag)
+    if not is_validate_only and strict_test_val:
+        err_msg = "Strict test enforcement waits on P18 (agent-started test runs); commit refused before writing."
+        with context_lock:
+            set_node_state_fn(nid, {"status": "failed", "can_commit": False, "failed_cells": [], "error": err_msg})
+        return final_response_text, last_transaction_id
     max_self_heal = 1 if not is_ai_assisted else int(node.get("max_retries", 3) or 3)
 
     for heal_attempt in range(max_self_heal):
@@ -311,61 +311,18 @@ def execute_bridge_sync_and_test_gate(
         if isinstance(bridge_res, dict) and bridge_res.get("can_commit"):
             committed_tx_id = bridge_res.get("transaction_id") if not is_validate_only else None
             test_diag_res = None
-            if not is_validate_only and (run_tests_val or strict_test_val):
-                ctx.jobs.update_progress(f"Step {cur_step}/{total_nodes} [{nid}]: Running post-commit test gate...")
+            requested_test_run_id = None
+            if not is_validate_only and run_tests_val:
+                ctx.jobs.update_progress(f"Step {cur_step}/{total_nodes} [{nid}]: Requesting post-commit test run...")
                 try:
-                    test_diag_res = ctx.call("bridge.test", repo=primary_repo_name, target_files=target_files, wait=True)
+                    req_res = ctx.call("testing.request", repo=primary_repo_name)
+                    if isinstance(req_res, dict) and req_res.get("run_id"):
+                        requested_test_run_id = req_res["run_id"]
+                        test_diag_res = {**req_res, "test_run_id": requested_test_run_id}
+                    elif isinstance(req_res, dict):
+                        test_diag_res = req_res
                 except Exception as test_err:
-                    test_diag_res = {"status": "ERROR", "exit_code": -1, "raw_tail": str(test_err), "failures": []}
-                if isinstance(test_diag_res, dict):
-                    with context_lock:
-                        envelope.sys["last_exit_code"] = int(test_diag_res.get("exit_code", 0) or 0)
-                        envelope.sys["test_failure_count"] = int(test_diag_res.get("failed_count", 0) or 0)
-                if isinstance(test_diag_res, dict) and test_diag_res.get("status") not in ("PASSED", "passed"):
-                    fail_tail = test_diag_res.get("raw_tail") or json.dumps(test_diag_res.get("failures") or [])
-                    if strict_test_val and heal_attempt + 1 < max_self_heal:
-                        ctx.jobs.update_progress(f"Step {cur_step}/{total_nodes} [{nid}]: Test gate failed; self-healing ({heal_attempt + 1}/{max_self_heal})...")
-                        if committed_tx_id and committed_tx_id not in turn_transaction_ids:
-                            turn_transaction_ids.append(committed_tx_id)
-                        live_disk_context = _collect_live_files_for_patch_healing(ctx, parsed_blocks, envelope.readonly_files)
-                        feedback_body = (
-                            f"[TEST GATE FAILURE FEEDBACK]: Your patch applied cleanly, but the test suite failed:\n{fail_tail}\n\n"
-                            f"{live_disk_context}\n\nPlease fix the regression and output a Yomama patch block against the current file on disk."
-                        )
-                        heal_messages = list(history_messages or []) + [
-                            {"role": "assistant", "content": patch_text},
-                            {"role": "user", "content": feedback_body},
-                        ]
-                        heal_llm = ctx.call(
-                            "llm.complete", messages=heal_messages,
-                            system="You are the inSetu Yomama Patch Healer. Repair the test regression against the exact disk content provided.",
-                            tier="fast", profile_id=active_profile_id, output_schema="yomama_patch",
-                            caller_tag=f"{AGENT_TEST_HEAL_ORIGIN_PREFIX}.{routine.get('id', routine_id)}", wait=True,
-                        )
-                        patch_text = heal_llm.get("text", "") if isinstance(heal_llm, dict) else str(heal_llm)
-                        final_response_text = patch_text
-                        set_node_state_fn("generate_patch", {"status": "completed", "text": patch_text})
-                        continue
-                    elif strict_test_val:
-                        txs_to_revert = list(turn_transaction_ids) + ([committed_tx_id] if committed_tx_id and committed_tx_id not in turn_transaction_ids else [])
-                        for rev_tx in reversed(txs_to_revert):
-                            try:
-                                ctx.call("bridge.revert", transaction_id=rev_tx, target_state="initial", wait=True)
-                            except Exception:
-                                pass
-                        turn_transaction_ids.clear()
-                        committed_files.clear()
-                        last_transaction_id = None
-                        final_response_text = (
-                            (final_response_text or patch_text)
-                            + f"\n\n⏪ **Strict Test Gate Failed — Rolled Back Transaction (`{committed_tx_id}`):**\n```\n{fail_tail[:1500]}\n```"
-                        )
-                        with context_lock:
-                            set_node_state_fn(nid, {
-                                "status": "failed", "can_commit": False, "rolled_back": True,
-                                "test_diagnostics": test_diag_res, "error": f"Strict test gate failed: {fail_tail[:500]}",
-                            })
-                        return final_response_text, last_transaction_id
+                    test_diag_res = {"status": "requested_error", "error": str(test_err)}
 
             with context_lock:
                 if not is_validate_only:
@@ -380,11 +337,14 @@ def execute_bridge_sync_and_test_gate(
                     healed_note = f" (after {total_heals} self-heal pass(es))" if total_heals > 0 else ""
                     if not final_response_text:
                         final_response_text = f"✅ Applied {resolved_count} patch(es) cleanly{healed_note} (`{last_transaction_id}`)."
-                set_node_state_fn(nid, {
+                node_state = {
                     "status": "completed", "can_commit": True, "failed_cells": [],
                     "transaction_id": last_transaction_id, "committed_files": list(target_files),
                     "bridge_telemetry": bridge_res, "test_diagnostics": test_diag_res,
-                })
+                }
+                if requested_test_run_id:
+                    node_state["test_run_id"] = requested_test_run_id
+                set_node_state_fn(nid, node_state)
             return final_response_text, last_transaction_id
 
         failed_cells_list = []
