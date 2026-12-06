@@ -175,7 +175,7 @@ window.inSetu.utils.syncExtensionDependencyMeta = function(configResponseData) {
 
 window.inSetu = window.inSetu || {};
 // Pre-seed foundational OS chassis modules to protect against offline cache misses or backend latency
-const _baseCore = ['bridge', 'gather', 'cartographer', 'config', 'editor', 'fs', 'system', 'workers', 'auth', 'security', 'topology', 'offline', 'llm', 'agent', 'prompts', 'mcp', 'remote'];
+const _baseCore = ['bridge', 'gather', 'cartographer', 'config', 'editor', 'fs', 'system', 'workers', 'auth', 'security', 'topology', 'offline', 'llm', 'agent', 'prompts', 'mcp', 'remote', 'testing'];
 window.inSetu.CORE_MODULES = window.inSetu.CORE_MODULES && window.inSetu.CORE_MODULES.size > 0 
     ? window.inSetu.CORE_MODULES 
     : new Set(window.CORE_MODULES || _baseCore);
@@ -192,7 +192,8 @@ export const CORE_UI_SCRIPTS = [
     '/static/extensions/config/config.js',
     '/static/extensions/offline/offline_ui.js',
     '/static/extensions/agent/agent.js',
-    '/static/extensions/prompts/prompts.js'
+    '/static/extensions/prompts/prompts.js',
+    '/static/extensions/testing/testing.js'
 ];
 window.inSetu.stores = window.inSetu.stores || {};
 window.inSetu.extensions = window.inSetu.extensions || {};
@@ -395,8 +396,55 @@ export async function copyRawText(text, successMsg = "✅ Copied!") {
         throw e;
     }
 }
+/** Writes text from a string or Promise/factory to the clipboard via ClipboardItem (Safari gesture-safe) with writeText fallback. */
+export async function copyTextFromPromise(textOrPromiseFactory) {
+    const startPromise = () => {
+        try {
+            const raw = typeof textOrPromiseFactory === 'function' ? textOrPromiseFactory() : textOrPromiseFactory;
+            return Promise.resolve(raw).then(val => String(val ?? ''));
+        } catch (err) {
+            return Promise.reject(err);
+        }
+    };
+    if (typeof ClipboardItem !== 'undefined' && typeof Blob !== 'undefined' && Boolean(navigator.clipboard?.write)) {
+        const textPromise = startPromise();
+        const blobPromise = textPromise.then(text => new Blob([text], { type: 'text/plain' }));
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blobPromise })]);
+        return await textPromise;
+    }
+    const text = await startPromise();
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable.");
+    await navigator.clipboard.writeText(text);
+    return text;
+}
+
+export function openSlot(slotId) {
+    const slots = window.ExtensionRegistry?.getLayoutSlots?.() || [];
+    const slot = slots.find(s => s.id === slotId || s.rawId === slotId);
+    const targetId = slot?.id || slotId;
+    const layout = window.Sutram?.stores?.Layout?.getState?.();
+    let colId = null;
+    if (layout?.columns) {
+        for (const [c, colObj] of Object.entries(layout.columns)) {
+            if ((colObj?.pinned || []).some(p => p.id === targetId || p.rawId === slotId)) { colId = c; break; }
+        }
+    }
+    if (!colId) {
+        const hookRes = window.ExtensionRegistry?.getUIHook?.('sutram:resolve-preferred-column');
+        colId = typeof hookRes === 'function' ? hookRes(slot?.targetParent) : 'center';
+    }
+    const ws = window.inSetu?.utils?.getActiveWorkspace?.() || 'default';
+    const hash = `#/${encodeURIComponent(ws)}/${colId}/${encodeURIComponent(targetId)}`;
+    if (typeof window !== 'undefined' && window.location) {
+        window.location.hash = hash;
+    }
+    return { colId, slotId: targetId, hash };
+}
+
 window.inSetu.utils.copyToClipboard = copyToClipboard;
 window.inSetu.utils.copyRawText = copyRawText;
+window.inSetu.utils.copyTextFromPromise = copyTextFromPromise;
+window.inSetu.ui.openSlot = openSlot;
 window.inSetu.utils.parseURI = function(pathStr) {
     return new InSetuURI(pathStr);
 };

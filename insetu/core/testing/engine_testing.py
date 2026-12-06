@@ -1,6 +1,7 @@
 """Tier 2 Core Testing Engine: background test runs on a JUnit XML contract."""
 import hashlib
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -25,11 +26,13 @@ from insetu.core.sdk import (
     read_file_range,
     register_protected_vfs_targets,
     remove_scratch_dir,
+    validate_session_id,
     write_scratch_files,
 )
 from insetu.core.utils_core import get_repo_path, get_sister_repos
 from .run_ledger import (
     TESTING_SCHEMA,
+    delete_run_records,
     get_run_record,
     insert_run_record,
     list_run_records,
@@ -37,12 +40,17 @@ from .run_ledger import (
     update_run_record,
 )
 from .runner import (
+    MAX_XML_READ_BYTES,
     apply_patch_to_scratch,
     classify_run_result,
     compare_runs,
     extract_entry_script_from_template,
+    extract_patch_repos,
     load_repo_test_commands,
     mark_expected_failures,
+    read_bounded_via_gate as _read_bounded_via_gate,
+    read_tail_via_gate as _read_tail_via_gate,
+    register_attested_test_scripts as _register_attested_test_scripts,
     render_run_text,
     suggest_test_command,
     validate_command_timeout,
@@ -63,7 +71,6 @@ __depends__ = ["topology", "bridge", "llm", "agent"]
 HUMAN_ORIGINS = _attestations.HUMAN_ORIGINS
 ALLOWED_TARGETS = frozenset({"working_tree", "patch", "ref"})
 MAX_PATCH_TEXT_BYTES = 2 * 1024 * 1024
-MAX_XML_READ_BYTES = 20 * 1024 * 1024
 REQUEST_TTL_SECONDS = 86400
 RUN_RETENTION_TTL_SECONDS = 30 * 86400
 
@@ -75,58 +82,6 @@ def _safe_json_loads(raw: Any, default: Any) -> Any:
         return json.loads(raw)
     except Exception:
         return default
-
-
-def _read_bounded_via_gate(path: str, workspace_id: str, max_total_bytes: int = MAX_XML_READ_BYTES) -> Tuple[Optional[str], bool]:
-    """Reads a file in chunks via read_file_range up to max_total_bytes. Returns (text_or_None, truncated)."""
-    parts: List[str] = []
-    offset = 0
-    while offset < max_total_bytes:
-        try:
-            chunk, next_off, total = read_file_range(path, workspace_id=workspace_id, offset=offset, max_bytes=65536)
-        except PermissionError:
-            return None, False
-        if total == 0:
-            return None, False
-        if total > max_total_bytes:
-            return None, True
-        parts.append(chunk)
-        if next_off <= offset or next_off >= total:
-            break
-        offset = next_off
-    return "".join(parts), False
-
-
-def _read_tail_via_gate(path: str, workspace_id: str, tail_bytes: int = 8000) -> str:
-    try:
-        _, _, total = read_file_range(path, workspace_id=workspace_id, offset=0, max_bytes=1)
-        if total <= 0:
-            return ""
-        start = max(0, total - tail_bytes)
-        txt, _, _ = read_file_range(path, workspace_id=workspace_id, offset=start, max_bytes=tail_bytes + 64)
-        return txt
-    except PermissionError:
-        return ""
-
-
-def _register_attested_test_scripts(workspace_id: Optional[str] = None) -> None:
-    """Re-registers approved test command entry scripts as protected VFS targets on boot."""
-    for rec in _attestations.list_attestations("command"):
-        detail = rec.get("detail") or {}
-        if detail.get("kind") != "test":
-            continue
-        repo_name = str(detail.get("repo") or "").strip()
-        subj = str(rec.get("subject") or "")
-        wid = subj.split("|", 1)[0] if "|" in subj else (workspace_id or "default")
-        repo_root = None
-        if repo_name:
-            try:
-                repo_root = Path(get_repo_path(repo_name, wid)).resolve()
-            except Exception:
-                repo_root = None
-        script = extract_entry_script_from_template(detail.get("command") or "", repo_root=repo_root)
-        if script:
-            register_protected_vfs_targets(script)
 
 
 @testing_bp.on("workspace_boot", priority=20)
@@ -144,6 +99,7 @@ class RunPayload(TypedDict, total=False):
     selection: List[str]
     expected_failures: List[str]
     baseline_run_id: str
+    session_id: str
 
 
 class ApprovePayload(TypedDict):
@@ -154,6 +110,10 @@ class ApprovePayload(TypedDict):
 
 class RunIdPayload(TypedDict):
     run_id: str
+
+
+class PinPayload(RunIdPayload, total=False):
+    pinned: bool
 
 
 def _pid_alive(pid: int) -> bool:
@@ -309,6 +269,7 @@ def _submit_validated_run(
     group_id: str,
     existing_run_id: Optional[str] = None,
     requested_by: str = "",
+    explicit_session_id: str = "",
 ):
     template = validated["template"]
     timeout_sec = validated["timeout"]
@@ -321,7 +282,8 @@ def _submit_validated_run(
     planned_scratch = (run_dir / "scratch").as_posix() if target == "patch" else ""
     sig = hashlib.sha256(template.encode("utf-8")).hexdigest()[:16]
     target_digest = hashlib.sha256((patch_text or "").encode("utf-8")).hexdigest() if target == "patch" else ""
-    sid = get_active_telemetry_session_id(ctx.workspace_id) or ""
+    existing_rec = get_run_record(ctx, existing_run_id) if existing_run_id else None
+    sid = (existing_rec.get("session_id") or "") if existing_rec is not None else (explicit_session_id or get_active_telemetry_session_id(ctx.workspace_id) or "")
 
     if not existing_run_id:
         for r in list_run_records(ctx, repo=repo, limit=10):
@@ -332,6 +294,7 @@ def _submit_validated_run(
                 and r.get("target_kind") == target
                 and r.get("target_digest") == target_digest
                 and r.get("selection_json") == json.dumps(resolved_sel)
+                and (r.get("session_id") or "") == sid
             ):
                 return {"status": "accepted", "run_id": r["run_id"], "coalesced": True}, 202
 
@@ -431,12 +394,24 @@ def api_testing_run(ctx):
         if not ok_l:
             return {"error": err_l}, 400
 
+    ok_sid, explicit_sid = validate_session_id(data.get("session_id"))
+    if not ok_sid:
+        return {"error": explicit_sid}, 400
     target = str(data.get("target") or "working_tree").strip()
-    repos = list(data.get("repos") or [])
-    if not repos:
-        sister = get_sister_repos(ctx.workspace_id)
-        single = str(data.get("repo") or (sister[0] if sister else "")).strip()
-        repos = [single] if single else []
+    patch_text = str(data.get("patch_text") or "")
+    if len(patch_text.encode("utf-8")) > MAX_PATCH_TEXT_BYTES:
+        return {"error": "patch_text exceeds 2 MB limit."}, 400
+    sister = get_sister_repos(ctx.workspace_id)
+    repos = list(dict.fromkeys(str(r).strip() for r in (data.get("repos") or []) if str(r).strip()))
+    clean_repo = str(data.get("repo") or "").strip()
+    if not repos and clean_repo:
+        repos = [clean_repo]
+    elif not repos and target == "patch":
+        ok_r, repos, r_err = extract_patch_repos(patch_text, sister)
+        if not ok_r:
+            return {"error": r_err}, 400
+    elif not repos and sister:
+        repos = [sister[0]]
     if not repos:
         return {"error": "repo is required."}, 400
 
@@ -445,7 +420,6 @@ def api_testing_run(ctx):
     selection = list(data.get("selection") or [])
     expected_failures = list(data.get("expected_failures") or [])
     baseline_run_id = str(data.get("baseline_run_id") or "").strip()
-    patch_text = str(data.get("patch_text") or "")
 
     validated_map: Dict[str, Dict[str, Any]] = {}
     for r_name in repos:
@@ -455,11 +429,11 @@ def api_testing_run(ctx):
         validated_map[r_name] = val_info
 
     if len(repos) == 1:
-        return _submit_validated_run(ctx, repos[0], command_name, target, patch_text, validated_map[repos[0]], expected_failures, baseline_run_id, group_id)
+        return _submit_validated_run(ctx, repos[0], command_name, target, patch_text, validated_map[repos[0]], expected_failures, baseline_run_id, group_id, explicit_session_id=explicit_sid)
 
     run_ids = []
     for r_name in repos:
-        body, status = _submit_validated_run(ctx, r_name, command_name, target, patch_text, validated_map[r_name], expected_failures, baseline_run_id, group_id)
+        body, status = _submit_validated_run(ctx, r_name, command_name, target, patch_text, validated_map[r_name], expected_failures, baseline_run_id, group_id, explicit_session_id=explicit_sid)
         if status >= 400:
             return body, status
         run_ids.append(body["run_id"])
@@ -469,43 +443,68 @@ def api_testing_run(ctx):
 @testing_bp.route("request", methods=["POST"], request_schema=RunPayload, docstring="Creates a requested test run without spawning any process (open to agents, routines, and MCP).")
 def api_testing_request(ctx):
     data = ctx.payload or {}
-    for list_key in ("selection", "expected_failures"):
+    for list_key in ("repos", "selection", "expected_failures"):
         ok_l, _, err_l = _validate_list_field(data, list_key)
         if not ok_l:
             return {"error": err_l}, 400
     sister = get_sister_repos(ctx.workspace_id)
-    repo = str(data.get("repo") or (sister[0] if sister else "")).strip()
-    if not repo or repo not in sister:
-        return {"error": f"Unknown or missing repository '{repo}'."}, 400
     target_kind = str(data.get("target") or "working_tree").strip()
     if target_kind not in ("working_tree", "patch"):
         return {"error": f"Unsupported target '{target_kind}' for testing.request."}, 400
     patch_text = str(data.get("patch_text") or "")
     if len(patch_text.encode("utf-8")) > MAX_PATCH_TEXT_BYTES:
         return {"error": "patch_text exceeds 2 MB limit."}, 400
+    if target_kind == "patch" and not patch_text.strip():
+        return {"error": "patch_text is required for patch requests."}, 400
+    req_repos = list(dict.fromkeys(str(r).strip() for r in (data.get("repos") or []) if str(r).strip()))
+    clean_repo = str(data.get("repo") or "").strip()
+    if not req_repos and clean_repo:
+        req_repos = [clean_repo]
+    elif not req_repos and target_kind == "patch":
+        ok_r, req_repos, r_err = extract_patch_repos(patch_text, sister)
+        if not ok_r:
+            return {"error": r_err}, 400
+    elif not req_repos and sister:
+        req_repos = [sister[0]]
+    if not req_repos or any(r not in sister for r in req_repos):
+        return {"error": f"Unknown or missing repository in {req_repos}."}, 400
 
-    run_id = f"run_{uuid.uuid4().hex[:10]}"
-    target_digest = ""
-    if target_kind == "patch" and patch_text:
-        ctrl = Path(get_tenant_control_dir(ctx.workspace_id)).resolve()
-        req_dir = (ctrl / "cache" / "test_runs" / f"{run_id}_req").as_posix()
-        create_scratch_dir(req_dir, {}, ttl_seconds=REQUEST_TTL_SECONDS, owner="testing_request", workspace_id=ctx.workspace_id)
-        write_scratch_files(req_dir, {"patch.txt": patch_text}, workspace_id=ctx.workspace_id)
-        target_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
-    insert_run_record(ctx, {
-        "run_id": run_id,
-        "repo": repo,
-        "command_name": str(data.get("command_name") or "unit").strip(),
-        "target_kind": target_kind,
-        "target_digest": target_digest,
-        "selection_json": json.dumps(list(data.get("selection") or [])),
-        "expected_failures_json": json.dumps(list(data.get("expected_failures") or [])),
-        "baseline_run_id": str(data.get("baseline_run_id") or "").strip(),
-        "requested_by": get_current_origin() or "unknown",
-        "session_id": get_active_telemetry_session_id(ctx.workspace_id) or "",
-        "status": "requested",
-    })
-    return {"status": "requested", "run_id": run_id}, 201
+    group_id = f"grp_{uuid.uuid4().hex[:8]}" if len(req_repos) > 1 else ""
+    ctrl = Path(get_tenant_control_dir(ctx.workspace_id)).resolve()
+    target_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest() if (target_kind == "patch" and patch_text) else ""
+    run_ids: List[str] = []
+    created_dirs: List[str] = []
+    try:
+        for r_name in req_repos:
+            run_id = f"run_{uuid.uuid4().hex[:10]}"
+            if target_kind == "patch" and patch_text:
+                req_dir = (ctrl / "cache" / "test_runs" / f"{run_id}_req").as_posix()
+                create_scratch_dir(req_dir, {}, ttl_seconds=REQUEST_TTL_SECONDS, owner="testing_request", workspace_id=ctx.workspace_id)
+                created_dirs.append(req_dir)
+                write_scratch_files(req_dir, {"patch.txt": patch_text}, workspace_id=ctx.workspace_id)
+            insert_run_record(ctx, {
+                "run_id": run_id,
+                "group_id": group_id,
+                "repo": r_name,
+                "command_name": str(data.get("command_name") or "unit").strip(),
+                "target_kind": target_kind,
+                "target_digest": target_digest,
+                "selection_json": json.dumps(list(data.get("selection") or [])),
+                "expected_failures_json": json.dumps(list(data.get("expected_failures") or [])),
+                "baseline_run_id": str(data.get("baseline_run_id") or "").strip(),
+                "requested_by": get_current_origin() or "unknown",
+                "session_id": get_active_telemetry_session_id(ctx.workspace_id) or "",
+                "status": "requested",
+            })
+            run_ids.append(run_id)
+    except Exception as exc:
+        delete_run_records(ctx, run_ids)
+        for d in created_dirs:
+            remove_scratch_dir(d, workspace_id=ctx.workspace_id)
+        return {"error": f"Failed to create requested test run group: {exc}"}, 500
+    if len(run_ids) == 1:
+        return {"status": "requested", "run_id": run_ids[0]}, 201
+    return {"status": "requested", "group_id": group_id, "run_ids": run_ids}, 201
 
 
 @testing_bp.route("approve", methods=["POST"], risk="ui_only", mcp_expose=False, request_schema=ApprovePayload, docstring="Records a person's approval of a repository test command template.")
@@ -559,7 +558,18 @@ def api_testing_runs(ctx):
         return {"error": "'limit' must be an integer."}, 400
     if limit < 1 or limit > 200:
         return {"error": "'limit' must be between 1 and 200."}, 400
-    rows = list_run_records(ctx, repo=data.get("repo"), limit=limit)
+    finished_after = None
+    if data.get("finished_after") not in (None, ""):
+        try:
+            finished_after = float(data["finished_after"])
+        except (TypeError, ValueError):
+            return {"error": "'finished_after' must be a number."}, 400
+        if not math.isfinite(finished_after) or finished_after < 0:
+            return {"error": "'finished_after' must be a finite non-negative number."}, 400
+    rows = list_run_records(
+        ctx, repo=data.get("repo"), limit=limit, session_id=data.get("session_id"),
+        finished_after=finished_after, finished_after_run_id=str(data.get("finished_after_run_id") or ""),
+    )
     return {"runs": [_hydrate_run_dict(ctx, r) for r in rows]}
 
 
@@ -586,28 +596,39 @@ def api_testing_run_log(ctx, run_id):
         return {"text": "", "next_offset": 0, "total_size": 0}
     try:
         text, next_off, total = read_file_range(rec["log_path"], workspace_id=ctx.workspace_id, offset=offset, max_bytes=max_bytes)
-    except PermissionError:
+    except (PermissionError, FileNotFoundError):
         return {"text": "", "next_offset": offset, "total_size": 0}
     return {"text": text, "next_offset": next_off, "total_size": total}
 
 
-@testing_bp.route("pin", methods=["POST"], risk="ui_only", request_schema=RunIdPayload, docstring="Pins or unpins a test run as a repository baseline.")
+@testing_bp.route("pin", methods=["POST"], risk="ui_only", request_schema=PinPayload, docstring="Pins or unpins a test run as a repository baseline.")
 def api_testing_pin(ctx):
     if get_current_origin() not in HUMAN_ORIGINS:
         return {"error": "Only a person may pin or unpin a test run."}, 403
-    run_id = str((ctx.payload or {}).get("run_id") or "").strip()
+    data = ctx.payload or {}
+    run_id = str(data.get("run_id") or "").strip()
     rec = get_run_record(ctx, run_id)
     if not rec:
         return {"error": "Run not found."}, 404
-    new_pinned = 0 if rec.get("pinned") else 1
+    if "pinned" not in data or not isinstance(data["pinned"], bool):
+        return {"error": "'pinned' must be a boolean (true or false)."}, 400
+    new_pinned = 1 if data["pinned"] else 0
+    if bool(rec.get("pinned")) == bool(new_pinned):
+        return {"status": "ok", "run_id": run_id, "pinned": bool(new_pinned)}
     updates: Dict[str, Any] = {"pinned": new_pinned}
     if new_pinned:
         if not rec.get("finished_at"):
             return {"error": f"Run '{run_id}' has not finished yet and cannot be pinned."}, 409
-        log_txt, log_trunc = _read_bounded_via_gate(rec.get("log_path") or "", ctx.workspace_id, max_total_bytes=MAX_XML_READ_BYTES)
-        xml_txt, xml_trunc = _read_bounded_via_gate(rec.get("xml_path") or "", ctx.workspace_id, max_total_bytes=MAX_XML_READ_BYTES)
+        if not rec.get("log_path") and not rec.get("xml_path"):
+            return {"error": f"Run '{run_id}' has no log or XML artifact to pin."}, 400
+        log_txt, log_trunc = _read_bounded_via_gate(rec["log_path"], ctx.workspace_id, max_total_bytes=MAX_XML_READ_BYTES) if rec.get("log_path") else (None, False)
+        xml_txt, xml_trunc = _read_bounded_via_gate(rec["xml_path"], ctx.workspace_id, max_total_bytes=MAX_XML_READ_BYTES) if rec.get("xml_path") else (None, False)
         if log_trunc or xml_trunc:
             return {"error": f"Run '{run_id}' log or XML exceeds the {MAX_XML_READ_BYTES // (1024 * 1024)} MB pin cap."}, 413
+        if rec.get("log_path") and log_txt is None and not str(rec["log_path"]).startswith("ctx://"):
+            return {"error": f"Run '{run_id}' log artifact is missing and cannot be pinned."}, 400
+        if rec.get("xml_path") and xml_txt is None and not str(rec["xml_path"]).startswith("ctx://"):
+            return {"error": f"Run '{run_id}' XML artifact is missing and cannot be pinned."}, 400
         if log_txt is not None and not str(rec.get("log_path") or "").startswith("ctx://"):
             log_uri = f"ctx://test_runs/{run_id}/output.log"
             ctx.vfs.save(log_uri, log_txt, data={"ignore_ledger": True})

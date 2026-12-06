@@ -325,7 +325,7 @@ const wsFileActions = window.ExtensionRegistry.getEntityActions('file', {
 assert.ok(!wsFileActions.some(a => a.id === 'file-edit' || a.id === 'vfs-delete'), 'Mutative actions must be filtered out on ws:// items');
 
 // 9b. copyTextFromPromise uses ClipboardItem with a Promise<Blob> when available (Safari gesture rule)
-const { copyTextFromPromise } = window.inSetu.vfs;
+const { copyTextFromPromise } = window.inSetu.utils;
 let capturedClipboardItems = null;
 const origClipboard = globalThis.navigator.clipboard;
 const OrigClipboardItem = globalThis.ClipboardItem;

@@ -1,4 +1,4 @@
-# inSetu Developer OS Code Index
+# inSetu Developer Workbench Code Index
 
 This index serves as the architectural map. It outlines the core directories and their operational purpose to maintain a clear mental model of the ecosystem, preventing cognitive overload and logic drift.
 
@@ -178,6 +178,7 @@ insetu/
 │       ├── 2026-11-15-sutram-css-vacuum-and-data-primitives.md # Create a plan for standardizing tabular readouts and micro-sparkbars in `sutram` / `yenvui` under the Zero-CSS & Zero-Inline-Style Lego Bloc...
 │       ├── 2026-11-19-entity-descriptor-and-action-coeffects.md # Create architectural plan for the live InSetuEntityDescriptor resolver, polymorphic chunk SSOT, declarative action coeffects, and full card/...
 │       ├── 2026-11-28-akasa-db-transactions-and-domain-db-isolation.md # Cross-repo plan lifting session_transaction into akasa.db.DatabaseWrapper.transaction(), adding declarative SQLite views, stamping bridge_le...
+│       ├── 2026-12-06-frontend-event-bus-decoupling.md # Plan for browser modules that call another domain's store directly to reach it through events and declared reads instead, with a fitness rul...
 │       ├── agent-briefs/           # Cross-model review briefs and implementation handoff notes.
 │       │   ├── .gitkeep            # Git folder retention.
 │       │   ├── gemini_agent_harness_and_rag_lane.md # Parallel Lane Brief: Agent Harness, 6-Bucket RAG Funnel & Dogfooding Observability
@@ -370,6 +371,7 @@ insetu/
 │   │   │   │       └── def validate_context_slice_response(raw_text) # Validates an LLM output against the ContextSliceSchema contract.
 │   │   │   ├── session_ledger.py   # Single SQL reader/writer for chat_sessions and chat_messages and BEGIN IMMEDIATE transaction owner on the agent database.
 │   │   │   │   ├── class SessionRewindError(LookupError) # Raised when a forward-rewind target message is missing, superseded, mismatched, or invalid.
+│   │   │   │   ├── def merge_web_chat_state(existing_raw, **updates) # Safely parses web_chat_state_json (treating None/'null'/corrupt JSON as {}) and merges updates.
 │   │   │   │   ├── def next_session_seq(ctx, session_id) # [stale?] Returns the next monotonic message sequence number (1..N) for a chat session without reusing deleted numbers.
 │   │   │   │   ├── def append_session_message(ctx, session_id, role, content) # [stale?] Single Source of Truth append-only writer for `chat_messages`.
 │   │   │   │   ├── def supersede_from_message(ctx, message_id) # [stale?] Append-only forward rewind (non-committing, called inside session_transaction): - Marks the target live message and every later live message...
@@ -398,7 +400,7 @@ insetu/
 │   │   │   │   ├── def set_session_token_ledger(ctx, session_id, token_ledger) # [stale?] Writes chat_sessions.token_ledger_json without committing.
 │   │   │   │   ├── def set_session_last_transaction(ctx, session_id, transaction_id, updated_at) # Updates chat_sessions.last_transaction_id without committing.
 │   │   │   │   ├── def set_session_plan_state(ctx, session_id, active_plan) # Updates chat_sessions.active_plan_json (and optional active_plan_path/working_set_json) without committing.
-│   │   │   │   ├── def save_session_checkpoint(ctx, session_id, checkpoint, updated_at) # Writes chat_sessions.checkpoint_json and clears active_job_id without committing.
+│   │   │   │   ├── def save_session_checkpoint(ctx, session_id, checkpoint, updated_at) # [stale?] Writes chat_sessions.checkpoint_json and clears active_job_id without committing.
 │   │   │   │   ├── def clear_session_checkpoint(ctx, session_id, updated_at) # Clears chat_sessions.checkpoint_json without committing.
 │   │   │   │   ├── def mark_messages_compacted(ctx, session_id, compacted_view) # [stale?] Updates chat_messages.compacted_into_id for all blocks in compacted_view without committing.
 │   │   │   │   └── def update_session_fields(ctx, session_id, fields) # [stale?] Updates a validated subset of columns on chat_sessions without committing.
@@ -475,7 +477,6 @@ insetu/
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   └── function blankExampleRegions(text) # [stale?] Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
 │   │   │   ├── bridge_telemetry.py # Turn-partitioned session & routine telemetry compiler (`00_session_overview.txt` + `turn_<NNN>_dossier.txt`), `.zip` diagnostic bundle build...
-│   │   │   │   ├── def validate_bridge_session_id(raw_sid) # Validates an optional bridge/sync session_id by format only (empty/None or 1-128 chars of [A-Za-z0-9_-]).
 │   │   │   │   ├── def select_session_bridge_heals(ctx, session_id) # Reads bridge_heal_audit rows scoped strictly to `session_id` when given, or workspace-wide when None.
 │   │   │   │   ├── def find_unsettled_bridge_commit(ctx) # [stale?] Queries bridge_ledger for the newest committed transaction since `since_ts` touching `tracked_files` and not in `excluded_tx_ids`.
 │   │   │   │   ├── def log_bridge_heal_audit(ctx) # [stale?] Records a structured Yomama Patch Auto-Heal attempt in `bridge_heal_audit`.
@@ -672,7 +673,6 @@ insetu/
 │   │   │       ├── function resolveFileFetchUrl(filepath, isFS = false) # Builds the authenticated /api/<ws>/fs/fetch URL for a canonical file URI.
 │   │   │       ├── function getChunks(filepathOrData, explicitChunks =...) # Single Source of Truth resolver for an artifact's constituent chunk URIs.
 │   │   │       ├── function isMultiPartArtifact(filepathOrData, explicitChunks =...) # Returns true when an artifact or EntityData payload resolves to more than one part.
-│   │   │       ├── function copyTextFromPromise(textOrPromiseFactory) # Writes text from a synchronous string or asynchronous Promise/factory to the clipboard.
 │   │   │       ├── function cacheShareText(filepath, text) # Stores text content in a shared cache, enforcing a maximum item limit and updating associated timestamps.
 │   │   │       ├── function getCachedShareText(filepath) # Retrieves shared cached text if it exists and has not exceeded the TTL duration.
 │   │   │       ├── function invalidateShareCache(filepath = null) # Clears the share cache for a specific path, or all entries, with conditional cleanup for VFS contexts.
@@ -886,6 +886,7 @@ insetu/
 │   │   │       └── def api_bind_tailscale(ctx) # Manually triggers 'tailscale serve' to expose the local inSetu port to the Tailnet.
 │   │   ├── sdk/                    # Developer SDK namespace.
 │   │   │   └── __init__.py         # Module initialization.
+│   │   │       ├── def validate_session_id(raw_sid) # [stale?] Validates an optional session_id by format only (empty/None or 1-128 chars of [A-Za-z0-9_-]).
 │   │   │       ├── def reset_kernel_state(**kwargs) # Resets Akasa kernel state, closes cached SQLite pools, and resets extension volume mount tracking so subsequent get_context() mounts cleanly.
 │   │   │       ├── def mount_declared_volume(workspace_id, scheme, volume) # Mounts volume via its owning InSetuExtension if declared, preserving TemplateOverlayVFSDriver.
 │   │   │       ├── class TemplateOverlayVFSDriver(DefaultVFSDriver) # Unified Tier 2 Template Overlay VFS Driver for ctx://prompts and ctx://routines: - Routes ctx://<vol>/.templates/user/...
@@ -1031,7 +1032,9 @@ insetu/
 │   │   │   │   ├── function toggleRepoInPinSet(currentSetOrArray, repoId, expli...) # Pure SSOT state transition for 'ALL' vs.
 │   │   │   │   ├── function ensureDefaultWorkspaceLayout({ hasExplicitHashTarget = false...) # Seeds the default 3-column workspace layout (Col 1: Prompts [active] + Files, Col 2: Gather, Col 3: Yomama, mobileViewport: 1, focusedColumn...
 │   │   │   │   ├── function copyToClipboard(text) # Preserve clipboard API bindings
-│   │   │   │   └── function copyRawText(text, successMsg = "✅ Copied!") # Utility to copy text to the system clipboard with UI status feedback.
+│   │   │   │   ├── function copyRawText(text, successMsg = "✅ Copied!") # Utility to copy text to the system clipboard with UI status feedback.
+│   │   │   │   ├── function copyTextFromPromise(textOrPromiseFactory) # Writes text from a synchronous string or asynchronous Promise/factory to the clipboard.
+│   │   │   │   └── function openSlot(slotId) # Resolves a layout slot's pinned or preferred column and navigates to it via hash routing.
 │   │   │   ├── legacy.py           # Self-healing database recovery and legacy sandbox migration.
 │   │   │   │   ├── def move_tree_contents(src_dir, dst_dir) # Recursively merges files from src_dir into dst_dir and removes empty source directories.
 │   │   │   │   ├── def split_system_json(**kwargs) # Delegates legacy system.json splitting (into host.json and workspaces.json) to the Akasa kernel.
@@ -1085,36 +1088,51 @@ insetu/
 │   │   ├── testing/                # Unified background test runner domain for inSetu.
 │   │   │   ├── __init__.py         # Package marker for insetu.core.testing (the unified background test runner domain).
 │   │   │   ├── engine_testing.py   # Tier 2 Core Testing Engine: background test runs, approvals, offset log streaming, and baseline pinning on a JUnit XML contract.
-│   │   │   │   ├── class RunPayload(TypedDict) # Request schema for starting or requesting a test run.
+│   │   │   │   ├── class RunPayload(TypedDict) # [stale?] Request schema for starting or requesting a test run.
 │   │   │   │   ├── class ApprovePayload(TypedDict) # Request schema for a person approving a repository test command template.
-│   │   │   │   ├── class RunIdPayload(TypedDict) # Request schema naming a single test run_id for stop or pin actions.
-│   │   │   │   ├── def api_testing_run(ctx) # Starts a new test run or a requested run by id (human origins only).
-│   │   │   │   ├── def api_testing_request(ctx) # Creates a requested test run without spawning any process (open to agents, routines, and MCP).
+│   │   │   │   ├── class RunIdPayload(TypedDict) # [stale?] Request schema naming a single test run_id for stop or pin actions.
+│   │   │   │   ├── class PinPayload(RunIdPayload) # Request schema for explicit boolean pinning/unpinning of a test run.
+│   │   │   │   ├── def api_testing_run(ctx) # [stale?] Starts a new test run or a requested run by id (human origins only).
+│   │   │   │   ├── def api_testing_request(ctx) # [stale?] Creates a requested test run without spawning any process (open to agents, routines, and MCP).
 │   │   │   │   ├── def api_testing_approve(ctx) # Records a person's approval of a repository test command template and protects its entry script.
 │   │   │   │   ├── def api_testing_stop(ctx) # Stops a running test job and kills its process tree (human origins only).
-│   │   │   │   ├── def api_testing_runs(ctx) # Lists recorded test runs with hydrated diagnostics and interrupted-job reconciliation.
+│   │   │   │   ├── def api_testing_runs(ctx) # [stale?] Lists recorded test runs with hydrated diagnostics and interrupted-job reconciliation.
 │   │   │   │   ├── def api_testing_run_detail(ctx, run_id) # Returns hydrated detail for a single test run.
-│   │   │   │   ├── def api_testing_run_log(ctx, run_id) # Reads a test run's output log from a byte offset via read_file_range.
-│   │   │   │   ├── def api_testing_pin(ctx) # Pins or unpins a finished test run as a repository baseline, copying log/XML into ctx://test_runs/.
+│   │   │   │   ├── def api_testing_run_log(ctx, run_id) # [stale?] Reads a test run's output log from a byte offset via read_file_range.
+│   │   │   │   ├── def api_testing_pin(ctx) # [stale?] Pins or unpins a finished test run as a repository baseline, copying log/XML into ctx://test_runs/.
 │   │   │   │   ├── def api_testing_compare(ctx) # Compares a test run against its pinned, explicit, or last full working_tree baseline.
 │   │   │   │   └── def api_testing_run_text(ctx, run_id) # Returns the copy-ready text summary for a test run.
 │   │   │   ├── run_ledger.py       # Single SQL writer and reader for test_runs in testing.db with unpinned run retention sweeping.
 │   │   │   │   ├── def insert_run_record(ctx, record) # Inserts a new test_runs row into testing.db.
 │   │   │   │   ├── def update_run_record(ctx, run_id, fields) # Updates allowed columns on a test_runs row in testing.db.
 │   │   │   │   ├── def get_run_record(ctx, run_id) # Reads a single test_runs row by run_id.
-│   │   │   │   ├── def list_run_records(ctx, repo, limit) # Lists test_runs rows ordered newest first.
+│   │   │   │   ├── def delete_run_records(ctx, run_ids) # Deletes test_runs rows by run_id (used for rollback on failed grouped testing.request creation).
+│   │   │   │   ├── def list_run_records(ctx, repo, limit, session_id, ...) # [stale?] Lists test_runs rows ordered newest first, with optional repo, session_id, and finished_after filters.
 │   │   │   │   └── def sweep_old_unpinned_runs(ctx, repo, keep) # Keeps the newest finished unpinned runs per repo and deletes ctx://test_runs/ copies before dropping rows.
-│   │   │   └── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
-│   │   │       ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations.
-│   │   │       ├── def validate_command_timeout(raw_timeout) # D2: timeout must be a positive integer, capped at 600s.
-│   │   │       ├── def suggest_test_command(ctx, repo) # Suggests a default command template for an undeclared repo without approving or running it.
-│   │   │       ├── def extract_entry_script_from_template(template, repo_root) # Returns the relative entry script path if a template invokes a local script (tokens[0], script arg, or python -m).
-│   │   │       ├── def validate_selection(ctx, repo, selection) # Validates {tests} selection items against strict confinement, pytest test-file patterns, and known-id rules.
-│   │   │       ├── def classify_run_result() # Classifies a test run outcome into TestDiagnosticSchema (single XML parse).
-│   │   │       ├── def compare_runs(baseline_result, current_result) # Compares current run against baseline (newly_failing, fixed, still_failing, added, removed).
-│   │   │       ├── def mark_expected_failures(current_result, expected_failures) # Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly.
-│   │   │       ├── def render_run_text(run_record, comparison, max_failures) # Renders a copy-ready text summary for a model, capped at max_failures.
-│   │   │       └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy.
+│   │   │   ├── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
+│   │   │   │   ├── def read_bounded_via_gate(path, workspace_id, max_total_bytes) # [stale?] Reads a file in chunks via read_file_range up to max_total_bytes.
+│   │   │   │   ├── def read_tail_via_gate(path, workspace_id, tail_bytes) # [stale?] Reads the trailing tail_bytes of a log file through read_file_range.
+│   │   │   │   ├── def register_attested_test_scripts(workspace_id) # Re-registers approved test command entry scripts as protected VFS targets on boot.
+│   │   │   │   ├── def extract_patch_repos(patch_text, sister_repos) # D2: Extracts target repositories from patch FILE headers, refusing ctx://-only or non-sister repos.
+│   │   │   │   ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations.
+│   │   │   │   ├── def validate_command_timeout(raw_timeout) # D2: timeout must be a positive integer, capped at 600s.
+│   │   │   │   ├── def suggest_test_command(ctx, repo) # Suggests a default command template for an undeclared repo without approving or running it.
+│   │   │   │   ├── def extract_entry_script_from_template(template, repo_root) # Returns the relative entry script path if a template invokes a local script (tokens[0], script arg, or python -m).
+│   │   │   │   ├── def validate_selection(ctx, repo, selection) # Validates {tests} selection items against strict confinement, pytest test-file patterns, and known-id rules.
+│   │   │   │   ├── def classify_run_result() # Classifies a test run outcome into TestDiagnosticSchema (single XML parse).
+│   │   │   │   ├── def compare_runs(baseline_result, current_result) # Compares current run against baseline (newly_failing, fixed, still_failing, added, removed).
+│   │   │   │   ├── def mark_expected_failures(current_result, expected_failures) # Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly.
+│   │   │   │   ├── def render_run_text(run_record, comparison, max_failures) # Renders a copy-ready text summary for a model, capped at max_failures.
+│   │   │   │   └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy.
+│   │   │   ├── testing.js          # Tests tab component (<insetu-core-testing>) and declarative 'testing' ExtensionRegistry registration.
+│   │   │   │   └── class InSetuCoreTesting # Tests tab view with repo/pinned/partial filters, approval prompt, baseline comparison, and offset log viewer.
+│   │   │   ├── testing_card.js     # Declarative test_run entity actions, <insetu-test-run-card>, <insetu-testing-session-runs>, and <insetu-testing-bridge-runs> components.
+│   │   │   │   ├── class InSetuTestRunCard # Polymorphic test_run card with surface-filtered actions, status marks, and shared live polling.
+│   │   │   │   ├── class InSetuTestingSessionRuns # Inline session test run card list mounted in Agent Chat.
+│   │   │   │   └── class InSetuTestingBridgeRuns # Inline patch and post-Apply test run card list mounted in the Yomama Bridge footer.
+│   │   │   └── testing_store.js    # TestingStore state container, run polling coordinator, log follower, and card/comparison formatting helpers.
+│   │   │       ├── function formatComparisonOneLiner(comparison) # Formats newly failing, fixed, and still failing counts into a single summary line.
+│   │   │       └── function formatRunCardModel(run) # Projects a raw test_run record into card title, description, detail, intent, and status flags.
 │   │   ├── topology/               # Central SSOT for logical workspace topologies.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   └── engine_topology.py  # Tracks the active layout of repositories and buckets, and resolves repository landmarks from core and extension-registered kinds.
@@ -1620,7 +1638,7 @@ insetu/
     │   │   ├── def strip_lit_expressions(line) # Replaces every Lit ${...} expression on a line with an empty '${}' (brace-balanced, so arrow functions and object literals inside bindings a...
     │   │   ├── def check_vendor_manifest_paths() # Validates that local vendor manifest assets exist and ensures remote CDN usage is banned.
     │   │   ├── def check_tier0_domain_purity() # Enforces strict domain boundaries by flagging leaks between Tier 0 (Sutram/yenVUI) and Tier 2 source files.
-    │   │   └── def check_javascript_files() # Runs suite of AST and regex-based checks for frontend compliance, deprecations, and security mandates.
+    │   │   └── def check_javascript_files() # [stale?] Runs suite of AST and regex-based checks for frontend compliance, deprecations, and security mandates.
     │   ├── rules_python.py         # Python AST linter enforcing async barriers and context accessors.
     │   │   ├── def count_direct_settings_access(source) # [stale?] Number of direct configuration accesses in one file's source (the unit SETTINGS_ACCESS_RATCHET counts).
     │   │   ├── def check_settings_access_ratchet(repo_root, report, ratchet) # [stale?] Compares each file's direct configuration access count with SETTINGS_ACCESS_RATCHET.
@@ -1727,7 +1745,7 @@ insetu/
         ├── test_import_order.py    # Ensures every core entry point imports first in a fresh interpreter (sdk/utils_core cycle).
         │   └── class TestImportOrder(unittest.TestCase) # Every core entry point must import cleanly as the FIRST insetu import of a fresh interpreter (sdk <-> utils_core cycle).
         ├── test_js_behavioral_units.py # Behavioral unit tests executing real frontend ES modules (insetu_sdk.js, ui_file_tree.js, fs.js, bridge.js) in Node via js_loader.mjs withou...
-        │   └── class TestJsBehavioralUnits(unittest.TestCase) # Executes real inSetu frontend ES modules in Node.js to verify URI, file tree, manifest, and Bridge state machines.
+        │   └── class TestJsBehavioralUnits(unittest.TestCase) # [stale?] Executes real inSetu frontend ES modules in Node.js to verify URI, file tree, manifest, and Bridge state machines.
         ├── test_lifeboat_auth.py   # S8: the lifeboat shares the app's durable token, checks Host, and keeps reads and writes inside the workspace.
         │   ├── class TestLifeboatCredentials(_LifeboatCase) # The lifeboat accepts the app's durable session token, so a signed-in phone keeps working after a crash.
         │   ├── class TestLifeboatHostCheck(_LifeboatCase) # DNS-rebinding guard: loopback, *.ts.net and configured hosts only.
@@ -1823,9 +1841,29 @@ insetu/
         │   ├── class TestNoSelfApproval(unittest.TestCase) # [stale?] The run paths take no approval flag, so whoever asks for a command cannot also approve it.
         │   ├── class TestApprovalRecord(unittest.TestCase) # [stale?] Approvals are recorded per workspace and repository, and checking never records one.
         │   └── class TestApprovalStaysHuman(unittest.TestCase) # [stale?] The approval route exists for people, and is unreachable from MCP and routines.
+        ├── test_testing_card.py    # Pytest-style Node behavioral tests (one process per case) for the test_run card, Tests tab, Bridge, and Chat entry points.
+        │   ├── def test_card_action_model_and_surface_table() # [stale?] Row 3.1: single test_run action declaration filtered across all 5 surfaces via showOnly/suppress.
+        │   ├── def test_card_model_renders_all_run_kinds() # Row 3.2: card model covers requested, running, all finished statuses, degraded, partial, pinned, and group.
+        │   ├── def test_requested_card_run_outcomes() # [stale?] Row 3.3: requested card Run handles 202, 409 already started, 410 expired, and 403 needs_approval.
+        │   ├── def test_stop_action_states() # [stale?] Row 3.4: Stop handles running, pending, and finished (409).
+        │   ├── def test_pin_idempotent_and_errors_card() # [stale?] Row 3.5 (D3): testing/pin takes pinned: true/false; handles 409 unfinished, 413 over cap, idempotent pin, unpin.
+        │   ├── def test_compare_with_explicit_and_missing_baseline() # [stale?] Row 3.6: Compare with explicit baseline (200) and missing baseline (404).
+        │   ├── def test_run_again_and_multi_repo_group_response() # Row 3.7: Run again sends working_tree/selection, and multi-repo handles {group_id, run_ids}.
+        │   ├── def test_live_polling_stops_on_finished_at_and_disconnect() # Row 3.8 (Condition 6): deterministic scheduler; 2 subscribers = 1 request/tick, unsub 1 keeps polling, stops at finished_at and last unsub.
+        │   ├── def test_log_viewer_offset_following_and_paging() # [stale?] Row 3.9: deterministic followLog loop uses server next_offset only; handles empty, multi-byte UTF-8, refused read, final read after finished...
+        │   ├── def test_bridge_test_this_patch_and_post_apply_card() # [stale?] Row 3.10 (D2, D4): Bridge Test this patch sends active cells only + sourceSessionId; post-Apply runs touched repos.
+        │   ├── def test_chat_session_runs_inline_cards() # [stale?] Row 3.11 (D1): <insetu-testing-session-runs> fetches with session_id filter and renders one card per run with right surface.
+        │   ├── def test_copy_for_chat_card_action() # [stale?] Row 3.13: Copy for chat fetches GET testing/run/<id>/text and copies it.
+        │   ├── def test_untrusted_failure_markup_renders_as_text() # Row 3.14: untrusted markup renders strictly as plain text values (never innerHTML/unsafeHTML or directive).
+        │   ├── def test_tests_tab_list_and_filters() # Row 3.18 (Condition 4): Tests tab filters runs by repo, pinned, partial, both, and empty result.
+        │   ├── def test_base_core_matches_core_modules_tuple() # Row 3.15: _baseCore in insetu_sdk.js matches CORE_MODULES_TUPLE in insetu/core/sdk/__init__.py.
+        │   ├── def test_poller_reset_state_backoff_and_404_stop() # #16 (Condition 5): resetState cancels all timers; 404 stops polling.
+        │   ├── def test_card_pin_mark_poller_rebind_and_bridge_runs() # #17, #21 (Point 3), #22/D8 (Point 11): no pin control on bridge/chat_inline; poller rebinds on run change; bridge runs component.
+        │   ├── def test_chat_session_switch_stop_pin_and_detail_pane_features() # #18, #19, #20, #26/D11, #27: session switch clears old cards; stop/pin syncs chat; late followLog; compare lists & pager.
+        │   └── def test_issue_53_toggle_labels_guard() # Row 3.17 (Guard): #53 toggle labels in AGENT_SETTINGS_SCHEMA state live-writing / P18 scope.
         ├── test_testing_runner.py  # Complete Part 2 1b test suite with local tmp_path fixtures, immediate_jobs count assertions, full patch-target real-tree + scratch assertion...
-        │   ├── def testing_workspace(tmp_path) # Creates an isolated workspace with repo 'alpha' using tmp_path and always resets kernel state.
-        │   ├── def testing_workspace_two_repos(tmp_path) # Creates an isolated workspace with both 'alpha' and 'beta' declared before load_config.
+        │   ├── def testing_workspace(tmp_path) # [stale?] Creates an isolated workspace with repo 'alpha' using tmp_path and always resets kernel state.
+        │   ├── def testing_workspace_two_repos(tmp_path) # [stale?] Creates an isolated workspace with both 'alpha' and 'beta' declared before load_config.
         │   ├── def testing_client(testing_workspace) # [comment required]
         │   ├── def test_sdk_reexports_akasa_scratch_helpers() # Carry-over Item 6: insetu.core.sdk re-exports akasa's scratch helpers for Part 2's runner.
         │   ├── def test_approved_template_with_selection(testing_workspace, testing_client) # [comment required]
@@ -1871,18 +1909,30 @@ insetu/
         │   ├── def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_workspace) # Decision 1a: #53 gate calls testing.request without failing in non-strict mode, and refuses strict mode before commit.
         │   ├── def test_routines_test_and_upkeep_read_no_missing_request_fields(testing_workspace) # Decision 1b: /test and /upkeep parse cleanly, use testing.request, and read no exit_code/stdout/stderr from it.
         │   ├── def test_patch_runs_with_different_digests_do_not_coalesce(testing_workspace, testing_client) # Issue #1: patch runs with different digests must not coalesce.
-        │   ├── def test_stop_and_pin_refuse_non_human_origins(testing_workspace, testing_client) # Issue #18: stop and pin refuse non-human origins with 403.
+        │   ├── def test_stop_and_pin_refuse_non_human_origins(testing_workspace, testing_client) # [stale?] Issue #18: stop and pin refuse non-human origins with 403.
         │   ├── def test_invalid_repo_target_and_string_list_fields_rejected_400(testing_workspace, testing_client) # Issue #17: unknown repo, unknown target, and string list fields return 400.
-        │   ├── def test_pin_moves_artifacts_to_data_test_runs_and_unpin_keeps_ctx_paths(testing_workspace, testing_client) # Issue #4 & F4: pinning copies log/XML to ctx://test_runs/<id>/; unpinning flips pinned=False and keeps ctx:// paths readable.
-        │   ├── def test_sweep_deletes_unpinned_ctx_artifacts_and_row(testing_workspace, testing_client) # F4 follow-up: sweeping a previously pinned, now unpinned run deletes its ctx://test_runs/ files and its row.
-        │   ├── def test_pin_refuses_unfinished_run_and_over_cap_artifact(testing_workspace, testing_client) # F2 & F3: pinning an unfinished run returns 409; pinning over the 20 MB cap returns 413 without pinning.
+        │   ├── def test_pin_moves_artifacts_to_data_test_runs_and_unpin_keeps_ctx_paths(testing_workspace, testing_client) # [stale?] Issue #4 & F4: pinning copies log/XML to ctx://test_runs/<id>/; unpinning flips pinned=False and keeps ctx:// paths readable.
+        │   ├── def test_sweep_deletes_unpinned_ctx_artifacts_and_row(testing_workspace, testing_client) # [stale?] F4 follow-up: sweeping a previously pinned, now unpinned run deletes its ctx://test_runs/ files and its row.
+        │   ├── def test_pin_refuses_unfinished_run_and_over_cap_artifact(testing_workspace, testing_client) # [stale?] F2 & F3: pinning an unfinished run returns 409; pinning over the 20 MB cap returns 413 without pinning.
         │   ├── def test_junit_node_id_and_selection_reject_absolute_or_escaping_segments(testing_workspace) # F1: resolve_junit_node_id and validate_selection refuse absolute-path segments pointing outside the repo.
         │   ├── def test_stop_refuses_finished_run_and_preserves_status(testing_workspace, testing_client) # Issue #8: stopping a finished run returns 409 and preserves its status.
         │   ├── def test_update_pyproject_ui_writes_and_agent_held(testing_workspace) # [stale?] Decision D1 / Issue #13: UI update writes pyproject.toml via save_from_ui_tool; agent write is held.
         │   ├── def test_stop_on_pending_job_sets_finished_at(testing_workspace, testing_client) # Item 2: stopping a run whose job is still pending sets finished_at immediately.
         │   ├── def test_interpolate_payload_values_recursive_and_preserves_non_strings() # Round 4: interpolate_payload_values interpolates nested lists/dicts and leaves int, bool, and None unchanged.
         │   ├── def test_routine_test_with_and_without_target(testing_workspace) # Item 3: /test with target sends selection=[target]; bare /test omits selection (never ['']).
-        │   └── def test_runner_strips_secret_env_vars() # Guard (2.14): child_env('repo_code') strips secret-named variables.
+        │   ├── def test_runner_strips_secret_env_vars() # Guard (2.14): child_env('repo_code') strips secret-named variables.
+        │   ├── def test_runs_session_id_and_finished_after_filters(testing_workspace, testing_client) # [stale?] D1: GET testing/runs supports session_id and finished_after filters.
+        │   ├── def test_patch_run_derives_repos_from_file_headers_and_respects_explicit(testing_workspace_two_repos) # [stale?] D2 (Condition 5): patch run/request derives repos from FILE headers, refuses ctx://-only or unknown repo, and explicit repo wins.
+        │   ├── def test_pin_explicit_boolean_is_idempotent(testing_workspace, testing_client) # D3: testing/pin takes pinned: true/false on a real finished run and is idempotent.
+        │   ├── def test_pin_without_log_or_xml_returns_4xx_not_500(testing_workspace, testing_client) # D3 pre-existing bug: pinning a finished run with no log or XML returns 4xx with a message, never 500.
+        │   ├── def test_bridge_run_carries_validated_session_id_and_request_ignores_payload(testing_workspace, testing_client) # D4 (Condition 2): testing/run validates payload session_id; testing/request ignores payload session_id for agent/routine/mcp.
+        │   ├── def test_handoff_includes_finished_session_runs_with_watermark_on_send(testing_workspace) # [stale?] D5 (Condition 1): draft twice, 2 branches in 1 wavefront, run finishing between draft & send, sent once, and rewind restores watermark.
+        │   ├── def test_render_run_text_35_failure_cap_guard() # Guard (Row 3.13): render_run_text caps at 35 failures with omitted count and log path.
+        │   ├── def test_no_private_akasa_worker_schema_import() # I-39: test_testing_runner.py must not import private symbols from akasa.*.
+        │   ├── def test_web_chat_state_merge_preserves_unknown_keys_and_corrupt_json(testing_workspace) # Condition 1 (#2, #14): unknown keys survive completed turn, paused turn (with/without runs), checkpoint, and rewind; 'null'/corrupt reads as...
+        │   ├── def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace) # #4 (Condition 2): 21 finished runs where 20th and 21st share finished_at are sent exactly once across two handoffs.
+        │   ├── def test_requested_run_preserves_session_coalesce_pin_and_validation(testing_workspace, testing_client) # #1, #6, #7, #8, #10, #11, #12: session preservation, session-scoped coalescing, strict pin, empty/missing artifact, repos/empty patch, valid...
+        │   └── def test_request_atomic_group_rollback_on_second_repo_failure(testing_workspace_two_repos) # #9 (Condition 4): if inserting the 2nd repo in a grouped testing.request fails, the 1st row and scratch dir are rolled back.
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # [stale?] Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.

@@ -1,7 +1,7 @@
 import { LitElement, html } from 'lit';
 import {
     InSetuElement, createExtensionStore, sharedStyles, buildFileTree, resolveDirectoryState,
-    downloadFile as sutramDownloadFile, downloadBlob, bindGhostDrag
+    downloadFile as sutramDownloadFile, downloadBlob, bindGhostDrag, copyTextFromPromise
 } from '/static/extensions/system/insetu_sdk.js';
 import { resolveEditorMode, insertLinkToEditor, openEditorLinkTarget, isMarkdownLinksEnabled } from '/static/extensions/system/components/ui_editor.js';
 import { AppStore, SelectionStore } from '/static/extensions/system/store.js';
@@ -10,7 +10,7 @@ import {
     FsStore, normalizeVfsURI, isBufferReadOnly, hasMacroSyntax, canPreviewFileMacros,
     resolveLiveBufferPreview, injectTextToBuffer, prepareBufferSavePayload, rebaseConcurrentText,
     saveBufferFile, reconcileBufferWithDisk, flushAllDirtyBuffers, renameFileTracking,
-    hydrateVfsBuffer, extractManifestFiles, resolveFileFetchUrl, getChunks, isMultiPartArtifact, copyTextFromPromise,
+    hydrateVfsBuffer, extractManifestFiles, resolveFileFetchUrl, getChunks, isMultiPartArtifact,
     cacheShareText, getCachedShareText, invalidateShareCache, preWarmShareArtifact, syncVirtualBuffer, preCacheFiles,
 } from '/static/extensions/fs/fs_store.js';
 import { InSetuEditorProjection, InSetuFrontmatterEditor, InSetuFileDiffProjection } from '/static/extensions/fs/fs_editor_projection.js';
@@ -24,7 +24,7 @@ export {
     FsStore, normalizeVfsURI, isBufferReadOnly, hasMacroSyntax, canPreviewFileMacros,
     resolveLiveBufferPreview, injectTextToBuffer, prepareBufferSavePayload, rebaseConcurrentText,
     saveBufferFile, reconcileBufferWithDisk, flushAllDirtyBuffers, renameFileTracking,
-    hydrateVfsBuffer, extractManifestFiles, resolveFileFetchUrl, getChunks, isMultiPartArtifact, copyTextFromPromise,
+    hydrateVfsBuffer, extractManifestFiles, resolveFileFetchUrl, getChunks, isMultiPartArtifact,
     cacheShareText, getCachedShareText, invalidateShareCache, preWarmShareArtifact, syncVirtualBuffer, preCacheFiles,
     InSetuEditorProjection, InSetuFrontmatterEditor, InSetuFileDiffProjection,
     InSetuBrowserProjection, InSetuLinkInsertProjection, InSetuMoveFileProjection,
@@ -1337,7 +1337,6 @@ export const VFS_PUBLIC_API = Object.freeze({
     routeToSpatialGrid,
     ensureFreshContext,
     fetchArtifactText,
-    copyTextFromPromise,
     fetchAndCopy,
     fetchAndDownloadState,
     shareFiles,

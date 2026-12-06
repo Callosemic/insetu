@@ -208,12 +208,7 @@ export const GATHER_EXTENSION_MANIFEST = {
                 };
 
                 try {
-                    if (window.inSetu?.vfs?.copyTextFromPromise) {
-                        await window.inSetu.vfs.copyTextFromPromise(compileAndRead);
-                    } else {
-                        const text = await compileAndRead();
-                        await navigator.clipboard.writeText(text);
-                    }
+                    await window.inSetu.utils.copyTextFromPromise(compileAndRead);
                     if (window.inSetu.ui?.setGlobalStatus) {
                         window.inSetu.ui.setGlobalStatus("✅ Copied Quickpack!", 2000);
                     }

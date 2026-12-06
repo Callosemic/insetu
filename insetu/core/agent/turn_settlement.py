@@ -192,18 +192,15 @@ def settle_completed_turn(
                 token_ledger["file_token_map"] = {**(token_ledger.get("file_token_map") or {}), **turn_tok_map}
             _apply_envelope_budget_floor(token_ledger, env)
 
-            live_wc_state = _parse_json_field(live_row, "web_chat_state_json", {}) if live_row is not None else existing_web_chat_state
-            effective_wc_state = live_wc_state if live_wc_state else existing_web_chat_state
-            ratified_hashes = (
-                (env.staged_sent_hashes if env is not None else None)
-                or (env.sent_hashes if env is not None else None)
-                or effective_wc_state.get("sent_hashes")
-                or {}
+            effective_wc_state = session_ledger.merge_web_chat_state(
+                live_row.get("web_chat_state_json") if live_row is not None else existing_web_chat_state
             )
-            final_wc_state = json.dumps({
-                "window_mode": (env.web_chat_window_mode if env is not None else None) or effective_wc_state.get("window_mode") or "same_window",
-                "sent_hashes": ratified_hashes,
-            })
+            ratified_hashes = (env.staged_sent_hashes if env is not None else None) or (env.sent_hashes if env is not None else None) or effective_wc_state.get("sent_hashes") or {}
+            final_wc_state = json.dumps(session_ledger.merge_web_chat_state(
+                effective_wc_state,
+                window_mode=(env.web_chat_window_mode if env is not None else None) or effective_wc_state.get("window_mode") or "same_window",
+                sent_hashes=ratified_hashes,
+            ))
 
             live_plan = _parse_json_field(effective_row, "active_plan_json", {})
             raw_env_plan = env.active_plan if env is not None else None
@@ -362,10 +359,8 @@ def settle_paused_turn(
         advance_turn_age=False,
     )
     wc_state = existing_web_chat_state or {}
-    next_wc_state = {
-        "window_mode": (env.web_chat_window_mode if env is not None else None) or wc_state.get("window_mode") or "same_window",
-        "sent_hashes": (env.sent_hashes if env is not None else None) or wc_state.get("sent_hashes") or {},
-    }
+    pause_wc_mode = (env.web_chat_window_mode if env is not None else None) or wc_state.get("window_mode") or "same_window"
+    pause_wc_hashes = (env.sent_hashes if env is not None else None) or wc_state.get("sent_hashes") or {}
     paused_cp_dict = routine_result.get("checkpoint") or {
         "status": "paused_for_user",
         "routine_id": routine_result.get("routine_id", routine_id),
@@ -380,12 +375,17 @@ def settle_paused_turn(
             s_row_p = session_ledger.get_session_row(ctx, session_id)
             p_ledger: Dict[str, Any] = _parse_json_field(s_row_p, "token_ledger_json", {})
             _apply_envelope_budget_floor(p_ledger, env)
+            merged_pause_wc = session_ledger.merge_web_chat_state(
+                s_row_p.get("web_chat_state_json") if s_row_p else None,
+                window_mode=pause_wc_mode,
+                sent_hashes=pause_wc_hashes,
+            )
             pause_fields: Dict[str, Any] = {
                 "updated_at": now,
                 "working_set_json": json.dumps(paused_ws),
                 "summary": updated_summary,
                 "compacted_view_json": json.dumps(updated_compacted_view or {}),
-                "web_chat_state_json": json.dumps(next_wc_state),
+                "web_chat_state_json": json.dumps(merged_pause_wc),
                 "token_ledger_json": json.dumps(p_ledger),
             }
             if isinstance(active_plan_obj, dict) and active_plan_obj.get("tasks"):

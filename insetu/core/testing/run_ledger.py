@@ -74,16 +74,48 @@ def get_run_record(ctx, run_id: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
-def list_run_records(ctx, repo: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
-    """Lists test_runs rows ordered newest first."""
+def delete_run_records(ctx, run_ids: List[str]) -> int:
+    """Deletes test_runs rows by run_id (used for rollback on failed grouped testing.request creation)."""
+    clean_ids = [str(r) for r in (run_ids or []) if r]
+    if not clean_ids:
+        return 0
     db = _db(ctx)
+    placeholders = ", ".join(["?"] * len(clean_ids))
+    db.execute(f"DELETE FROM test_runs WHERE run_id IN ({placeholders})", tuple(clean_ids))
+    db.commit()
+    return len(clean_ids)
+
+
+def list_run_records(
+    ctx,
+    repo: Optional[str] = None,
+    limit: int = 50,
+    session_id: Optional[str] = None,
+    finished_after: Optional[float] = None,
+    finished_after_run_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Lists test_runs rows ordered newest first (or by finished_at ASC, run_id ASC when finished_after is set)."""
+    db = _db(ctx)
+    clauses: List[str] = []
+    params: List[Any] = []
     if repo:
-        rows = db.execute(
-            "SELECT * FROM test_runs WHERE repo = ? ORDER BY created_at DESC LIMIT ?",
-            (repo, int(limit)),
-        ).fetchall()
-    else:
-        rows = db.execute("SELECT * FROM test_runs ORDER BY created_at DESC LIMIT ?", (int(limit),)).fetchall()
+        clauses.append("repo = ?")
+        params.append(repo)
+    if session_id is not None and session_id != "":
+        clauses.append("session_id = ?")
+        params.append(str(session_id))
+    if finished_after is not None:
+        fa = float(finished_after)
+        if finished_after_run_id:
+            clauses.append("(finished_at > ? OR (finished_at = ? AND run_id > ?))")
+            params.extend([fa, fa, str(finished_after_run_id)])
+        else:
+            clauses.append("finished_at > ?")
+            params.append(fa)
+    where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    order_sql = "finished_at ASC, run_id ASC" if finished_after is not None else "created_at DESC"
+    params.append(int(limit))
+    rows = db.execute(f"SELECT * FROM test_runs {where_sql}ORDER BY {order_sql} LIMIT ?", tuple(params)).fetchall()
     return [dict(r) for r in rows]
 
 

@@ -102,7 +102,7 @@ Dynamically generates form controls from backend JSON schemas.
 *   **`<sutram-editor>`**: State-aware wrapper for CodeMirror 6. Properties: `.value`, `?readOnly`, `.language`, `?writingMode`, `.customExtensions`, `?enableWordcount`. Methods: `insertAtCursor(text: String)`. Emits `@editor-changed`.
 *   **`<sutram-dropdown>`**: Context menu. Properties: `.items` (Array of `{label, icon, onClick}`), `?open`, `?searchable`, `?chipRows`, `.align`, `.direction`.
 *   **`<sutram-tag>`**: Badge label. Properties: `.text`, `.intent`.
-*   **`<sutram-label>`**: Standardized typography label primitive. Properties: `.text`, `intent` (`'primary'` | `'success'` | `'warning'` | `'danger'` | `'highlight'` | `'neutral'`), `?monospace`, `?truncate`.
+*   **`<sutram-label>`**: Standardized typography label primitive. Properties: `.text`, `intent` (`'primary'` | `'success'` | `'warning'` | `'danger'` | `'highlight'` | `'neutral'`), `?monospace`, `?truncate`, `?multiline`.
 *   **`<sutram-spinner>`**: Loading indicator. Properties: `.text`.
 *   **`<sutram-empty-state>`**: Empty list placeholder. Properties: `.icon`, `.text`.
 

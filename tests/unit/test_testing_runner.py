@@ -12,21 +12,23 @@ from flask import Flask
 
 from akasa.db import apply_declarative_schema, get_connection
 from akasa.utils import load_config
-from akasa.workers import _init_worker_schema, sweep_ephemeral_artifacts
+from akasa.workers import sweep_ephemeral_artifacts
 import insetu.core.sdk as insetu_sdk
 from insetu.core import protected_changes
 from insetu.core.llm.llm_telemetry import telemetry_session_scope
 from insetu.core.mcp import engine_mcp
 from insetu.core.sdk import (
+    create_scratch_dir,
     execute_vfs_save,
     execution_frame,
     get_registered_capabilities,
     is_protected_vfs_target,
+    provision_workspace_schemas,
     reset_kernel_state,
 )
 from insetu.core.system.security_io import child_env
 from insetu.core.testing.engine_testing import testing_bp
-from insetu.core.testing.run_ledger import TESTING_SCHEMA, get_run_record, insert_run_record, sweep_old_unpinned_runs
+from insetu.core.testing.run_ledger import TESTING_SCHEMA, get_run_record, insert_run_record, list_run_records, sweep_old_unpinned_runs
 from insetu.core.testing.runner import (
     apply_patch_to_scratch,
     classify_run_result,
@@ -61,7 +63,7 @@ def testing_workspace(tmp_path):
         encoding="utf-8",
     )
     reset_kernel_state(cwd=root.as_posix(), control_dir=".insetu")
-    _init_worker_schema("default")
+    provision_workspace_schemas("default")
     apply_declarative_schema("topology", TOPOLOGY_SCHEMA, "default")
     apply_declarative_schema("testing", TESTING_SCHEMA, "default")
     mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
@@ -101,7 +103,7 @@ def testing_workspace_two_repos(tmp_path):
         encoding="utf-8",
     )
     reset_kernel_state(cwd=root.as_posix(), control_dir=".insetu")
-    _init_worker_schema("default")
+    provision_workspace_schemas("default")
     apply_declarative_schema("topology", TOPOLOGY_SCHEMA, "default")
     apply_declarative_schema("testing", TESTING_SCHEMA, "default")
     mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
@@ -1027,7 +1029,7 @@ def test_stop_and_pin_refuse_non_human_origins(testing_workspace, testing_client
     """Issue #18: stop and pin refuse non-human origins with 403."""
     with execution_frame(origin="agent"):
         assert testing_client.post("/api/default/testing/stop", json={"run_id": "run_x"}).status_code == 403
-        assert testing_client.post("/api/default/testing/pin", json={"run_id": "run_x"}).status_code == 403
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": "run_x", "pinned": True}).status_code == 403
 
 
 def test_invalid_repo_target_and_string_list_fields_rejected_400(testing_workspace, testing_client):
@@ -1050,14 +1052,14 @@ def test_pin_moves_artifacts_to_data_test_runs_and_unpin_keeps_ctx_paths(testing
     run_id = r.get_json()["run_id"]
     _poll_run_final(testing_client, run_id, timeout=10.0)
     with execution_frame(origin="ui"):
-        pin_r = testing_client.post("/api/default/testing/pin", json={"run_id": run_id})
+        pin_r = testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": True})
     assert pin_r.status_code == 200 and pin_r.get_json()["pinned"] is True
     detail = testing_client.get(f"/api/default/testing/run/{run_id}").get_json()
     assert detail["log_path"].startswith("ctx://test_runs/")
     log_r = testing_client.get(f"/api/default/testing/run/{run_id}/log?offset=0").get_json()
     assert log_r["total_size"] > 0
     with execution_frame(origin="ui"):
-        unpin_r = testing_client.post("/api/default/testing/pin", json={"run_id": run_id})
+        unpin_r = testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": False})
     assert unpin_r.status_code == 200 and unpin_r.get_json()["pinned"] is False
     detail_after = testing_client.get(f"/api/default/testing/run/{run_id}").get_json()
     assert detail_after["log_path"].startswith("ctx://test_runs/")
@@ -1076,8 +1078,8 @@ def test_sweep_deletes_unpinned_ctx_artifacts_and_row(testing_workspace, testing
     run_id = r.get_json()["run_id"]
     _poll_run_final(testing_client, run_id, timeout=10.0)
     with execution_frame(origin="ui"):
-        assert testing_client.post("/api/default/testing/pin", json={"run_id": run_id}).status_code == 200
-        assert testing_client.post("/api/default/testing/pin", json={"run_id": run_id}).status_code == 200
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": True}).status_code == 200
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": False}).status_code == 200
     ctx = testing_bp.get_context("default")
     rec = get_run_record(ctx, run_id)
     log_uri, xml_uri = rec["log_path"], rec["xml_path"]
@@ -1099,13 +1101,13 @@ def test_pin_refuses_unfinished_run_and_over_cap_artifact(testing_workspace, tes
     ctx = testing_bp.get_context("default")
     insert_run_record(ctx, {"run_id": "run_unfin_pin", "repo": "alpha", "status": "running", "finished_at": 0.0})
     with execution_frame(origin="ui"):
-        r_unfin = testing_client.post("/api/default/testing/pin", json={"run_id": "run_unfin_pin"})
+        r_unfin = testing_client.post("/api/default/testing/pin", json={"run_id": "run_unfin_pin", "pinned": True})
     assert r_unfin.status_code == 409
     assert not get_run_record(ctx, "run_unfin_pin")["pinned"]
 
     insert_run_record(ctx, {"run_id": "run_big_pin", "repo": "alpha", "status": "passed", "finished_at": time.time(), "log_path": "/tmp/big.log"})
     with execution_frame(origin="ui"), patch("insetu.core.testing.engine_testing._read_bounded_via_gate", return_value=(None, True)):
-        r_big = testing_client.post("/api/default/testing/pin", json={"run_id": "run_big_pin"})
+        r_big = testing_client.post("/api/default/testing/pin", json={"run_id": "run_big_pin", "pinned": True})
     assert r_big.status_code == 413
     assert not get_run_record(ctx, "run_big_pin")["pinned"]
 
@@ -1222,3 +1224,355 @@ def test_runner_strips_secret_env_vars():
     with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret-test"}):
         env = child_env("repo_code", "default", "alpha")
     assert "OPENAI_API_KEY" not in env
+
+
+# --- Part 3 (D1-D5 & I-39) 1b Failing Tests ---
+
+def test_runs_session_id_and_finished_after_filters(testing_workspace, testing_client):
+    """D1: GET testing/runs supports session_id and finished_after filters."""
+    ctx = testing_bp.get_context("default")
+    insert_run_record(ctx, {"run_id": "r_s1_old", "repo": "alpha", "session_id": "ses_A", "status": "passed", "finished_at": 100.0})
+    insert_run_record(ctx, {"run_id": "r_s1_new", "repo": "alpha", "session_id": "ses_A", "status": "passed", "finished_at": 200.0})
+    insert_run_record(ctx, {"run_id": "r_s2", "repo": "alpha", "session_id": "ses_B", "status": "passed", "finished_at": 200.0})
+    insert_run_record(ctx, {"run_id": "r_tab", "repo": "alpha", "session_id": "", "status": "passed", "finished_at": 200.0})
+
+    r_ses = testing_client.get("/api/default/testing/runs?session_id=ses_A").get_json()["runs"]
+    assert {r["run_id"] for r in r_ses} == {"r_s1_old", "r_s1_new"}
+    r_after = testing_client.get("/api/default/testing/runs?session_id=ses_A&finished_after=150").get_json()["runs"]
+    assert {r["run_id"] for r in r_after} == {"r_s1_new"}
+    r_bad = testing_client.get("/api/default/testing/runs?finished_after=not_a_number")
+    assert r_bad.status_code == 400 and (r_bad.get_json() or {}).get("error")
+
+
+def test_patch_run_derives_repos_from_file_headers_and_respects_explicit(testing_workspace_two_repos):
+    """D2 (Condition 5): patch run/request derives repos from FILE headers, refuses ctx://-only or unknown repo, and explicit repo wins."""
+    root, alpha, beta = testing_workspace_two_repos
+    app = Flask(__name__)
+    app.register_blueprint(testing_bp.bp)
+    client = app.test_client()
+    tpl = f"{sys.executable} -m pytest --junitxml={{junit_xml}}"
+    _write_testing_md(alpha, tpl)
+    _write_testing_md(beta, tpl)
+    with execution_frame(origin="ui"):
+        client.post("/api/default/testing/approve", json={"repo": "alpha", "command_name": "unit", "template": tpl})
+        client.post("/api/default/testing/approve", json={"repo": "beta", "command_name": "unit", "template": tpl})
+
+    two_repo_patch = (
+        "<<<<<<< FILE: vfs://alpha/tests/test_ok.py\n<<<<<<< SEARCH\nassert True\n=======\nassert 1 == 1\n>>>>>>> REPLACE\n"
+        "<<<<<<< FILE: vfs://beta/b.py\n<<<<<<< SEARCH\nB = 1\n=======\nB = 2\n>>>>>>> REPLACE"
+    )
+    ctx_only_patch = "<<<<<<< FILE: ctx://notes/n.md\n<<<<<<< SEARCH\n=======\nhi\n>>>>>>> REPLACE"
+    unknown_repo_patch = "<<<<<<< FILE: vfs://ghost/a.py\n<<<<<<< SEARCH\n=======\nx=1\n>>>>>>> REPLACE"
+
+    with execution_frame(origin="ui"):
+        r_grp = client.post("/api/default/testing/run", json={"target": "patch", "patch_text": two_repo_patch})
+        assert r_grp.status_code == 202
+        assert r_grp.get_json().get("group_id") and len(r_grp.get_json().get("run_ids") or []) == 2
+
+        r_ctx = client.post("/api/default/testing/run", json={"target": "patch", "patch_text": ctx_only_patch})
+        assert r_ctx.status_code == 400
+
+        r_ghost = client.post("/api/default/testing/run", json={"target": "patch", "patch_text": unknown_repo_patch})
+        assert r_ghost.status_code == 400
+
+        r_explicit = client.post("/api/default/testing/run", json={"repo": "alpha", "target": "patch", "patch_text": two_repo_patch})
+        assert r_explicit.status_code == 202
+        assert r_explicit.get_json().get("run_id") and not r_explicit.get_json().get("group_id")
+
+    with execution_frame(origin="agent"):
+        r_req_ctx = client.post("/api/default/testing/request", json={"target": "patch", "patch_text": ctx_only_patch})
+        assert r_req_ctx.status_code == 400
+        # D7: multi-repo patch request creates one requested run per repo under one group_id
+        r_req_grp = client.post("/api/default/testing/request", json={"target": "patch", "patch_text": two_repo_patch})
+        assert r_req_grp.status_code == 201
+        req_body = r_req_grp.get_json() or {}
+        assert req_body.get("group_id") and len(req_body.get("run_ids") or []) == 2
+
+
+def test_pin_explicit_boolean_is_idempotent(testing_workspace, testing_client):
+    """D3: testing/pin takes pinned: true/false on a real finished run and is idempotent."""
+    root, repo = testing_workspace
+    tpl = f"{sys.executable} -m pytest --junitxml={{junit_xml}}"
+    _write_testing_md(repo, tpl)
+    with execution_frame(origin="ui"):
+        testing_client.post("/api/default/testing/approve", json={"repo": "alpha", "command_name": "unit", "template": tpl})
+        r = testing_client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit"})
+    run_id = r.get_json()["run_id"]
+    _poll_run_final(testing_client, run_id, timeout=10.0)
+    with execution_frame(origin="ui"):
+        r1 = testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": True})
+        r2 = testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": True})
+        r3 = testing_client.post("/api/default/testing/pin", json={"run_id": run_id, "pinned": False})
+    assert r1.status_code == 200 and r1.get_json()["pinned"] is True
+    assert r2.status_code == 200 and r2.get_json()["pinned"] is True
+    assert r3.status_code == 200 and r3.get_json()["pinned"] is False
+
+
+def test_pin_without_log_or_xml_returns_4xx_not_500(testing_workspace, testing_client):
+    """D3 pre-existing bug: pinning a finished run with no log or XML returns 4xx with a message, never 500."""
+    ctx = testing_bp.get_context("default")
+    insert_run_record(ctx, {"run_id": "r_nolog_pin", "repo": "alpha", "status": "passed", "finished_at": time.time(), "log_path": "", "xml_path": ""})
+    with execution_frame(origin="ui"):
+        resp = testing_client.post("/api/default/testing/pin", json={"run_id": "r_nolog_pin", "pinned": True})
+    assert 400 <= resp.status_code < 500
+    assert (resp.get_json() or {}).get("error")
+
+
+def test_bridge_run_carries_validated_session_id_and_request_ignores_payload(testing_workspace, testing_client):
+    """D4 (Condition 2): testing/run validates payload session_id; testing/request ignores payload session_id for agent/routine/mcp."""
+    root, repo = testing_workspace
+    tpl = f"{sys.executable} -m pytest --junitxml={{junit_xml}}"
+    _write_testing_md(repo, tpl)
+    with execution_frame(origin="ui"):
+        testing_client.post("/api/default/testing/approve", json={"repo": "alpha", "command_name": "unit", "template": tpl})
+        r_ok = testing_client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit", "session_id": "ses_bridge_9"})
+        assert r_ok.status_code == 202
+        assert get_run_record(testing_bp.get_context("default"), r_ok.get_json()["run_id"])["session_id"] == "ses_bridge_9"
+        r_bad = testing_client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit", "session_id": "bad session!@#"})
+        assert r_bad.status_code == 400
+
+    for origin in ("agent", "routine", "mcp"):
+        with execution_frame(origin=origin):
+            r_req = testing_client.post("/api/default/testing/request", json={"repo": "alpha", "session_id": "spoofed_ses"})
+        assert r_req.status_code == 201
+        assert get_run_record(testing_bp.get_context("default"), r_req.get_json()["run_id"])["session_id"] == ""
+
+
+def test_handoff_includes_finished_session_runs_with_watermark_on_send(testing_workspace):
+    """D5 (Condition 1): draft twice, 2 branches in 1 wavefront, run finishing between draft & send, sent once, and rewind restores watermark."""
+    import threading as _threading
+    from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
+    from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
+    from insetu.core.agent.llm_contract import build_web_chat_handoff_branch as _build_branch
+    from insetu.core.agent.turn_settlement import (
+        settle_completed_turn as _settle_completed,
+        settle_create_session as _settle_create,
+        settle_forward_rewind as _settle_rewind,
+        settle_paused_turn as _settle_paused,
+    )
+
+    apply_declarative_schema("agent", _AGENT_SCHEMA, "default")
+    agent_ctx = _agent_bp.get_context("default")
+    test_ctx = testing_bp.get_context("default")
+    _settle_create(agent_ctx, "ses_h", "Handoff Test")
+    with patch.object(agent_ctx.jobs, "submit", return_value="j1"):
+        app_ag = Flask(__name__)
+        app_ag.register_blueprint(_agent_bp.bp)
+        p_resp = app_ag.test_client().post("/api/default/agent/prompt", json={"session_id": "ses_h", "prompt": "fix it", "mode": "code"})
+    assert p_resp.status_code == 202
+    u_mid = p_resp.get_json()["message_id"]
+    insert_run_record(test_ctx, {
+        "run_id": "r_h1", "repo": "alpha", "session_id": "ses_h", "status": "failed",
+        "finished_at": 200.0, "result_json": json.dumps({"status": "failed", "failed_count": 1, "failures": [{"test_id": "t.a", "message": "boom"}]}),
+    })
+
+    def _draft(node_id: str, extra: dict = None):
+        env = _RoutineEnvelope(session_id="ses_h", user_prompt="fix it")
+        return _build_branch(
+            agent_ctx, {"id": node_id, "tier": "thinking"}, {"id": "code"}, "code", 0, env, _threading.Lock(),
+            user_prompt="fix it", routine_includes=[], context_nonce="n1", secret_values=[],
+            extra_inputs=extra or {}, is_manual_transport=True, session_id="ses_h",
+            session_cost_usd=0.0, budget_limit_usd=1.0, budget_step_usd=1.0,
+        )
+
+    # 1. Drafting twice & two branches in one wavefront: both carry r_h1 and do not advance watermark
+    b1 = _draft("n1")
+    b2 = _draft("n2")
+    assert "r_h1" in (b1.get("prompt_text") or ""), "First handoff branch must include r_h1"
+    assert "r_h1" in (b2.get("prompt_text") or ""), "Second branch / re-draft must also include r_h1"
+
+    # 2. A run finishes between drafting and sending (finished_at=250.0)
+    insert_run_record(test_ctx, {
+        "run_id": "r_mid", "repo": "alpha", "session_id": "ses_h", "status": "passed",
+        "finished_at": 250.0, "result_json": json.dumps({"status": "passed", "passed_count": 1, "failures": []}),
+    })
+    env_send = _RoutineEnvelope(session_id="ses_h", user_prompt="fix it")
+    _settle_paused(
+        agent_ctx, session_id="ses_h", routine_id="code",
+        routine_result={"status": "paused_for_user", "pending_handoff": {**b1, "branches": [b1, b2]}, "envelope": env_send},
+        existing_web_chat_state={},
+    )
+
+    assert "<test_run_output_n1>" in (b1.get("prompt_text") or "")
+
+    # 3. After a completed turn settlement, watermark survives: r_h1 is NOT repeated, r_mid IS included
+    _settle_completed(
+        agent_ctx, session_id="ses_h", s_row=None, user_prompt="fix it", mode="code",
+        attached_files=[], read_only_files=[], existing_ws_list=[], existing_web_chat_state={},
+        updated_summary="", updated_compacted_view={}, routine_result={"response": "done", "mode": "code"},
+    )
+    b3 = _draft("n1")
+    assert "r_h1" not in (b3.get("prompt_text") or ""), "Sent run r_h1 must not repeat after completed turn"
+    assert "r_mid" in (b3.get("prompt_text") or ""), "Run finished between draft and send must appear in next handoff"
+
+    # 4. Rewind past handoff restores watermark so r_h1 appears again
+    _settle_rewind(agent_ctx, message_id=u_mid, restore_composer=False)
+    b4 = _draft("n1")
+    assert "r_h1" in (b4.get("prompt_text") or ""), "Rewind past handoff must restore watermark so r_h1 appears again"
+
+
+def test_render_run_text_35_failure_cap_guard():
+    """Guard (Row 3.13): render_run_text caps at 35 failures with omitted count and log path."""
+    from insetu.core.testing.runner import render_run_text as _render_run_text
+
+    failures = [{"test_id": f"tests/test_x.py::test_{i}", "message": f"err {i}"} for i in range(40)]
+    txt = _render_run_text({"run_id": "r_40", "repo": "alpha", "status": "failed", "log_path": "/tmp/out.log", "result": {"failures": failures, "failed_count": 40}})
+    assert "... and 5 more failure(s) omitted." in txt
+    assert "Log: /tmp/out.log" in txt
+
+
+def test_no_private_akasa_worker_schema_import():
+    """I-39: test_testing_runner.py must not import private symbols from akasa.*."""
+    import ast as _ast
+
+    tree = _ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    private_imports = [
+        f"{node.module}.{alias.name}"
+        for node in _ast.walk(tree)
+        if isinstance(node, _ast.ImportFrom) and node.module and (node.module == "akasa" or node.module.startswith("akasa."))
+        for alias in node.names
+        if alias.name.startswith("_")
+    ]
+    assert private_imports == [], f"Private akasa imports found: {private_imports}"
+
+
+def test_web_chat_state_merge_preserves_unknown_keys_and_corrupt_json(testing_workspace):
+    """Condition 1 (#2, #14): unknown keys survive completed turn, paused turn (with/without runs), checkpoint, and rewind; 'null'/corrupt reads as {}."""
+    from insetu.core.agent import session_ledger as _sl
+    from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
+    from insetu.core.agent.turn_settlement import (
+        settle_completed_turn as _settle_completed,
+        settle_create_session as _settle_create,
+        settle_forward_rewind as _settle_rewind,
+        settle_paused_turn as _settle_paused,
+        settle_prompt_submission as _settle_prompt,
+    )
+
+    apply_declarative_schema("agent", _AGENT_SCHEMA, "default")
+    ctx = _agent_bp.get_context("default")
+    _settle_create(ctx, "ses_wc", "WC Merge")
+    u_mid = _settle_prompt(ctx, session_id="ses_wc", is_resume=False, prompt_content="hi", raw_prompt="hi", envelope_snapshot={"working_set": [], "sent_hashes": {}}, auto_title="", job_id="j1", now=10.0)
+    with _sl.session_transaction(ctx):
+        _sl.update_session_fields(ctx, "ses_wc", {"web_chat_state_json": json.dumps({"window_mode": "same_window", "custom_k": 42})})
+    _settle_completed(
+        ctx, session_id="ses_wc", s_row=None, user_prompt="hi", mode="ask",
+        attached_files=[], read_only_files=[], existing_ws_list=[], existing_web_chat_state={},
+        updated_summary="", updated_compacted_view={}, routine_result={"response": "ok", "mode": "ask"},
+    )
+    assert json.loads(_sl.get_session_row(ctx, "ses_wc")["web_chat_state_json"]).get("custom_k") == 42
+    _settle_paused(ctx, session_id="ses_wc", routine_id="code", routine_result={"status": "paused_for_user", "pending_handoff": {}}, existing_web_chat_state={})
+    assert json.loads(_sl.get_session_row(ctx, "ses_wc")["web_chat_state_json"]).get("custom_k") == 42
+    _settle_paused(ctx, session_id="ses_wc", routine_id="code", routine_result={"status": "paused_for_user", "pending_handoff": {"handoff_test_watermark": 123.0, "handoff_test_run_id": "r1"}}, existing_web_chat_state={})
+    wc_after = json.loads(_sl.get_session_row(ctx, "ses_wc")["web_chat_state_json"])
+    assert wc_after.get("custom_k") == 42 and wc_after.get("last_handoff_test_ts") == 123.0
+    _settle_rewind(ctx, message_id=u_mid, restore_composer=False)
+    assert json.loads(_sl.get_session_row(ctx, "ses_wc")["web_chat_state_json"]).get("custom_k") == 42
+    assert _sl.merge_web_chat_state("null", a=1) == {"a": 1}
+    assert _sl.merge_web_chat_state("{corrupt", a=1) == {"a": 1}
+
+
+def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace):
+    """#4 (Condition 2): 21 finished runs where 20th and 21st share finished_at are sent exactly once across two handoffs."""
+    import threading as _threading
+    from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
+    from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
+    from insetu.core.agent.llm_contract import build_web_chat_handoff_branch as _build_branch
+    from insetu.core.agent.turn_settlement import settle_create_session as _settle_create, settle_paused_turn as _settle_paused
+
+    apply_declarative_schema("agent", _AGENT_SCHEMA, "default")
+    agent_ctx = _agent_bp.get_context("default")
+    test_ctx = testing_bp.get_context("default")
+    _settle_create(agent_ctx, "ses_tie", "Tie Test")
+    for i in range(1, 22):
+        ts = 500.0 if i >= 20 else float(100 + i)
+        insert_run_record(test_ctx, {
+            "run_id": f"r_tie_{i:02d}", "repo": "alpha", "session_id": "ses_tie", "status": "passed",
+            "finished_at": ts, "result_json": json.dumps({"status": "passed", "passed_count": 1, "failures": []}),
+        })
+
+    def _draft():
+        env = _RoutineEnvelope(session_id="ses_tie", user_prompt="go")
+        return _build_branch(
+            agent_ctx, {"id": "n1", "tier": "thinking"}, {"id": "code"}, "code", 0, env, _threading.Lock(),
+            user_prompt="go", routine_includes=[], context_nonce="n1", secret_values=[],
+            extra_inputs={}, is_manual_transport=True, session_id="ses_tie",
+            session_cost_usd=0.0, budget_limit_usd=1.0, budget_step_usd=1.0,
+        )
+
+    b1 = _draft()
+    assert "r_tie_20" in b1["prompt_text"] and "r_tie_21" not in b1["prompt_text"]
+    _settle_paused(agent_ctx, session_id="ses_tie", routine_id="code", routine_result={"status": "paused_for_user", "pending_handoff": b1, "envelope": _RoutineEnvelope(session_id="ses_tie", user_prompt="go")})
+    b2 = _draft()
+    assert "r_tie_21" in b2["prompt_text"] and "r_tie_20" not in b2["prompt_text"]
+
+
+def test_requested_run_preserves_session_coalesce_pin_and_validation(testing_workspace, testing_client):
+    """#1, #6, #7, #8, #10, #11, #12: session preservation, session-scoped coalescing, strict pin, empty/missing artifact, repos/empty patch, validation."""
+    root, repo = testing_workspace
+    tpl = f"{sys.executable} -m pytest --junitxml={{junit_xml}}"
+    _write_testing_md(repo, tpl)
+    with execution_frame(origin="ui"):
+        testing_client.post("/api/default/testing/approve", json={"repo": "alpha", "command_name": "unit", "template": tpl})
+    with execution_frame(origin="agent"), telemetry_session_scope("ses_origin_A", "default"):
+        req_id = testing_client.post("/api/default/testing/request", json={"repo": "alpha"}).get_json()["run_id"]
+    with execution_frame(origin="ui"), telemetry_session_scope("ses_other_B", "default"):
+        assert testing_client.post("/api/default/testing/run", json={"run_id": req_id}).status_code == 202
+    assert get_run_record(testing_bp.get_context("default"), req_id)["session_id"] == "ses_origin_A"
+
+    # #10: coalescing is scoped to session_id
+    ctx = testing_bp.get_context("default")
+    insert_run_record(ctx, {"run_id": "r_coal_A", "repo": "alpha", "command_name": "unit", "target_kind": "working_tree", "target_digest": "", "selection_json": "[]", "session_id": "ses_A", "status": "running"})
+    with execution_frame(origin="ui"):
+        r_b = testing_client.post("/api/default/testing/run", json={"repo": "alpha", "command_name": "unit", "session_id": "ses_B"})
+    assert r_b.status_code == 202 and r_b.get_json().get("run_id") != "r_coal_A"
+
+    # #6, #7, #11, #12
+    empty_dir = (root / ".insetu" / "cache" / "test_runs" / "r_empty_art").as_posix()
+    create_scratch_dir(empty_dir, {}, ttl_seconds=3600, owner="testing_run", workspace_id="default")
+    empty_log = Path(empty_dir) / "output.log"
+    empty_log.write_text("", encoding="utf-8")
+    insert_run_record(ctx, {"run_id": "r_empty_art", "repo": "alpha", "status": "passed", "finished_at": time.time(), "log_path": empty_log.as_posix()})
+    insert_run_record(ctx, {"run_id": "r_miss_art", "repo": "alpha", "status": "passed", "finished_at": time.time(), "log_path": (root / "missing.log").as_posix()})
+    with execution_frame(origin="ui"):
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": "r_miss_art"}).status_code == 400
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": "r_miss_art", "pinned": "false"}).status_code == 400
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": "r_miss_art", "pinned": True}).status_code == 400
+        assert testing_client.post("/api/default/testing/pin", json={"run_id": "r_empty_art", "pinned": True}).status_code == 200
+        assert testing_client.post("/api/default/testing/run", json={"repo": "alpha", "session_id": "ses_nl\n"}).status_code == 400
+        # #12: duplicate repos collapse to single run; whitespace-only repo derives from patch; oversized patch rejected before parse
+        r_dup = testing_client.post("/api/default/testing/run", json={"repos": ["alpha", "alpha"], "command_name": "unit"})
+        assert r_dup.status_code == 202 and not r_dup.get_json().get("group_id")
+        r_ws = testing_client.post("/api/default/testing/run", json={"repo": "   ", "target": "patch", "patch_text": "<<<<<<< FILE: vfs://alpha/a.py\n<<<<<<< SEARCH\n=======\nx=1\n>>>>>>> REPLACE"})
+        assert r_ws.status_code == 202
+        assert testing_client.post("/api/default/testing/run", json={"target": "patch", "patch_text": "x" * (2 * 1024 * 1024 + 10)}).status_code == 400
+    with execution_frame(origin="agent"):
+        assert testing_client.post("/api/default/testing/request", json={"repo": "alpha", "target": "patch", "patch_text": ""}).status_code == 400
+        assert testing_client.post("/api/default/testing/request", json={"repos": ["alpha"]}).status_code == 201
+    assert testing_client.get("/api/default/testing/runs?finished_after=nan").status_code == 400
+    assert testing_client.get("/api/default/testing/runs?finished_after=-1").status_code == 400
+    assert testing_client.get("/api/default/testing/runs?finished_after=0").status_code == 200
+
+
+def test_request_atomic_group_rollback_on_second_repo_failure(testing_workspace_two_repos):
+    """#9 (Condition 4): if inserting the 2nd repo in a grouped testing.request fails, the 1st row and scratch dir are rolled back."""
+    root, alpha, beta = testing_workspace_two_repos
+    app = Flask(__name__)
+    app.register_blueprint(testing_bp.bp)
+    client = app.test_client()
+    two_repo_patch = (
+        "<<<<<<< FILE: vfs://alpha/tests/test_ok.py\n<<<<<<< SEARCH\nassert True\n=======\nassert 1 == 1\n>>>>>>> REPLACE\n"
+        "<<<<<<< FILE: vfs://beta/b.py\n<<<<<<< SEARCH\nB = 1\n=======\nB = 2\n>>>>>>> REPLACE"
+    )
+    calls = {"n": 0}
+    real_insert = insert_run_record
+
+    def _boom_on_second(ctx, rec):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("injected insert failure")
+        return real_insert(ctx, rec)
+
+    with execution_frame(origin="agent"), patch("insetu.core.testing.engine_testing.insert_run_record", side_effect=_boom_on_second):
+        resp = client.post("/api/default/testing/request", json={"target": "patch", "patch_text": two_repo_patch})
+    assert resp.status_code == 500
+    assert list_run_records(testing_bp.get_context("default")) == []

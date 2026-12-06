@@ -343,6 +343,12 @@ The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 
 - Drop legacy uppercase `TestStatus` literals (`PASSED`/`FAILED`/`ERROR`/`SKIPPED`) from `diagnostics.py`: deferred to the diagnostics schema move into `insetu/core/testing/`.
 - Add `--deselect`, `--confcutdir`, `--ignore-glob`, and `--import-mode` to `kiemma/tests/run_unit_tests.py`'s option table: deferred to the shared test kit plan's wrapper cleanup (with today's callers, an unlisted option only leaves a path unresolved).
 - akasa `_run_with_tree_timeout`: when `on_spawn` raises, the child's tree is killed but `proc.wait()` is not called and `capture_output` pipes are left to garbage collection; add a bounded wait and close the pipes there (not by moving `on_spawn` inside `with proc:`, whose exit waits for the child). Deferred: a brief zombie or descriptor lag on an error path, found at the A2.12 session close; lands with the next akasa change.
+- **Part 3 follow-ups (2026-12-06):**
+  - `extract_patch_repos` misses repositories named only in `RELOCATE`/`MOVE_FILE` `FROM`/`TO` lines (no `FILE:` header for that repo).
+  - Document `testing.request`'s two response shapes (`{run_id}` for single-repo or `{group_id, run_ids}` for multi-repo) in `insetu/core/agent/prompts/routine_authoring_guide.md`.
+  - Dismissing or expiring unstarted `working_tree` test requests.
+  - Browser stores calling each other directly (`agent_store.js` and `bridge.js` → `Testing`, `agent_store.js` → `Bridge`; issue 29 of the Part 3 reviews): planned in `docs/plans/2026-12-06-frontend-event-bus-decoupling.md`.
+  - Known gaps recorded (not blocking): no test for "Run Tests" on All Repositories; Copy-for-chat test verifies copied text rather than click-gesture timing; post-Apply Bridge runs stay in the Bridge until the next run started there (stack change does not clear them); Safari clipboard gesture and live app-shell layout not run; rewinding to a pre-Part-3 message repeats up to 20 finished runs once in the next handoff (accepted).
 
 ### Sprint A2.8: Polyglot Step-State Reduction (`EpistemicMode` $\times$ `Scope` $\times$ `ActiveDomains`), `<<<<<<< ASK_USER` Decision Probes & Post-Plan Transitions
 *(Implements `docs/models/agent_orchestrator_and_rag.md` §4.1–4.3, §7.3, §13.5 and `2026-11-14-greenfield-agent-compute-contract-and-envelope-unification.md` Sprint 6.)*

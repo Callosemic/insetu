@@ -601,6 +601,7 @@ export class InSetuCoreAgent extends InSetuElement {
                     <insetu-agent-staged-stacks
                         .cells=${this._stagedBridgeCells}
                         .activeProfileId=${this.activeProfileId}
+                        .sessionId=${this.activeSessionId}
                         .quickpack=${this._lastQueryQuickpack}
                         @insetu-dismiss-quickpack=${() => { this._lastQueryQuickpack = null; this.requestUpdate(); }}>
                     </insetu-agent-staged-stacks>

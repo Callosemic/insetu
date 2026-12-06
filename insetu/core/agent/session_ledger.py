@@ -48,6 +48,24 @@ class SessionRewindError(LookupError):
         self.status_code = status_code
 
 
+def merge_web_chat_state(existing_raw: Any, **updates: Any) -> Dict[str, Any]:
+    """Safely parses web_chat_state_json (treating None/'null'/corrupt JSON as {}) and merges updates."""
+    base: Dict[str, Any] = {}
+    if isinstance(existing_raw, dict):
+        base = dict(existing_raw)
+    elif isinstance(existing_raw, str) and existing_raw.strip():
+        try:
+            parsed = json.loads(existing_raw)
+            if isinstance(parsed, dict):
+                base = dict(parsed)
+        except Exception:
+            base = {}
+    for k, v in updates.items():
+        if v is not None:
+            base[k] = v
+    return base
+
+
 def _agent_db(ctx):
     """Returns the DatabaseWrapper bound to the workspace's agent database."""
     return ctx.get_db("agent") if hasattr(ctx, "get_db") else ctx.db
@@ -296,13 +314,20 @@ def supersede_from_message(
         if isinstance(target_snap.get("sent_hashes"), dict)
         else (prior_snap.get("sent_hashes") if isinstance(prior_snap.get("sent_hashes"), dict) else {})
     )
-    existing_wc_mode = "same_window"
-    if s_row and s_row.get("web_chat_state_json"):
-        try:
-            existing_wc_mode = json.loads(s_row["web_chat_state_json"] or "{}").get("window_mode") or "same_window"
-        except Exception:
-            pass
-    restored_wc_state = {"window_mode": existing_wc_mode, "sent_hashes": restored_wc_hashes}
+    restored_wc_state = merge_web_chat_state(
+        s_row.get("web_chat_state_json") if s_row else None,
+        sent_hashes=restored_wc_hashes,
+    )
+    restored_wc_state.setdefault("window_mode", "same_window")
+    if "last_handoff_test_ts" in target_snap:
+        restored_wc_state["last_handoff_test_ts"] = float(target_snap["last_handoff_test_ts"] or 0.0)
+        restored_wc_state["last_handoff_test_run_id"] = str(target_snap.get("last_handoff_test_run_id") or "")
+    elif "last_handoff_test_ts" in prior_snap:
+        restored_wc_state["last_handoff_test_ts"] = float(prior_snap["last_handoff_test_ts"] or 0.0)
+        restored_wc_state["last_handoff_test_run_id"] = str(prior_snap.get("last_handoff_test_run_id") or "")
+    else:
+        restored_wc_state.pop("last_handoff_test_ts", None)
+        restored_wc_state.pop("last_handoff_test_run_id", None)
 
     surviving_tx_row = agent_db.execute(
         f"SELECT transaction_id FROM chat_messages "
@@ -706,12 +731,29 @@ def set_session_plan_state(
 
 
 def save_session_checkpoint(ctx, session_id: str, checkpoint: Optional[Dict[str, Any]], updated_at: Optional[float] = None) -> None:
-    """Writes chat_sessions.checkpoint_json and clears active_job_id without committing."""
-    update_session_fields(ctx, session_id, {
+    """Writes chat_sessions.checkpoint_json, clears active_job_id, and advances last_handoff_test_ts on sent handoffs."""
+    fields: Dict[str, Any] = {
         "active_job_id": None,
         "checkpoint_json": json.dumps(checkpoint) if checkpoint is not None else "null",
         "updated_at": float(updated_at if updated_at is not None else time.time()),
-    })
+    }
+    ph = checkpoint.get("pending_handoff") if isinstance(checkpoint, dict) else None
+    if isinstance(ph, dict):
+        branches = ph.get("branches") if isinstance(ph.get("branches"), list) else [ph]
+        cursors = [
+            (float(b.get("handoff_test_watermark") or 0.0), str(b.get("handoff_test_run_id") or ""))
+            for b in branches if isinstance(b, dict) and float(b.get("handoff_test_watermark") or 0.0) > 0.0
+        ]
+        if cursors:
+            wm_ts, wm_rid = max(cursors)
+            s_row = get_session_row(ctx, session_id)
+            wc_obj = merge_web_chat_state(s_row.get("web_chat_state_json") if s_row else None)
+            cur_cursor = (float(wc_obj.get("last_handoff_test_ts") or 0.0), str(wc_obj.get("last_handoff_test_run_id") or ""))
+            if (wm_ts, wm_rid) > cur_cursor:
+                wc_obj["last_handoff_test_ts"] = wm_ts
+                wc_obj["last_handoff_test_run_id"] = wm_rid
+            fields["web_chat_state_json"] = json.dumps(wc_obj)
+    update_session_fields(ctx, session_id, fields)
 
 
 def clear_session_checkpoint(ctx, session_id: str, updated_at: Optional[float] = None) -> None:

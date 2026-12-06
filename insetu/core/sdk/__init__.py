@@ -1,5 +1,6 @@
 # inSetu Extension SDK (The Tier 2 SDK Membrane) 
 import os
+import re
 import datetime
 import uuid
 
@@ -144,12 +145,7 @@ configure_kernel = _akasa.configure
 init_kernel_app = _akasa.init_app
 boot_kernel = _akasa.boot
 
-# The recovery path (S8): the CLI that boots the lifeboat, the lifeboat itself, and the stdlib-only
-# credential store the lifeboat loads by path. The kernel also refuses anything that would shadow
-# them at import time (a same-named package directory, compiled variants, __pycache__ entries).
-# insetu's own records in the control directory: the attestation store (every standing human approval), pending
-# protected changes, the audit log and the last-good copies of recovery files. Only insetu/core/attestations.py and
-# insetu/core/protected_changes.py write them, through the confirmed-write path; no proposal to change them is staged.
+# Recovery path and control-directory stores (S8): protected against VFS overwrites and import shadowing.
 INSETU_CONTROL_STORE_NAMES = ("attestations.json", "pending_changes", "audit", "recovery")
 INSETU_PROTECTED_VFS_TARGETS = (
     ("insetu", "cli.py"),
@@ -166,6 +162,16 @@ INSETU_PROTECTED_VFS_TARGETS = (
 ) + tuple((".insetu", name) for name in INSETU_CONTROL_STORE_NAMES)
 
 _REGISTERED_EXTENSION_INSTANCES: List["InSetuExtension"] = []
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def validate_session_id(raw_sid: Any) -> Tuple[bool, str]:
+    """Validates an optional session_id by format only (empty/None or 1-128 chars of [A-Za-z0-9_-])."""
+    if raw_sid is None or raw_sid == "":
+        return True, ""
+    if not isinstance(raw_sid, str) or not _SESSION_ID_RE.fullmatch(raw_sid):
+        return False, "Invalid session_id: must be 1-128 characters matching [A-Za-z0-9_-]."
+    return True, raw_sid
 
 
 def reset_kernel_state(*args, **kwargs) -> None:

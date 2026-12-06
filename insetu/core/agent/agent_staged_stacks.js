@@ -399,6 +399,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
     static properties = {
         cells: { type: Array },
         activeProfileId: { type: String },
+        sessionId: { type: String },
         quickpack: { type: Object }
     };
     static styles = [sharedStyles];
@@ -407,13 +408,17 @@ export class InSetuAgentStagedStacks extends InSetuElement {
         super();
         this.cells = [];
         this.activeProfileId = 'default';
+        this.sessionId = '';
         this.quickpack = null;
     }
 
     render() {
         const list = Array.isArray(this.cells) ? this.cells : [];
         const qp = this.quickpack?.base_filename ? this.quickpack : null;
-        if (list.length === 0 && !qp) return html``;
+        const sessionRunsEl = this.sessionId
+            ? html`<insetu-testing-session-runs .sessionId=${this.sessionId}></insetu-testing-session-runs>`
+            : '';
+        if (list.length === 0 && !qp) return sessionRunsEl;
         const qpCard = qp ? html`
             <sutram-card
                 .filename=${qp.base_filename}
@@ -430,7 +435,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                 </sutram-btn>
             </sutram-card>
         ` : '';
-        if (list.length === 0) return qpCard;
+        if (list.length === 0) return html`${sessionRunsEl}${qpCard}`;
 
         const grouped = list.reduce((acc, cell) => {
             if (!acc[cell.file]) acc[cell.file] = [];
@@ -441,6 +446,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
 
         const fileEntries = Object.entries(grouped);
         return html`
+            ${sessionRunsEl}
             ${qpCard}
             <sutram-surface variant="panel" intent="highlight" padding="sm" gap="sm">
                 <sutram-stack direction="row" justify="between" align="center" gap="xs" ?wrap=${true}>

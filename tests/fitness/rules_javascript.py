@@ -314,9 +314,8 @@ def check_javascript_files():
     unprefixed_api_route_pattern = re.compile(
         r'\b(?:this\.api|window\.inSetu\.api)\.(?:get|post|delete|getJson|postJson|deleteJson|bindJobAction)\(\s*([\'`"])([^\'`"$?\s]+)(?:\?[^\'`"]*)?\1'
     )
-    known_api_modules = {
-        "bridge", "gather", "cartographer", "config", "editor", "fs", "system",
-        "workers", "auth", "security", "topology", "offline", "llm", "agent", "prompts", "mcp", "remote",
+    from insetu.core.sdk import CORE_MODULES_TUPLE as _CORE_MODULES_TUPLE
+    known_api_modules = set(_CORE_MODULES_TUPLE) | {
         "citations", "cronic", "dev", "favorites", "format", "freshdesk",
         "git", "hooks", "ingest", "notes", "preview", "publish", "research", "skills",
         "term", "tracker", "update"

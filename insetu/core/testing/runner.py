@@ -8,9 +8,12 @@ from insetu.core.agent.schemas.diagnostics import TestDiagnosticSchema, parse_ju
 from insetu.core.agent.schemas.plan import extract_task_manage_directives
 from insetu.core.bridge.bridge_vfs import process_sync_transaction
 from insetu.core.bridge.parser import parse_blocks
+import insetu.core.attestations as _attestations
 from insetu.core.sdk import (
     create_scratch_dir,
     is_subpath,
+    read_file_range,
+    register_protected_vfs_targets,
     write_scratch_files,
 )
 from insetu.core.utils_core import InSetuURI, get_repo_path, get_sister_repos, get_workspace_physics, parse_frontmatter
@@ -28,6 +31,82 @@ SCRATCH_EXCLUDE_NAMES = (
 )
 
 MAX_RUN_TIMEOUT_SECONDS = 600
+MAX_XML_READ_BYTES = 20 * 1024 * 1024
+
+
+def read_bounded_via_gate(path: str, workspace_id: str, max_total_bytes: int = MAX_XML_READ_BYTES) -> Tuple[Optional[str], bool]:
+    """Reads a file in chunks via read_file_range up to max_total_bytes. Returns (text_or_None, truncated)."""
+    parts: List[str] = []
+    offset = 0
+    while offset < max_total_bytes:
+        try:
+            chunk, next_off, total = read_file_range(path, workspace_id=workspace_id, offset=offset, max_bytes=65536)
+        except (PermissionError, FileNotFoundError):
+            return None, False
+        if total == 0:
+            return "", False
+        if total > max_total_bytes:
+            return None, True
+        parts.append(chunk)
+        if next_off <= offset or next_off >= total:
+            break
+        offset = next_off
+    return "".join(parts), False
+
+
+def read_tail_via_gate(path: str, workspace_id: str, tail_bytes: int = 8000) -> str:
+    """Reads the trailing tail_bytes of a log file through read_file_range."""
+    try:
+        _, _, total = read_file_range(path, workspace_id=workspace_id, offset=0, max_bytes=1)
+        if total <= 0:
+            return ""
+        start = max(0, total - tail_bytes)
+        txt, _, _ = read_file_range(path, workspace_id=workspace_id, offset=start, max_bytes=tail_bytes + 64)
+        return txt
+    except (PermissionError, FileNotFoundError):
+        return ""
+
+
+def register_attested_test_scripts(workspace_id: Optional[str] = None) -> None:
+    """Re-registers approved test command entry scripts as protected VFS targets on boot."""
+    for rec in _attestations.list_attestations("command"):
+        detail = rec.get("detail") or {}
+        if detail.get("kind") != "test":
+            continue
+        repo_name = str(detail.get("repo") or "").strip()
+        subj = str(rec.get("subject") or "")
+        wid = subj.split("|", 1)[0] if "|" in subj else (workspace_id or "default")
+        repo_root = None
+        if repo_name:
+            try:
+                repo_root = Path(get_repo_path(repo_name, wid)).resolve()
+            except Exception:
+                repo_root = None
+        script = extract_entry_script_from_template(detail.get("command") or "", repo_root=repo_root)
+        if script:
+            register_protected_vfs_targets(script)
+
+
+def extract_patch_repos(patch_text: str, sister_repos: List[str]) -> Tuple[bool, List[str], str]:
+    """D2: Extracts target repositories from patch FILE headers, refusing ctx://-only or non-sister repos."""
+    sister_set = set(sister_repos or [])
+    parsed = parse_blocks(patch_text or "")
+    if not parsed:
+        return False, [], "Patch contains no FILE headers naming a repository."
+    found: List[str] = []
+    for raw_fp in parsed.keys():
+        try:
+            u = InSetuURI(raw_fp)
+        except Exception:
+            return False, [], f"Invalid FILE header URI '{raw_fp}'."
+        if u.scheme == "vfs" and u.repo:
+            if u.repo not in sister_set:
+                return False, [], f"Unknown repository '{u.repo}' in patch FILE header."
+            if u.repo not in found:
+                found.append(u.repo)
+    if not found:
+        return False, [], "Patch FILE headers name no repository (only non-vfs URIs)."
+    return True, found, ""
 
 
 def load_repo_test_commands(ctx, repo: str) -> Dict[str, Dict[str, Any]]:

@@ -86,6 +86,8 @@ During Sprint U2 (`gemini_card_actions_and_r1_handoff.md`), testing multi-part c
   - Add `HEADER_ACTION_COMPONENT_BAN` in `insetu/tests/fitness/rules_javascript.py` and `sutram/tests/sutram_consumer_linter.py` alongside `BANNED_SUB_NAV_ACTIONS_SLOT_BAN`.
 - [ ] **[S3.T4] Retire the `sutram:is-swapping-scope` hook (carried from the archived R1 brief, 2026-11-26):**
   - insetu's `insetu_sdk.js` still registers it because it also reads `App.isSwappingWorkspace`. Have the workspace swap mark sutram's store transition (`StoreRegistry.isTransitioning()`), so the shell's own check covers it; then delete the hook registration in insetu and the hook lookups in `sutram/js/app_shell.js` in the same change.
+- [ ] **[S3.T5] Migrate hand-built `#/<ws>/...` hashes onto `window.inSetu.ui.openSlot` (from Sprint A2.12 Part 3, 2026-12-06):**
+  - Move the remaining hand-built `#/<ws>/...` hash navigations in `system.js`, `insetu_sdk.js`, and extensions onto `window.inSetu.ui.openSlot(slotId)`.
 
 ---
 

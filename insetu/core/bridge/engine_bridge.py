@@ -1,6 +1,6 @@
 import hashlib, json, re, time, traceback, uuid, zlib
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict, Union
-from insetu.core.sdk import InSetuExtension
+from insetu.core.sdk import InSetuExtension, validate_session_id
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256, get_sister_repos, get_workspace_physics
 from insetu.core.languages import format_interleaved_file_diff
 from .parser import LEDGER_CHUNK_TYPES, parse_blocks, serialize_block_chunk, serialize_blocks_to_yomama as _serialize_blocks_to_yomama
@@ -9,7 +9,7 @@ from .bridge_window import extract_windowed_buffer_context as _extract_windowed_
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
 from .bridge_ast import generate_commit_message_from_ledger
 from insetu.core.prompts.engine_prompts import resolve_prompt_text
-from .bridge_telemetry import BRIDGE_HEAL_ORIGIN_PREFIX, build_session_telemetry_zip_payload, compile_ai_telemetry_context, log_bridge_heal_audit, validate_bridge_session_id
+from .bridge_telemetry import BRIDGE_HEAL_ORIGIN_PREFIX, build_session_telemetry_zip_payload, compile_ai_telemetry_context, log_bridge_heal_audit
 from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id, telemetry_session_scope
 
 BRIDGE_HEALER_SYSTEM_PROMPT = "You are the inSetu Fast-Tier Yomama Patch Healer. Preceding patches (0 .. n-1) have already been applied to the file buffer provided. Output ONLY the repaired Yomama patch block ('<<<<<<< FILE:' / '<<<<<<< SEARCH' / '=======' / '>>>>>>> REPLACE') that applies cleanly on top of the provided n-1 buffer."
@@ -213,7 +213,7 @@ def bridge_sync(ctx):
     """Receives Yomama payloads from the UI and dispatches the sync."""
     try:
         raw_data = ctx.payload or {}
-        ok_sid, sid_or_err = validate_bridge_session_id(raw_data.get("session_id"))
+        ok_sid, sid_or_err = validate_session_id(raw_data.get("session_id"))
         if not ok_sid:
             return {"error": sid_or_err}, 400
         safe_kwargs = {

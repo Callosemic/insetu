@@ -295,6 +295,10 @@ export const AgentStore = createExtensionStore('Agent', {
                     : existingMsgs
             };
         });
+        const sid = sourceSessionId || AgentStore.getState().activeSessionId;
+        if (sid && window.inSetu?.stores?.Testing?.getState()?.fetchSessionRuns) {
+            window.inSetu.stores.Testing.getState().fetchSessionRuns(sid).catch(() => {});
+        }
         return stagedCount;
     },
     selectProfile: async (profileId) => {

@@ -960,6 +960,7 @@ export class InSetuExtBridge extends InSetuElement {
                 `}
 
                 <sutram-surface slot="footer" variant="tinted" intent="highlight" border="top" padding="sm" gap="sm">
+                    <insetu-testing-bridge-runs></insetu-testing-bridge-runs>
                     <sutram-action-bar collapse="sm" align="between">
                         <sutram-btn
                             intent="highlight"
@@ -996,9 +997,11 @@ export class InSetuExtBridge extends InSetuElement {
                         ` : this.viewMode === 'input' ? html`
                             <sutram-btn intent="danger" icon="trash-2" label="Clear" data-testid="bridge-clear" ?grow=${true} @click=${() => { BridgeStore.getState().clearPayload(); }}></sutram-btn>
                             <sutram-async-btn icon="check-circle" label="Verify" title="Verify (dry run)" data-testid="bridge-verify" intent="warning" ?grow=${true} .onClick=${this._getSyncAction(true)}></sutram-async-btn>
+                            <sutram-async-btn icon="flask-conical" label="Test this patch" data-testid="bridge-test-patch" intent="primary" ?grow=${true} .onClick=${() => window.inSetu?.stores?.Testing?.getState()?.startPatchRunFromBridge()}></sutram-async-btn>
                             <sutram-async-btn icon="zap" label="Apply Patches" data-testid="bridge-apply" intent="success" ?grow=${true} .onClick=${this._getSyncAction(false)}></sutram-async-btn>
                         ` : html`
                             <sutram-btn intent="neutral" icon="arrow-left" label="Back to Staging" ?grow=${true} @click=${() => { BridgeStore.setState({ viewMode: 'input' }); }}></sutram-btn>
+                            ${this.telemetry?.can_commit && this.telemetry?.mode === 'live' ? html`<sutram-async-btn icon="flask-conical" label="Run tests" data-testid="bridge-run-tests" intent="primary" ?grow=${true} .onClick=${() => window.inSetu?.stores?.Testing?.getState()?.startPostApplyRunFromBridge((this.telemetry?.patches || []).map(p => p.resolved_file || p.original_file).filter(Boolean))}></sutram-async-btn>` : ''}
                             ${this.telemetry && !this.telemetry.can_commit && this.telemetry.mode !== 'live' ? html`
                                 <sutram-async-btn icon="refresh-cw" label="Re-Verify" intent="warning" ?grow=${true} .onClick=${this._getSyncAction(true)}></sutram-async-btn>
                             ` : ''}

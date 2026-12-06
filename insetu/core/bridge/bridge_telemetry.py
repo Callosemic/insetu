@@ -8,13 +8,13 @@ Backed directly by the `msg://` Lens Contract (`project_resource_lens`).
 
 import base64
 import io
-import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 import zipfile
 
 from insetu.core.agent import session_ledger
+from insetu.core.sdk import validate_session_id
 from insetu.core.gather.context_assemble import (
     collect_workspace_secrets as _collect_secrets,
     project_resource_lens,
@@ -27,16 +27,6 @@ from insetu.core.llm.llm_telemetry import (
 )
 
 BRIDGE_HEAL_ORIGIN_PREFIX = "bridge.patch_heal"
-_BRIDGE_SESSION_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
-
-
-def validate_bridge_session_id(raw_sid: Any) -> Tuple[bool, str]:
-    """Validates an optional bridge/sync session_id by format only (empty/None or 1-128 chars of [A-Za-z0-9_-])."""
-    if raw_sid is None or raw_sid == "":
-        return True, ""
-    if not isinstance(raw_sid, str) or not _BRIDGE_SESSION_ID_RE.match(raw_sid):
-        return False, "Invalid session_id: must be 1-128 characters matching [A-Za-z0-9_-]."
-    return True, raw_sid
 
 
 def select_session_bridge_heals(
@@ -246,7 +236,7 @@ def build_session_telemetry_zip_bytes(
 def build_session_telemetry_zip_payload(ctx, data: Optional[Dict[str, Any]] = None):
     """Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip."""
     payload = data or {}
-    ok_sid, sid_or_err = validate_bridge_session_id(payload.get("session_id"))
+    ok_sid, sid_or_err = validate_session_id(payload.get("session_id"))
     if not ok_sid:
         return {"error": sid_or_err}, 400
     sid = sid_or_err or "latest"

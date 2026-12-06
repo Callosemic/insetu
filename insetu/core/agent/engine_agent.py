@@ -423,7 +423,7 @@ def submit_prompt(ctx):
     auto_title = ""
     if not is_resume:
         pre_s_row = _get_session_row(ctx, session_id)
-        pre_ws, pre_plan, pre_hashes = [], None, {}
+        pre_ws, pre_plan, pre_hashes, pre_handoff_test_ts, pre_handoff_test_rid = [], None, {}, 0.0, ""
         pre_plan_path = str((pre_s_row.get("active_plan_path") if pre_s_row else "") or "").strip()
         if pre_s_row:
             try:
@@ -439,9 +439,12 @@ def submit_prompt(ctx):
             except Exception:
                 pre_plan = None
             try:
-                pre_hashes = json.loads(pre_s_row.get("web_chat_state_json") or "{}").get("sent_hashes") or {}
+                wc_loaded = json.loads(pre_s_row.get("web_chat_state_json") or "{}")
+                pre_hashes = wc_loaded.get("sent_hashes") or {}
+                pre_handoff_test_ts = float(wc_loaded.get("last_handoff_test_ts") or 0.0)
+                pre_handoff_test_rid = str(wc_loaded.get("last_handoff_test_run_id") or "")
             except Exception:
-                pre_hashes = {}
+                pre_hashes, pre_handoff_test_ts, pre_handoff_test_rid = {}, 0.0, ""
         prev_by_fp = {w["filepath"]: w for w in pre_ws if isinstance(w, dict) and w.get("filepath")}
         reconciled_pre_ws: List[Dict[str, Any]] = []
         seen_pre_fp = set()
@@ -472,6 +475,8 @@ def submit_prompt(ctx):
             "active_plan": pre_plan,
             "active_plan_path": pre_plan_path,
             "sent_hashes": pre_hashes,
+            "last_handoff_test_ts": pre_handoff_test_ts,
+            "last_handoff_test_run_id": pre_handoff_test_rid,
         }
         if pre_s_row and str(pre_s_row.get("title") or "").startswith("New Conversation"):
             auto_title = _synthesize_session_title_from_prompt(clean_prompt or raw_prompt)
