@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v0.47.0 (2026-12-06)
+
+### Features
+
+- **testing**: Add Tests tab, test_run card, Bridge/Chat surfaces, and handoff test output
+  ([`a63367b`](https://github.com/Callosemic/insetu/commit/a63367b0d33214166f9fa13984bfe178751b231a))
+
+- **testing**: Add unified background test runner and retire legacy bridge/agent test routes
+  ([`0335b60`](https://github.com/Callosemic/insetu/commit/0335b606fc8403280e00007b4a8bf95399a2112c))
+
+- **tests**: Run the suite on pytest with kiemma 0.1.0; require akasa 0.13
+  ([`15103cf`](https://github.com/Callosemic/insetu/commit/15103cfef069dc161db4a98c5f5b8d1ce5be28ff))
+
+### Refactoring
+
+- **testing**: Migrate TestingStore to getJson/postJson and SutramApiError
+  ([`b98e483`](https://github.com/Callosemic/insetu/commit/b98e483019ea33abf68cdb7a00da055b0f473d8c))
+
+
 ## v0.46.1 (2026-12-03)
 
 ### Bug Fixes
