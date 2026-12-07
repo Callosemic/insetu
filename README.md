@@ -1,15 +1,41 @@
 # 🌉 inSetu: a local-first workbench for coding with LLMs
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/Callosemic/insetu/actions/workflows/ci.yml/badge.svg)](https://github.com/Callosemic/insetu/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/insetu.svg)](https://pypi.org/project/insetu/)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/Callosemic/insetu/blob/main/pyproject.toml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/Callosemic/insetu/blob/main/LICENSE)
 
-[![inSetu: gather context, ask a chat model for a change, review and apply the patch](https://insetu.dev/media/readme-demo-v1.gif)](https://insetu.dev/media/readme-demo-v1.mp4)
+| 1. Gather | 2. Ask | 3. Patch |
+| :--- | :--- | :--- |
+| [![The Quickpack: the patch protocol and the repo context, about 31 kB](https://insetu.dev/img/step-gather.jpg)](https://insetu.dev/img/step-gather.jpg) | [![A chat model replying with a search-and-replace patch for tempo.py](https://insetu.dev/img/step-ask.jpg)](https://insetu.dev/img/step-ask.jpg) | [![The patch in inSetu's diff view, one line changed](https://insetu.dev/img/step-patch.jpg)](https://insetu.dev/img/step-patch.jpg) |
+| Compile the parts of your repositories that matter into one context file. | Hand it to any model: inSetu's own gateway, or a chat window you already use. | Paste the reply back and review it. It applies only if every edit anchors and the code still parses. |
 
-Gather your context. Ask for changes. Patch your codebase. A local workbench for coding with the chat AI you already use.
+**inSetu is a self-hosted developer workbench (Python and JavaScript) for coding with the chat models you already use.** It runs on your own machine, gathers your repositories into context for a model, applies the model's patches to disk only when every edit lands exactly, and enforces the architecture with executable rules, so a person approves every change. It has been built inside itself.
 
-[Watch in full quality](https://insetu.dev/media/readme-demo-v1.mp4) · Install with `pipx install "insetu[all]"`, then run `insetu serve`.
+[Watch the 33-second clip](https://insetu.dev/media/readme-demo-v1.mp4) · [3-minute walkthrough](https://youtu.be/FDgL6jveMHo?si=h35FuW_WC0VO1Wox)
 
-**inSetu turns a set of local repositories into context any LLM can use, applies the model's patches to disk safely, and enforces the architecture with executable rules, so a person stays in charge of every change.**
+**Status:** early software (`0.x`, beta) in daily use by its author, and not yet used by anyone else. Single-user by design. The agent features are experimental.
+
+**Tests:** 740 unit tests and more than 270 architecture rules, run by CI on Python 3.10 to 3.12. Since late November 2026 each sprint writes its failing tests before the code. To run them, see [Development & testing](#-development--testing).
+
+```bash
+pipx install "insetu[all]"
+cd ~/projects    # the folder that holds the repositories you want to work on
+insetu init      # choose a title, a port and the repositories to track
+insetu serve     # then open http://127.0.0.1:5005
+```
+
+### How it's built
+
+The author designs and specifies inSetu; LLMs (Gemini and Claude) write and review most of the code, and every patch is read and dry-run before it is committed. The design lives in [`docs/`](https://github.com/Callosemic/insetu/tree/main/docs), and the code is held to it:
+
+* **[Engineering standards](https://github.com/Callosemic/insetu/blob/main/docs/01_engineering_standards.md):** the rules every module follows. The architecture rules check them on every run.
+* **[Mental models](https://github.com/Callosemic/insetu/tree/main/docs/models):** the author's specification of how each core subsystem must behave, written before the code.
+* **[Plans](https://github.com/Callosemic/insetu/tree/main/docs/plans):** one dated plan per piece of work, with the tests that prove it.
+* **[ADRs](https://github.com/Callosemic/insetu/blob/main/docs/ADR_INDEX.md):** why each architectural decision was made.
+
+Only a person can approve what an agent wants to do. Approvals (commands, hooks, extensions, changes to recovery files) are accepted only from the UI or the CLI; one coming from the agent, a routine or an MCP client is refused, and an architecture rule stops extension code from claiming a human origin. More in [Security model](#security-model) and in [REVIEWING.md](https://github.com/Callosemic/insetu/blob/main/REVIEWING.md), a fifteen-minute tour of the code.
+
+## How it works
 
 You run it on your own machine as a small Python daemon with a browser UI. Instead of pasting code back and forth, you:
 
@@ -19,14 +45,12 @@ You run it on your own machine as a small Python daemon with a browser UI. Inste
 
 The name joins *in situ* ("in place") with *setu* (सेतु, Sanskrit for "bridge").
 
-**Longer demo:** [3-minute video](https://youtu.be/FDgL6jveMHo?si=h35FuW_WC0VO1Wox) of inSetu editing one of its own extensions: context gathering, the Yomama patcher, the virtual file system and prompt templates.
+The 3-minute walkthrough shows inSetu editing one of its own extensions: context gathering, the Yomama patcher, the virtual file system and prompt templates.
 
 | | |
 | :--- | :--- |
-| **Status** | Beta (`0.x`), in daily use by its author. Single-user by design. |
 | **Stack** | Python 3.10+, Flask, SQLite (WAL), Lit Web Components through browser import maps (no bundler), CodeMirror 6 |
 | **Repositories** | inSetu (this application), [akasa](https://github.com/Callosemic/akasa) (the Python kernel underneath), [sutram](https://github.com/Callosemic/sutram) (the UI component chassis) |
-| **Install** | `pipx install "insetu[all]"`, then `insetu serve` |
 
 ## Engineering highlights
 
@@ -34,9 +58,9 @@ Where to look if you are reviewing the code:
 
 * **A patch engine that refuses to guess.** The Yomama bridge anchors each `SEARCH` block with two-tier fuzzy matching, rejects any anchor that matches more than one place, heals common model output artifacts, and validates Python, JavaScript and JSON before it writes. A batch commits atomically, and an undo ledger keeps every change. See `insetu/core/bridge/` and `tests/unit/test_bridge_anchor_invariants.py`.
 * **Saves that survive concurrent editors.** Every save carries the hash of the version it started from. Disjoint edits merge three-way against that ancestor; a true collision returns `409` and writes a conflict file instead of losing work.
-* **Architecture as executable rules.** An AST fitness suite of more than a hundred named rules rejects drift statically. It checks import membranes between tiers, a declared scope on every setting, workspace writes outside the bridge, raw environment copies for child processes, unvetted outbound requests, and ratchets that only allow some patterns to shrink. CI runs all three repositories together on Python 3.10 to 3.12, against both their `main` branches and their latest releases.
-* **A security model that is tested, not assumed.** One test boots the real app and probes every route (over 270), with and without the session token. Agents, routines and MCP clients can propose shell commands, but a command runs only after a person approves that exact command through a route they cannot reach. Repository code runs with credential-like variables stripped from its environment, and outbound requests go through one fetch policy that blocks private addresses. Nothing is downloaded and executed at runtime. See [Security model](#security-model).
-* **Declarative agents.** Routines are Markdown files compiled to DAGs. A restricted AST evaluator (no `eval`) decides branch conditions, and oversized node output is vaulted rather than pushed into the next prompt. The same capabilities are exposed over HTTP and the Model Context Protocol, each with its own exposure flag.
+* **Architecture as executable rules.** An AST fitness suite of more than 270 named rules rejects drift statically. It checks import membranes between tiers, a declared scope on every setting, workspace writes outside the bridge, raw environment copies for child processes, unvetted outbound requests, and ratchets that only allow some patterns to shrink. CI runs all three repositories together on Python 3.10 to 3.12, against both their `main` branches and their latest releases.
+* **A security model that is tested, not assumed.** One test boots the real app and probes every route (over 300), with and without the session token. Agents, routines and MCP clients can propose shell commands, but a command runs only after a person approves that exact command through a route they cannot reach. Repository code runs with credential-like variables stripped from its environment, and outbound requests go through one fetch policy that blocks private addresses. Nothing is downloaded and executed at runtime. See [Security model](#security-model).
+* **Declarative agents (experimental).** Routines are Markdown files compiled to DAGs. A restricted AST evaluator (no `eval`) decides branch conditions, and oversized node output is vaulted rather than pushed into the next prompt. The same capabilities are exposed over HTTP and the Model Context Protocol, each with its own exposure flag.
 * **Context that knows the repository.** A topology ledger tracks every file and honors `.gitignore`. The Cartographer keeps a generated `CODE_INDEX.md` architectural map up to date. A repository can declare where its standards, contracts, ADRs and tests live in `.insetu-data/settings/topology.md`, so context and routines find them without per-repository wrappers.
 * **A way back in when it breaks.** If the main app cannot boot, a standard-library-only recovery server ("Lifeboat") starts on the same port. It accepts the same session token, so a phone that was signed in still works, and it can apply patches to the broken files.
 
@@ -62,15 +86,6 @@ Where to look if you are reviewing the code:
 
 * **[akasa](https://github.com/Callosemic/akasa)** is the domain-agnostic Python kernel: VFS, event bus, background jobs, SQLite, settings and authentication. inSetu reaches it only through `insetu/core/sdk`, a boundary the fitness suite enforces.
 * **[sutram](https://github.com/Callosemic/sutram)** is the Web Component chassis, vendored into `insetu/static/vendor/` and locked by content hash.
-
-## Quick start
-
-```bash
-pipx install "insetu[all]"
-cd ~/projects            # the folder that holds the repositories you want to work on
-insetu init              # choose a title, a port and the repositories to track
-insetu serve             # then open http://127.0.0.1:5005
-```
 
 ## Features
 
@@ -410,7 +425,7 @@ python tests/fitness_functions.py   # AST fitness rules
 
 The fitness suite rejects architectural drift before review: direct `akasa` imports outside the SDK membrane, settings without a declared scope, workspace writes that bypass the Yomama bridge, reads of forwarding headers outside akasa's peer classifier, child processes started without `child_env()`, outbound requests that bypass `fetch_url()`, code loaded from a CDN, and more. Vendored front-end code is pinned and locked by content hash, so a hand edit or a stale file fails the tests. CI runs the akasa, sutram and inSetu suites together on every push to any of the three repositories, against both their `main` branches and their latest releases.
 
-The [`docs/`](docs/) folder holds the engineering standards, the extension API contract and about 90 architecture decision records.
+The [`docs/`](https://github.com/Callosemic/insetu/tree/main/docs) folder holds the engineering standards, the extension API contract, the mental models, the plans and 105 architecture decision records (38 current; the rest archived or superseded).
 
 ---
 
