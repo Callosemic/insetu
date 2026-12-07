@@ -124,7 +124,7 @@ Network synchronization must route through the client API abstraction to inherit
 * `this.api.get(path, options)` (flat canonical `<module>/<endpoint>` route dispatch; `api.workspace` and `api.system` are permanently eradicated)
 * `this.api.post(path, payload, options)`
 * `this.api.delete(path, options)`
-* `this.api.getJson(path, options)` / `postJson` / `deleteJson`
+* `this.api.getJson(path, options)` / `postJson` / `deleteJson` (reject with `SutramApiError`, an `Error` carrying `.status` and `.body`)
 * `this.api.fetchImmutableText(path, options)`
 * `this.api.bindJobAction(endpoint, payloadGetter, options)` (centralized job-polling button action binder)
 * `this.api.pollJob(jobId, { interval, onProgress, onComplete, onError })`

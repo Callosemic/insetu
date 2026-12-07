@@ -89,13 +89,6 @@ function _patchRunInAllLists(state, runId, patch) {
     return { runs: applyPatch(state.runs), sessionRunsBySession: nextSes };
 }
 
-function _throwApiError(res, body, fallback) {
-    const err = new Error(body?.error || fallback || `Request failed (${res?.status || 'network'})`);
-    err.statusCode = res?.status || 0;
-    err.body = body;
-    throw err;
-}
-
 export const TestingStore = createExtensionStore('Testing', (() => {
     const pollers = new Map();
 
@@ -133,32 +126,39 @@ export const TestingStore = createExtensionStore('Testing', (() => {
 
         fetchRuns: async (repo = '') => {
             const qs = repo ? `?repo=${encodeURIComponent(repo)}` : '';
-            const res = await window.inSetu.api.get(`testing/runs${qs}`);
-            if (!res || !res.ok) return [];
-            const data = await res.json();
-            const runs = Array.isArray(data?.runs) ? data.runs : [];
-            TestingStore.setState({ runs });
-            return runs;
+            try {
+                const data = await window.inSetu.api.getJson(`testing/runs${qs}`);
+                const runs = Array.isArray(data?.runs) ? data.runs : [];
+                TestingStore.setState({ runs });
+                return runs;
+            } catch (_) {
+                return [];
+            }
         },
 
         fetchSessionRuns: async (sessionId) => {
             if (!sessionId) return [];
-            const res = await window.inSetu.api.get(`testing/runs?session_id=${encodeURIComponent(sessionId)}`);
-            if (!res || !res.ok) return [];
-            const data = await res.json();
-            const runs = Array.isArray(data?.runs) ? data.runs : [];
-            TestingStore.setState(s => ({
-                sessionRunsBySession: { ...(s.sessionRunsBySession || {}), [sessionId]: runs },
-            }));
-            return runs;
+            try {
+                const data = await window.inSetu.api.getJson(`testing/runs?session_id=${encodeURIComponent(sessionId)}`);
+                const runs = Array.isArray(data?.runs) ? data.runs : [];
+                TestingStore.setState(s => ({
+                    sessionRunsBySession: { ...(s.sessionRunsBySession || {}), [sessionId]: runs },
+                }));
+                return runs;
+            } catch (_) {
+                return [];
+            }
         },
 
         fetchRunDetail: async (runId) => {
             if (!runId) return null;
-            const res = await window.inSetu.api.get(`testing/run/${encodeURIComponent(runId)}`);
-            if (res && res.status === 404) return { _notFound: true };
-            if (!res || !res.ok) throw new Error(`Failed to fetch run ${runId} (${res?.status || 'network'})`);
-            const run = await res.json();
+            let run;
+            try {
+                run = await window.inSetu.api.getJson(`testing/run/${encodeURIComponent(runId)}`);
+            } catch (err) {
+                if (err?.status === 404) return { _notFound: true };
+                throw err;
+            }
             TestingStore.setState(s => {
                 const nextSessionMap = { ...(s.sessionRunsBySession || {}) };
                 if (run.session_id && Array.isArray(nextSessionMap[run.session_id])) {
@@ -170,20 +170,22 @@ export const TestingStore = createExtensionStore('Testing', (() => {
         },
 
         startRun: async (payload = {}) => {
-            const res = await window.inSetu.api.post('testing/run', payload);
-            const body = await res.json().catch(() => ({}));
-            if (res.status === 403 && body.status === 'needs_approval') {
-                TestingStore.setState({ approvalPrompt: body });
-                TestingStore.getState().openRunInTestsTab();
-                _throwApiError(res, body, 'Test command needs approval in Tests tab.');
+            let body;
+            try {
+                body = await window.inSetu.api.postJson('testing/run', payload);
+            } catch (err) {
+                if (err?.status === 403 && err?.body?.status === 'needs_approval') {
+                    TestingStore.setState({ approvalPrompt: err.body });
+                    TestingStore.getState().openRunInTestsTab();
+                }
+                throw err;
             }
-            if (!res.ok) _throwApiError(res, body, `Failed to start test run (${res.status})`);
             const ids = Array.isArray(body.run_ids) ? body.run_ids : (body.run_id ? [body.run_id] : []);
             if (ids[0]) TestingStore.setState({ selectedRunId: ids[0], approvalPrompt: null });
             for (const id of ids) {
                 await TestingStore.getState().fetchRunDetail(id).catch(() => {});
             }
-            return { ...body, statusCode: res.status };
+            return body;
         },
 
         startRequestedRun: async (runId) => {
@@ -191,37 +193,32 @@ export const TestingStore = createExtensionStore('Testing', (() => {
         },
 
         stopRun: async (runId) => {
-            const res = await window.inSetu.api.post('testing/stop', { run_id: runId });
-            const body = await res.json().catch(() => ({}));
-            if (!res.ok) _throwApiError(res, body, `Failed to stop test run (${res.status})`);
+            const body = await window.inSetu.api.postJson('testing/stop', { run_id: runId });
             await TestingStore.getState().fetchRunDetail(runId).catch(() => {});
-            return { ...body, statusCode: res.status };
+            return body;
         },
 
         setPinned: async (runId, pinned) => {
-            const res = await window.inSetu.api.post('testing/pin', { run_id: runId, pinned: Boolean(pinned) });
-            const body = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                window.inSetu?.ui?.setGlobalStatus?.(body.error || `Pin failed (${res.status})`, 4000, true);
-                _throwApiError(res, body, `Pin failed (${res.status})`);
+            let body;
+            try {
+                body = await window.inSetu.api.postJson('testing/pin', { run_id: runId, pinned: Boolean(pinned) });
+            } catch (err) {
+                window.inSetu?.ui?.setGlobalStatus?.(err?.body?.error || err?.message || 'Pin failed', 4000, true);
+                throw err;
             }
             TestingStore.setState(s => _patchRunInAllLists(s, runId, { pinned: body.pinned ? 1 : 0 }));
-            return { ...body, statusCode: res.status };
+            return body;
         },
 
         fetchCompare: async (runId, baselineRunId = '') => {
             const payload = baselineRunId ? { run_id: runId, baseline_run_id: baselineRunId } : { run_id: runId };
-            const res = await window.inSetu.api.post('testing/compare', payload);
-            const body = await res.json().catch(() => ({}));
-            if (!res.ok) _throwApiError(res, body, `Compare failed (${res.status})`);
+            const body = await window.inSetu.api.postJson('testing/compare', payload);
             TestingStore.setState(s => ({ compareByRun: { ...(s.compareByRun || {}), [runId]: body } }));
-            return { ...body, statusCode: res.status };
+            return body;
         },
 
         fetchRunText: async (runId) => {
-            const res = await window.inSetu.api.get(`testing/run/${encodeURIComponent(runId)}/text`);
-            if (!res || !res.ok) throw new Error(`Failed to fetch test summary (${res?.status || 'network'})`);
-            const body = await res.json().catch(() => ({}));
+            const body = await window.inSetu.api.getJson(`testing/run/${encodeURIComponent(runId)}/text`);
             return body?.text ?? '';
         },
 
@@ -232,17 +229,19 @@ export const TestingStore = createExtensionStore('Testing', (() => {
         },
 
         readLogChunk: async (runId, offset = 0, maxBytes = 65536) => {
-            const res = await window.inSetu.api.get(
-                `testing/run/${encodeURIComponent(runId)}/log?offset=${Number(offset)}&max_bytes=${Number(maxBytes)}`
-            );
-            if (!res || !res.ok) return { text: '', next_offset: Number(offset), total_size: null, failed: true };
-            const body = await res.json().catch(() => ({}));
-            return {
-                text: String(body?.text || ''),
-                next_offset: Number(body?.next_offset ?? offset),
-                total_size: Number(body?.total_size ?? 0),
-                failed: false,
-            };
+            try {
+                const body = await window.inSetu.api.getJson(
+                    `testing/run/${encodeURIComponent(runId)}/log?offset=${Number(offset)}&max_bytes=${Number(maxBytes)}`
+                );
+                return {
+                    text: String(body?.text || ''),
+                    next_offset: Number(body?.next_offset ?? offset),
+                    total_size: Number(body?.total_size ?? 0),
+                    failed: false,
+                };
+            } catch (_) {
+                return { text: '', next_offset: Number(offset), total_size: null, failed: true };
+            }
         },
 
         readLogPage: async (runId, offset = 0, maxBytes = 65536) => {
@@ -312,11 +311,9 @@ export const TestingStore = createExtensionStore('Testing', (() => {
         },
 
         approveCommand: async (repo, commandName, template) => {
-            const res = await window.inSetu.api.post('testing/approve', { repo, command_name: commandName, template });
-            const body = await res.json().catch(() => ({}));
-            if (!res.ok) _throwApiError(res, body, `Approval failed (${res.status})`);
+            const body = await window.inSetu.api.postJson('testing/approve', { repo, command_name: commandName, template });
             TestingStore.setState({ approvalPrompt: null });
-            return { ...body, statusCode: res.status };
+            return body;
         },
 
         startPatchRunFromBridge: async () => {

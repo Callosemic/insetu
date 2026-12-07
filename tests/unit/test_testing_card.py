@@ -15,7 +15,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 NODE_PRELUDE = """
 import assert from 'node:assert/strict';
 await import('/static/extensions/system/store.js');
-await import('/static/extensions/system/insetu_sdk.js');
+const _sdk = await import('/static/extensions/system/insetu_sdk.js');
+const _proto = _sdk.AkasaBackendAdapter.prototype;
+function mockApi(handlers) {
+    const api = {
+        get: handlers.get || (async () => new Response('{}', { status: 200 })),
+        post: handlers.post || (async () => new Response('{}', { status: 200 })),
+        delete: handlers.delete || (async () => new Response('{}', { status: 200 })),
+        _readJsonResponse: _proto._readJsonResponse,
+        getJson: _proto.getJson,
+        postJson: _proto.postJson,
+        deleteJson: _proto.deleteJson,
+    };
+    window.inSetu.api = api;
+    return api;
+}
 """
 
 
@@ -144,20 +158,20 @@ const responses = [
     new Response(JSON.stringify({ status: 'needs_approval', repo: 'alpha', command_name: 'unit', suggestion: { command_name: 'unit', template: 'pytest --junitxml={junit_xml}' } }), { status: 403 }),
     new Response(JSON.stringify({ status: 'approved', repo: 'alpha', signature: 'sig1' }), { status: 200 }),
 ];
-window.inSetu.api = {
+mockApi({
     post: async () => responses.shift(),
     get: async (url) => url.includes('r_ok')
         ? new Response(JSON.stringify({ run_id: 'r_ok', repo: 'alpha', status: 'running', finished_at: 0 }), { status: 200 })
         : new Response(JSON.stringify({ runs: [] }), { status: 200 }),
-};
+});
 const r1 = await TestingStore.getState().startRequestedRun('r_ok');
 assert.equal(r1?.status, 'accepted');
 assert.equal(TestingStore.getState().runs.find(r => r.run_id === 'r_ok')?.status, 'running');
 assert.equal(TestingStore.getState().selectedRunId, 'r_ok');
-await assert.rejects(() => TestingStore.getState().startRequestedRun('r_dup'), (e) => e.statusCode === 409);
-await assert.rejects(() => TestingStore.getState().startRequestedRun('r_exp'), (e) => e.statusCode === 410);
+await assert.rejects(() => TestingStore.getState().startRequestedRun('r_dup'), (e) => e.status === 409);
+await assert.rejects(() => TestingStore.getState().startRequestedRun('r_exp'), (e) => e.status === 410);
 window.location.hash = '#/default/right/bridge';
-await assert.rejects(() => TestingStore.getState().startRequestedRun('r_unappr'), (e) => e.statusCode === 403);
+await assert.rejects(() => TestingStore.getState().startRequestedRun('r_unappr'), (e) => e.status === 403 && e.body?.status === 'needs_approval');
 assert.ok(TestingStore.getState().approvalPrompt?.suggestion?.template);
 assert.ok(window.location.hash.endsWith('/center/testing%3Atests'), 'D9: 403 needs_approval must open Tests tab');
 const r5 = await TestingStore.getState().approveCommand('alpha', 'unit', 'pytest --junitxml={junit_xml}');
@@ -173,15 +187,15 @@ def test_stop_action_states():
 const { TestingStore } = await import('/static/extensions/testing/testing.js');
 
 let idx = 0;
-window.inSetu.api = {
+mockApi({
     post: async () => idx++ < 2
         ? new Response(JSON.stringify({ status: 'cancelled', run_id: 'r1' }), { status: 200 })
         : new Response(JSON.stringify({ error: 'already finished' }), { status: 409 }),
     get: async () => new Response(JSON.stringify({ runs: [] }), { status: 200 }),
-};
+});
 assert.equal((await TestingStore.getState().stopRun('r_running'))?.status, 'cancelled');
 assert.equal((await TestingStore.getState().stopRun('r_pending'))?.status, 'cancelled');
-await assert.rejects(() => TestingStore.getState().stopRun('r_finished'), (e) => e.statusCode === 409);
+await assert.rejects(() => TestingStore.getState().stopRun('r_finished'), (e) => e.status === 409);
 console.log('ROW_3_4_OK');
 """)
     assert "ROW_3_4_OK" in out
@@ -200,9 +214,9 @@ const resps = [
     new Response(JSON.stringify({ status: 'ok', run_id: 'r1', pinned: true }), { status: 200 }),
     new Response(JSON.stringify({ status: 'ok', run_id: 'r1', pinned: false }), { status: 200 }),
 ];
-window.inSetu.api = { post: async (_p, body) => { sent.push(body); return resps.shift(); } };
-await assert.rejects(() => TestingStore.getState().setPinned('r_unfin', true), (e) => e.statusCode === 409);
-await assert.rejects(() => TestingStore.getState().setPinned('r_big', true), (e) => e.statusCode === 413 && String(e.message).includes('20 MB'));
+mockApi({ post: async (_p, body) => { sent.push(body); return resps.shift(); } });
+await assert.rejects(() => TestingStore.getState().setPinned('r_unfin', true), (e) => e.status === 409);
+await assert.rejects(() => TestingStore.getState().setPinned('r_big', true), (e) => e.status === 413 && String(e.message).includes('20 MB'));
 assert.equal((await TestingStore.getState().setPinned('r1', true))?.pinned, true);
 assert.equal((await TestingStore.getState().setPinned('r1', true))?.pinned, true);
 assert.equal((await TestingStore.getState().setPinned('r1', false))?.pinned, false);
@@ -217,14 +231,14 @@ def test_compare_with_explicit_and_missing_baseline():
     out = _run_node("""
 const { TestingStore } = await import('/static/extensions/testing/testing.js');
 
-window.inSetu.api = {
+mockApi({
     post: async (_p, body) => body.baseline_run_id === 'b_ok'
         ? new Response(JSON.stringify({ newly_failing: ['t.a'], fixed: ['t.b'], still_failing: [], added: [], removed: [] }), { status: 200 })
         : new Response(JSON.stringify({ error: 'No baseline run found.' }), { status: 404 }),
-};
+});
 const ok = await TestingStore.getState().fetchCompare('r1', 'b_ok');
 assert.deepEqual(ok?.newly_failing, ['t.a']);
-await assert.rejects(() => TestingStore.getState().fetchCompare('r1', 'b_none'), (e) => e.statusCode === 404);
+await assert.rejects(() => TestingStore.getState().fetchCompare('r1', 'b_none'), (e) => e.status === 404);
 console.log('ROW_3_6_OK');
 """)
     assert "ROW_3_6_OK" in out
@@ -236,7 +250,7 @@ def test_run_again_and_multi_repo_group_response():
 const { TestingStore } = await import('/static/extensions/testing/testing.js');
 
 const payloads = [];
-window.inSetu.api = {
+mockApi({
     post: async (_p, body) => {
         payloads.push(body);
         if (Array.isArray(body.repos) && body.repos.length > 1) {
@@ -245,7 +259,7 @@ window.inSetu.api = {
         return new Response(JSON.stringify({ status: 'accepted', run_id: 'r_single' }), { status: 202 });
     },
     get: async () => new Response(JSON.stringify({ runs: [] }), { status: 200 }),
-};
+});
 const single = await TestingStore.getState().startRun({ repo: 'alpha', selection: ['tests/test_ok.py'] });
 assert.equal(single?.run_id, 'r_single');
 assert.deepEqual(payloads[0].selection, ['tests/test_ok.py']);
@@ -276,12 +290,12 @@ const scheduler = {
 
 let polls = 0;
 let finishedAt = 0;
-window.inSetu.api = {
+mockApi({
     get: async () => {
         polls++;
         return new Response(JSON.stringify({ run_id: 'r_live', status: finishedAt ? 'passed' : 'running', finished_at: finishedAt }), { status: 200 });
     }
-};
+});
 
 const u1 = TestingStore.getState().subscribeRunPolling('r_live', { scheduler });
 const u2 = TestingStore.getState().subscribeRunPolling('r_live', { scheduler });
@@ -341,7 +355,7 @@ const logQueue = [
 ];
 let runFinishedAt = 0;
 let detailPolls = 0;
-window.inSetu.api = {
+mockApi({
     get: async (url) => {
         if (url.includes('/log')) {
             const m = url.match(/offset=(\\d+)/);
@@ -352,7 +366,7 @@ window.inSetu.api = {
         detailPolls++;
         return new Response(JSON.stringify({ run_id: 'r_log', status: runFinishedAt ? 'passed' : 'running', finished_at: runFinishedAt }), { status: 200 });
     }
-};
+});
 
 const unsubCardPoll = TestingStore.getState().subscribeRunPolling('r_log', { scheduler });
 const stopFollow = TestingStore.getState().followLog('r_log', { scheduler });
@@ -396,13 +410,13 @@ BridgeStore.setState({
     ]
 });
 const sent = [];
-window.inSetu.api = {
+mockApi({
     post: async (path, body) => {
         sent.push({ path, body });
         return new Response(JSON.stringify({ status: 'accepted', run_id: 'r_patch' }), { status: 202 });
     },
     get: async () => new Response(JSON.stringify({ runs: [] }), { status: 200 }),
-};
+});
 const res = await TestingStore.getState().startPatchRunFromBridge();
 assert.equal(res?.run_id, 'r_patch');
 assert.equal(sent[0].path, 'testing/run');
@@ -427,7 +441,7 @@ def test_chat_session_runs_inline_cards():
 const { TestingStore, InSetuTestingSessionRuns } = await import('/static/extensions/testing/testing.js');
 
 let requestedUrl = '';
-window.inSetu.api = {
+mockApi({
     get: async (url) => {
         requestedUrl = url;
         return new Response(JSON.stringify({
@@ -437,7 +451,7 @@ window.inSetu.api = {
             ]
         }), { status: 200 });
     }
-};
+});
 const runs = await TestingStore.getState().fetchSessionRuns('ses_chat_1');
 assert.ok(requestedUrl.includes('session_id=ses_chat_1'));
 assert.equal(runs.length, 2);
@@ -479,12 +493,12 @@ const { TestingStore } = await import('/static/extensions/testing/testing.js');
 
 let copied = '';
 window.inSetu.utils.copyTextFromPromise = async (fn) => { copied = await fn(); return copied; };
-window.inSetu.api = {
+mockApi({
     get: async (url) => {
         assert.equal(url, 'testing/run/r_copy/text');
         return new Response(JSON.stringify({ text: 'Test Run r_copy (alpha): passed' }), { status: 200 });
     }
-};
+});
 await TestingStore.getState().copyRunForChat('r_copy');
 assert.equal(copied, 'Test Run r_copy (alpha): passed');
 console.log('ROW_3_13_OK');
@@ -574,13 +588,13 @@ const scheduler = {
     clearTimer: (id) => { timers.delete(id); },
     async tickAll() { const b = Array.from(timers.entries()); timers.clear(); for (const [, fn] of b) await fn(); }
 };
-window.inSetu.api = { get: async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 }) };
+mockApi({ get: async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 }) });
 const u404 = TestingStore.getState().subscribeRunPolling('r_404', { scheduler });
 await scheduler.tickAll();
 assert.equal(timers.size, 0, '404 must stop polling');
 u404();
 
-window.inSetu.api = { get: async () => new Response(JSON.stringify({ run_id: 'r_ws', status: 'running', finished_at: 0 }), { status: 200 }) };
+mockApi({ get: async () => new Response(JSON.stringify({ run_id: 'r_ws', status: 'running', finished_at: 0 }), { status: 200 }) });
 TestingStore.getState().subscribeRunPolling('r_ws', { scheduler });
 assert.equal(timers.size, 1);
 TestingStore.getState().resetState();
@@ -636,7 +650,7 @@ const { InSetuTestingSessionRuns, InSetuCoreTesting, TestingStore } = await impo
 // #19: switching sessionId clears stale cards immediately
 const r1Row = { run_id: 'r1', repo: 'alpha', status: 'passed', finished_at: 10, pinned: 0, session_id: 'ses_1' };
 TestingStore.setState({ sessionRunsBySession: { ses_1: [r1Row] } });
-window.inSetu.api = { get: async () => new Response(JSON.stringify({ runs: [r1Row] }), { status: 200 }) };
+mockApi({ get: async () => new Response(JSON.stringify({ runs: [r1Row] }), { status: 200 }) });
 const sr = new InSetuTestingSessionRuns();
 sr.sessionId = 'ses_1';
 sr.updated(new Map([['sessionId', '']]));
@@ -649,10 +663,10 @@ assert.equal(sr.runs.length, 0);
 
 // #20: setPinned and stopRun update sessionRunsBySession as well as runs
 TestingStore.setState({ runs: [r1Row], sessionRunsBySession: { ses_1: [r1Row] } });
-window.inSetu.api = {
+mockApi({
     post: async () => new Response(JSON.stringify({ status: 'ok', run_id: 'r1', pinned: true }), { status: 200 }),
     get: async () => new Response(JSON.stringify({ ...r1Row, status: 'cancelled', finished_at: 20 }), { status: 200 }),
-};
+});
 await TestingStore.getState().setPinned('r1', true);
 assert.equal(TestingStore.getState().sessionRunsBySession.ses_1[0].pinned, 1);
 await TestingStore.getState().stopRun('r1');
@@ -687,7 +701,7 @@ assert.ok(rendered.includes('Start of Log') && rendered.includes('Dismiss'));
 
 // #27: failed readLogPage keeps previous total_size; drain remaining chunks after finish; Run Tests on All Repositories
 TestingStore.setState({ activeLogByRun: { r1: { text: 'ok', offset: 0, next_offset: 10, total_size: 500 } } });
-window.inSetu.api = { get: async () => new Response('', { status: 500 }) };
+mockApi({ get: async () => new Response('', { status: 500 }) });
 await TestingStore.getState().readLogPage('r1', 10);
 assert.equal(TestingStore.getState().activeLogByRun.r1.total_size, 500);
 
@@ -698,11 +712,11 @@ const drainChunks = [
     { text: 'part1-', next_offset: 6, total_size: 11 },
     { text: 'part2', next_offset: 11, total_size: 11 },
 ];
-window.inSetu.api = {
+mockApi({
     get: async (u) => u.includes('/log')
         ? new Response(JSON.stringify(drainChunks.shift() || { text: '', next_offset: 11, total_size: 11 }), { status: 200 })
         : new Response(JSON.stringify({ run_id: 'r_drain', status: 'passed', finished_at: 99 }), { status: 200 }),
-};
+});
 const stopDrain = TestingStore.getState().followLog('r_drain', { scheduler: sched });
 await sched.tickAll();
 assert.equal(TestingStore.getState().activeLogByRun.r_drain.text, 'part1-part2', '#27: followLog must drain remaining chunks after finished_at');
