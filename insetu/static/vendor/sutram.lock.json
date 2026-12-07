@@ -1,8 +1,8 @@
 {
   "sutram": {
     "repo": "https://github.com/Callosemic/sutram",
-    "version": "2.14.0",
-    "commit": "d5fc2496a780278436e225b6050089fa091c3d05",
+    "version": "2.15.0",
+    "commit": "3320cb6715b766820c9dd0ba32e575f180c34c03",
     "dirty": false,
     "source": "sibling",
     "minified": true,
@@ -12,6 +12,6 @@
       "yenvui/css"
     ],
     "files": 54,
-    "sha256": "8a3f21c738738d660c3b06aabd5d252a8f939e2eb65bef5d9ed9bfa30f9a722b"
+    "sha256": "3285a24f68600273cbb5c4d31dfb7f202c4eccee792e87f887ab553858b79faa"
   }
 }
