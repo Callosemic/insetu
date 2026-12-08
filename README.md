@@ -11,6 +11,8 @@
 
 **inSetu is a self-hosted developer workbench (Python and JavaScript) for coding with the chat models you already use.** It runs on your own machine, gathers your repositories into context for a model, applies the model's patches to disk only when every edit lands exactly, and enforces the architecture with executable rules, so a person approves every change. It has been built inside itself.
 
+**Design:** [`docs/`](https://github.com/Callosemic/insetu/tree/main/docs) holds the engineering standards, mental models, plans and ADRs that the code is held to; see [How it's built](#how-its-built).
+
 [Watch the 33-second clip](https://insetu.dev/media/readme-demo-v1.mp4) · [3-minute walkthrough](https://youtu.be/FDgL6jveMHo?si=h35FuW_WC0VO1Wox)
 
 **Status:** early software (`0.x`, beta) in daily use by its author, and not yet used by anyone else. Single-user by design. The agent features are experimental.
