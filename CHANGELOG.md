@@ -2,6 +2,28 @@
 
 <!-- version list -->
 
+## v0.48.0 (2026-12-08)
+
+### Documentation
+
+- **readme**: Finish R1 top section (screenshots, CI badge, status, tests, how it's built), and
+  testing.md for testing suite
+  ([`58c81d7`](https://github.com/Callosemic/insetu/commit/58c81d7a84923ef9765d22e362cb6423a80a676a))
+
+### Features
+
+- What machines may do (origins and authority)
+  ([`85174d2`](https://github.com/Callosemic/insetu/commit/85174d2e0560de4a41a03b4287fc292eb929f98e))
+
+### Breaking Changes
+
+- MCP clients and routines can no longer read or write extension settings, save LLM profiles or the
+  workspace configuration, create, switch or delete workspaces, browse host folders, toggle offline
+  caching, save tracker vocabulary, execute or delete hooks, read one test run's detail, or call
+  system.reboot or mcp.rpc. A machine's preview start keeps nothing and may not change bind host,
+  CORS, Tailscale or auto-start. The master key is no longer shown in Settings: use Copy key.
+
+
 ## v0.47.0 (2026-12-06)
 
 ### Features
