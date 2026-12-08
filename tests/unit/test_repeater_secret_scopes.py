@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from akasa.context import execution_frame
 
 import akasa
 import akasa.utils as akasa_utils
@@ -37,12 +38,14 @@ class TestRepeaterSecretScopes(unittest.TestCase):
             pass
 
     def test_workspace_secret_stays_in_its_workspace(self):
-        utils_core.set_repeater_secret("search", "alpha", "providers", "web", "api_key", "alpha-key", scope="workspace")
+        with execution_frame(workspace_id="alpha", origin="cli"):  # a person stores the secret
+            utils_core.set_repeater_secret("search", "alpha", "providers", "web", "api_key", "alpha-key", scope="workspace")
         self.assertEqual(utils_core.get_repeater_secret("search", "alpha", "providers", "web", "api_key", scope="workspace"), "alpha-key")
         self.assertEqual(utils_core.get_repeater_secret("search", "beta", "providers", "web", "api_key", scope="workspace"), "")
 
     def test_daemon_secret_is_not_a_fallback_for_workspace_reads(self):
-        utils_core.set_repeater_secret("search", "alpha", "providers", "web", "api_key", "daemon-key", scope="daemon")
+        with execution_frame(workspace_id="alpha", origin="cli"):  # a person stores the secret
+            utils_core.set_repeater_secret("search", "alpha", "providers", "web", "api_key", "daemon-key", scope="daemon")
         self.assertEqual(utils_core.get_repeater_secret("search", "beta", "providers", "web", "api_key", scope="daemon"), "daemon-key")
         self.assertEqual(utils_core.get_repeater_secret("search", "beta", "providers", "web", "api_key", scope="workspace"), "")
 

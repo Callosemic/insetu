@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 from flask import Flask
 
 import akasa.utils as akasa_utils
@@ -57,6 +58,7 @@ from insetu.core.topology.engine_topology import (
     mount_topology_volumes_dynamically,
 )
 from tests.fitness.rules_python import BackendFitnessVisitor
+from tests.unit.person_entry import as_person
 
 
 class TestTurnSettlement(unittest.TestCase):
@@ -602,7 +604,7 @@ class TestTurnSettlement(unittest.TestCase):
     def test_rewind_restores_composer_and_delete_does_not(self):
         """POST agent/rewind restores composer metadata (prompt_text, mode, routine_id, scope); DELETE agent/messages/<id> does not."""
         agent_ctx = agent_bp.get_context("default")
-        app = Flask(__name__)
+        app = as_person(Flask(__name__))
         app.register_blueprint(agent_bp.bp)
         client = app.test_client()
 
@@ -848,7 +850,8 @@ class TestTurnSettlement(unittest.TestCase):
     def test_completed_turn_auto_complete_with_task_manage_does_not_double_complete(self):
         """When auto_complete_plan_tasks=True and a reply both commits tx_1 and emits TASK_MANAGE COMPLETE: T1, T2 must remain incomplete and active."""
         agent_ctx = agent_bp.get_context("default")
-        agent_ctx.settings.set("auto_complete_plan_tasks", True)
+        with execution_frame(workspace_id="default", origin="cli"):  # settings are changed by a person
+            agent_ctx.settings.set("auto_complete_plan_tasks", True)
         sid = "ses_no_double_complete"
         init_plan = {
             "title": "Two Step Plan",
@@ -1255,7 +1258,7 @@ class TestTurnSettlement(unittest.TestCase):
         self.assertEqual(ctx_evt.exception.status_code, 400)
         self.assertFalse(get_connection("agent", "default").in_transaction)
 
-        app = Flask(__name__)
+        app = as_person(Flask(__name__))
         app.register_blueprint(agent_bp.bp)
         client = app.test_client()
         self.assertEqual(client.delete("/api/default/agent/messages/msg_nonexistent").status_code, 404)

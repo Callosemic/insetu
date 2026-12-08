@@ -105,8 +105,8 @@ An extension that adds routes, runs commands, writes files or starts servers is 
     *   ❌ **Noncompliant:** Adding a path to `public_routes` or `public_prefixes` to get an endpoint working from a phone, adding a public path suffix, or making a public route accept POST, PUT, PATCH or DELETE.
     *   ✅ **Gold Standard:** Leaving the route behind the token gate. If something truly must be public, adding it with a reason to the public list in `tests/unit/test_route_auth_inventory.py` in the same commit, read-only.
 *   **Running Commands**
-    *   ❌ **Noncompliant:** Accepting `command` plus `approve: true` in a payload, adding a code-running capability to `READ_ONLY_MODE_ALLOWED_CAPABILITIES`, or running a caller-chosen command without a recorded approval.
-    *   ✅ **Gold Standard:** Running only the configured default or a command a person approved through a route declared with `mcp_expose=False` and listed in `ROUTINE_BANNED_CAPABILITIES`.
+    *   ❌ **Noncompliant:** Accepting `command` plus `approve: true` in a payload, declaring a code-running route `risk="read"` (which makes it callable in read-only mode), or running a caller-chosen command without a recorded approval.
+    *   ✅ **Gold Standard:** Running only the configured default or a command a person approved through a route that declares itself human-only (`audience="human"`, or `risk="exec"`/`"ui_only"`): akasa's `is_machine_callable` then hides it from MCP and bans it in routines. There is no list of names beside the routes.
 *   **File Access**
     *   ❌ **Noncompliant:** `open(path, "w")` or `os.remove(path)` on a path from a request, or reading files outside mounted volumes.
     *   ✅ **Gold Standard:** `ctx.vfs.save()`, `ctx.vfs.read()` and `ctx.vfs.delete()`, which confine paths to the workspace and hold changes to protected recovery files for a person's confirmation (the answer is `pending_confirmation`, not `accepted`).

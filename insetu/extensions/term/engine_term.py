@@ -2,7 +2,7 @@ import os
 import threading
 import traceback
 import json
-from insetu.core.sdk import InSetuExtension, child_env, is_extension_enabled
+from insetu.core.sdk import InSetuExtension, child_env, is_extension_enabled, start_thread
 try:
     from flask_sock import Sock
     HAS_SOCK = True
@@ -142,8 +142,7 @@ def _run_term_stream(ws, workspace_id):
         except Exception as e:
             safe_send(f"\r\n\x1b[31m[PTY Read Error] {str(e)}\x1b[0m\r\n")
 
-    t = threading.Thread(target=read_from_pty, daemon=True)
-    t.start()
+    start_thread(read_from_pty)
     try:
         while True:
             data = ws.receive()

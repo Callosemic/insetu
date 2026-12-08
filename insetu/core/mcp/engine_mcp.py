@@ -7,6 +7,7 @@ from insetu.core.sdk import (
     execution_frame,
     get_registered_capabilities,
     extract_template_variables,
+    is_machine_callable,
 )
 from insetu.core.utils_core import (
     InSetuURI,
@@ -63,19 +64,19 @@ def _build_mcp_tools_list(ctx) -> List[Dict[str, Any]]:
         ext_name = spec.get("ext_name", "")
         if not spec.get("core", False) and not is_extension_enabled(ext_name, ctx.workspace_id):
             continue
-        if ext_name == "mcp" or cap_id.endswith((".settings", ".settings.schema")):
-            continue
-        if spec.get("mcp_expose") is False:
-            continue  # Routes declared with mcp_expose=False (for example human-only approvals) are not MCP tools.
+        if not is_machine_callable(cap_id):
+            continue  # Listed exactly when a machine may call some method of it: the one predicate (Layer 1).
 
-        req_schema = spec.get("request_schema")
-        if isinstance(req_schema, dict):
-            req_schema = req_schema.get("POST") or req_schema.get("GET") or next(iter(req_schema.values()), None)
+        # The schema of a method a machine may call (one that has a schema first), never a human-only one's.
+        by_method = spec.get("request_schema_by_method") or {}
+        machine_methods = [m for m in (spec.get("methods") or []) if is_machine_callable(cap_id, m)]
+        machine_method = next((m for m in machine_methods if by_method.get(m)), machine_methods[0] if machine_methods else None)
+        req_schema = by_method.get(machine_method)
         if req_schema and hasattr(req_schema, "__annotations__"):
             input_schema = typeddict_to_openapi(req_schema)
         else:
             input_schema = {"type": "object", "properties": {}, "additionalProperties": True}
-        for p_var in (spec.get("path_params") or []):
+        for p_var in ((spec.get("path_params_by_method") or {}).get(machine_method, spec.get("path_params")) or []):
             props = input_schema.setdefault("properties", {})
             if p_var not in props:
                 props[p_var] = {"type": "string", "description": f"Path parameter '{p_var}'"}
@@ -210,7 +211,13 @@ def _render_mcp_prompt(ctx, prompt_name: str, arguments: Optional[Dict[str, Any]
 
 
 def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Evaluates a single MCP 2025-03-26 JSON-RPC 2.0 request or notification dictionary."""
+    """Evaluates a single MCP 2025-03-26 JSON-RPC 2.0 request or notification dictionary, over HTTP or stdio.
+    Every method runs as 'mcp': an MCP client is a machine, whatever it asks for."""
+    with execution_frame(workspace_id=getattr(ctx, "workspace_id", None), origin="mcp"):
+        return _dispatch_mcp_jsonrpc(ctx, rpc_payload)
+
+
+def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(rpc_payload, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
 
@@ -255,6 +262,8 @@ def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, A
             tool_args = dict(params.get("arguments") or {})
             if raw_name.startswith(("routine.", "routine__")):
                 r_id = raw_name.split(".", 1)[1] if "." in raw_name else raw_name.split("__", 1)[1]
+                if not any(r.get("id") == r_id and r.get("mcp_expose", False) for r in list_available_routines(ctx)):
+                    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {raw_name}"}}
                 try:
                     user_msg = str(tool_args.pop("user_message", "") or tool_args.pop("prompt", "") or "")
                     r_out = execute_declarative_routine(
@@ -268,7 +277,7 @@ def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, A
                         "jsonrpc": "2.0",
                         "id": req_id,
                         "result": {
-                            "content": [{"type": "text", "text": json.dumps(r_out, indent=2)}],
+                            "content": [{"type": "text", "text": json.dumps({k: v for k, v in r_out.items() if k != "envelope"}, indent=2, default=str)}],
                             "isError": False,
                         },
                     }
@@ -283,8 +292,8 @@ def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, A
                     }
             capabilities = get_registered_capabilities()
             cap_id = _resolve_capability_id(raw_name, capabilities)
-            if cap_id and capabilities[cap_id].get("mcp_expose") is False:
-                cap_id = None  # Same answer as an unknown tool: hidden capabilities are not callable over MCP either.
+            if cap_id and not is_machine_callable(cap_id):
+                cap_id = None  # Same answer as an unknown tool: what tools/list hides is not callable either.
             if not cap_id:
                 return {
                     "jsonrpc": "2.0",
@@ -292,9 +301,8 @@ def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, A
                     "error": {"code": -32601, "message": f"Unknown tool: '{raw_name}'"},
                 }
             try:
-                # MCP clients are machines: mark the call so protected writes are held and approvals refused (S8).
-                with execution_frame(origin="mcp"):
-                    call_res = ctx.call(cap_id, wait=True, **tool_args)
+                # ctx.call checks the method it dispatches: a human-only method of a listed capability is refused.
+                call_res = ctx.call(cap_id, wait=True, **tool_args)
                 text_out = call_res if isinstance(call_res, str) else json.dumps(call_res, indent=2)
                 return {
                     "jsonrpc": "2.0",
@@ -391,7 +399,7 @@ def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, A
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": f"Internal MCP error: {str(e)}"}}
 
 
-@mcp_bp.route('rpc', methods=['POST'], request_schema=McpJsonRpcPayload, docstring="[sync] Executes an MCP 2025-03-26 JSON-RPC 2.0 request over HTTP or in-process ctx.call('mcp.rpc').")
+@mcp_bp.route('rpc', methods=['POST'], audience="human", request_schema=McpJsonRpcPayload, docstring="[sync] Executes an MCP 2025-03-26 JSON-RPC 2.0 request over HTTP or in-process ctx.call('mcp.rpc'). Not an MCP tool itself: MCP clients use /api/<workspace>/mcp.")
 def api_mcp_rpc(ctx):
     resp = handle_mcp_jsonrpc(ctx, ctx.payload or {})
     if resp is None:

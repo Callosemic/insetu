@@ -15,6 +15,7 @@ from akasa.utils import load_config
 from akasa.vfs import sync_vfs_barrier
 from akasa.workers import _init_worker_schema
 import random
+from akasa.context import execution_frame
 from insetu.core.bridge.bridge_ast import (
     apply_ast_relocate_in_memory,
     apply_ast_rename_to_content,
@@ -78,6 +79,10 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         apply_declarative_schema("cartographer", CARTOGRAPHER_SCHEMA, "default")
         apply_declarative_schema("bridge", BRIDGE_SCHEMA, "default")
         mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
+        # These tests act as the person at the command line (Origins and Authority): settings and jobs need an origin.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
 
     def tearDown(self):
         akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")

@@ -14,7 +14,7 @@ import akasa.utils as akasa_utils
 from akasa.extension import _CAPABILITY_REGISTRY
 import insetu.app as insetu_app
 from insetu.core.system import ext_manager as utils_core
-from insetu.core.agent.orchestrator import ROUTINE_BANNED_CAPABILITIES
+from insetu.core.sdk import is_routine_banned_capability
 from insetu.core.bridge.bridge_vfs import _is_banned_bridge_target
 from insetu.core.sdk import InSetuURI, execution_frame
 from insetu.core.system import ext_manager as engine_system
@@ -135,8 +135,8 @@ class TestWorkspaceExtensionApproval(unittest.TestCase):
         self.assertEqual(utils_core.scan_workspace_extensions()["hello"]["status"], "unapproved")
 
     def test_only_a_person_can_approve(self):
-        self.assertIn("system.extensions.workspace.approve", ROUTINE_BANNED_CAPABILITIES)
-        self.assertIn("system.extensions.workspace.revoke", ROUTINE_BANNED_CAPABILITIES)
+        self.assertTrue(is_routine_banned_capability("system.extensions.workspace.approve"))
+        self.assertTrue(is_routine_banned_capability("system.extensions.workspace.revoke"))
         for cap_id in ("system.extensions.workspace.approve", "system.extensions.workspace.revoke"):
             self.assertIs(_CAPABILITY_REGISTRY[cap_id]["mcp_expose"], False, cap_id)
 

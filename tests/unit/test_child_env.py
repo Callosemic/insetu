@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 
 import akasa
 import akasa.utils as akasa_utils
@@ -86,7 +87,8 @@ class TestChildEnvPurposes(_EnvCase):
         self.assertIn("PATH", env)
 
     def test_passthrough_is_per_repository(self):
-        SettingsManager("system", "default").set("child_env_passthrough", ["STRIPE_SECRET_KEY"], repo="alpha")
+        with execution_frame(workspace_id="default", origin="cli"):  # settings are changed by a person
+            SettingsManager("system", "default").set("child_env_passthrough", ["STRIPE_SECRET_KEY"], repo="alpha")
         self.assertEqual(child_env("repo_code", "default", "alpha").get("STRIPE_SECRET_KEY"), "sk_live_planted")
         self.assertNotIn("OPENAI_API_KEY", child_env("repo_code", "default", "alpha"))
         self.assertNotIn("STRIPE_SECRET_KEY", child_env("repo_code", "default", "beta"))

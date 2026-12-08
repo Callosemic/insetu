@@ -17,7 +17,7 @@ import insetu.core.attestations as _real_attestations
 import akasa.db as akasa_db
 from tests.unit.test_attestations import _StoreCase
 from insetu.core.mcp import engine_mcp
-from insetu.core.sdk import get_registered_capabilities, is_routine_banned_capability
+from insetu.core.sdk import get_registered_capabilities, is_machine_callable, is_routine_banned_capability
 import insetu.core.remote.engine_remote  # noqa: F401  (registers remote.tailscale.bind)
 import insetu.core.system.ext_manager  # noqa: F401  (registers system.extensions.install_deps)
 from insetu.extensions.dev import engine_dev
@@ -63,7 +63,7 @@ class TestExecRoutesAreHidden(unittest.TestCase):
             with self.subTest(capability=cap):
                 spec = capabilities.get(cap)
                 self.assertIsNotNone(spec, f"{cap} is not registered")
-                self.assertIs(spec.get("mcp_expose"), False)
+                self.assertFalse(is_machine_callable(cap))
                 self.assertNotIn(cap, listed)
                 reply = engine_mcp.handle_mcp_jsonrpc(ctx, {
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -77,7 +77,8 @@ class TestExecRoutesAreHidden(unittest.TestCase):
         capabilities = get_registered_capabilities()
         for cap in ("git.compile_diffs", "git.status", "update.status", "update.preview_bump"):
             with self.subTest(capability=cap):
-                self.assertIsNot(capabilities[cap].get("mcp_expose"), False)
+                self.assertIn(cap, capabilities)
+                self.assertTrue(is_machine_callable(cap))
 
 
 class TestExecRouteFitnessRule(unittest.TestCase):

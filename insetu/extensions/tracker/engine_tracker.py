@@ -1093,7 +1093,7 @@ class TrackerVocabPayload(TypedDict, total=False):
     parent_tabs: list
     global_views: list
     renames: list
-@tracker_bp.route('vocab_settings', methods=['POST'], request_schema=TrackerVocabPayload, docstring="Saves custom Kanban vocabulary and structural layout settings, triggering a background harmonization job if renames are detected.")
+@tracker_bp.route('vocab_settings', methods=['POST'], audience="human", request_schema=TrackerVocabPayload, docstring="Saves custom Kanban vocabulary and structural layout settings, triggering a background harmonization job if renames are detected.")
 def save_vocab_settings(ctx):
     """Intercepts vocabulary changes to trigger the background harmonization engine."""
     data = ctx.payload or {}

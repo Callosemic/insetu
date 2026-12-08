@@ -4,14 +4,15 @@ import os
 import shutil
 import sys
 import copy
-import threading
 import time
 import traceback
 from typing import TypedDict, Optional, List, Dict, Any
 from flask import jsonify
 from insetu.core.sdk import (
     SettingsManager,
+    execution_frame,
     get_core_modules,
+    get_current_origin,
     get_registered_settings_schemas,
     hooks,
     resolve_external_dependency_spec,
@@ -19,6 +20,7 @@ from insetu.core.sdk import (
     get_system_deltas,
     provision_workspace_schemas,
     slugify,
+    start_thread,
 )
 from insetu.core.directives import (
     DIRECTIVE_TIERS,
@@ -170,14 +172,17 @@ def hydrate_and_migrate_cascade_settings(cfg: Dict[str, Any], workspace_id: Opti
     if "instance_emoji" not in sys_ws_block and "instance_emoji" in cfg and cfg["instance_emoji"]:
         sys_ws_block["instance_emoji"] = cfg["instance_emoji"]
         ws_dirty = True
-    if ws_dirty and ws_filepath:
-        ws_data["system"] = sys_ws_block
-        save_json_config(ws_filepath, ws_data, workspace_id=wid)
+    # Moving legacy values is insetu's upkeep; a public request (sticky 'public') leaves it for the next load.
+    migrate_now = get_current_origin() != "public"
+    with execution_frame(workspace_id=wid, origin="system"):
+        if migrate_now and ws_dirty and ws_filepath:
+            ws_data["system"] = sys_ws_block
+            save_json_config(ws_filepath, ws_data, workspace_id=wid)
 
-    if "port" not in daemon_data and "port" not in sys_daemon_block and "port" in cfg and cfg["port"] is not None:
-        daemon_data["port"] = cfg["port"]
-        if daemon_filepath:
-            save_json_config(daemon_filepath, daemon_data, workspace_id="default")
+        if migrate_now and "port" not in daemon_data and "port" not in sys_daemon_block and "port" in cfg and cfg["port"] is not None:
+            daemon_data["port"] = cfg["port"]
+            if daemon_filepath:
+                save_json_config(daemon_filepath, daemon_data, workspace_id="default")
     raw_exts = sys_ws_block.get("extensions") or settings.get("extensions", ["config"]) or ["config"]
     resolved_exts = list(raw_exts)
     if "config" not in resolved_exts:
@@ -393,7 +398,7 @@ def api_directives_revoke(ctx):
     revoked = _attestations.revoke("repo_directive", subject)
     return {"status": "revoked" if revoked else "noop", "repo": repo, "directives": get_directives(ctx, repo=repo)}
 
-@system_bp.route('reboot', methods=['POST'], docstring="[sync] Clean in-place process replacement to restart the OS daemon.")
+@system_bp.route('reboot', methods=['POST'], audience="human", docstring="[sync] Clean in-place process replacement to restart the OS daemon.")
 def api_system_reboot(ctx):
     """Clean in-place process replacement to restart the OS daemon."""
     def restart():
@@ -406,16 +411,15 @@ def api_system_reboot(ctx):
         python_exe = sys.executable
         os.execv(python_exe, [python_exe] + sys.argv)
 
-    threading.Thread(target=restart, daemon=True).start()
+    start_thread(restart)
     return {"status": "success", "message": "Rebooting inSetu OS..."}
 class SystemConfigPayload(TypedDict, total=False):
     extensions: List[str]
     target_repos: List[Dict[str, Any]]
-@system_bp.route('config', methods=['GET', 'POST'], request_schema={"POST": SystemConfigPayload}, docstring="[sync] Retrieves or updates the global workspace configuration.")
+@system_bp.route('config', methods=['GET', 'POST'], audience={'GET': 'machine', 'POST': 'human'}, request_schema={"POST": SystemConfigPayload}, docstring="[sync] Retrieves or updates the global workspace configuration.")
 def api_system_config(ctx):
     try:
-        is_post = ctx.method == 'POST' or bool(ctx.payload and ("extensions" in ctx.payload or "target_repos" in ctx.payload))
-        if not is_post:
+        if ctx.method != 'POST':  # the method Layer 1 checked, never whether a payload came: a read never writes
             return get_system_config(ctx.workspace_id)
         else:
             payload = ctx.payload or {}
@@ -507,7 +511,7 @@ def api_system_manifest(ctx):
 class WorkspaceCreatePayload(TypedDict):
     id: str
     workspace_root: str
-@system_bp.route('workspaces/create', methods=['POST'], request_schema=WorkspaceCreatePayload, docstring="[sync] Provisions and mounts an isolated workspace.")
+@system_bp.route('workspaces/create', methods=['POST'], audience="human", request_schema=WorkspaceCreatePayload, docstring="[sync] Provisions and mounts an isolated workspace.")
 def api_create_workspace(ctx):
     try:
         data = ctx.payload or {}
@@ -563,7 +567,7 @@ def api_create_workspace(ctx):
         return {"error": f"Server Error: {str(e)}"}, 500
 class WorkspaceDeletePayload(TypedDict):
     id: str
-@system_bp.route('workspaces/delete', methods=['POST'], request_schema=WorkspaceDeletePayload, docstring="[sync] Permanently deletes a workspace and its tracking metadata.")
+@system_bp.route('workspaces/delete', methods=['POST'], audience="human", request_schema=WorkspaceDeletePayload, docstring="[sync] Permanently deletes a workspace and its tracking metadata.")
 def api_delete_workspace(ctx):
     try:
         data = ctx.payload or {}
@@ -611,12 +615,10 @@ class WorkspacesResponse(TypedDict):
 
 class WorkspacesSwitchPayload(TypedDict):
     active_workspace: str
-@system_bp.route('workspaces', methods=['GET', 'POST'], request_schema={"POST": WorkspacesSwitchPayload}, response_schema=WorkspacesResponse, docstring="[sync] GET lists all mounted tenant workspaces. POST validates and switches session context to a target 'active_workspace'.")
+@system_bp.route('workspaces', methods=['GET', 'POST'], audience={'GET': 'machine', 'POST': 'human'}, request_schema={"POST": WorkspacesSwitchPayload}, response_schema=WorkspacesResponse, docstring="[sync] GET lists all mounted tenant workspaces. POST validates and switches session context to a target 'active_workspace'.")
 def api_workspaces(ctx):
     index_path = get_system_index_path()
-    is_post = ctx.method == 'POST' or bool(ctx.payload and ("active_workspace" in ctx.payload or "workspace_id" in ctx.payload))
-
-    if not is_post:
+    if ctx.method != 'POST':  # the method decides, never the payload: a read never switches workspaces
         data = load_json_config(index_path, {})
         if "workspaces" not in data:
             data["workspaces"] = {"default": {"config_path": "config.json"}}
@@ -674,7 +676,7 @@ class ListLocalResponse(TypedDict):
     current: str
     dirs: List[str]
 
-@system_bp.route('fs/list_local', methods=['GET'], response_schema=ListLocalResponse, docstring="[sync] Stateless directory explorer that reads absolute host paths for workspace mounts.")
+@system_bp.route('fs/list_local', methods=['GET'], audience="human", response_schema=ListLocalResponse, docstring="[sync] Stateless directory explorer that reads absolute host paths for workspace mounts.")
 def api_list_local_host_dirs(ctx):
     """Stateless directory explorer that reads absolute host paths for workspace mounts."""
     target = str(ctx.payload.get('path') or '').strip()

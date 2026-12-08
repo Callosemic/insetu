@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 from flask import Flask
 
 import akasa
@@ -36,6 +37,7 @@ from insetu.core.agent.routine_loader import (
     load_routine_definition,
 )
 from insetu.core.sdk import (
+    is_machine_callable,
     CycleError,
     extract_template_variables,
     interpolate_template_variables,
@@ -98,6 +100,11 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         apply_declarative_schema("bridge", BRIDGE_SCHEMA, "default")
         apply_declarative_schema("agent", AGENT_SCHEMA, "default")
         mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
+        # These tests set up as the person at the command line (Origins and Authority): settings are changed by a
+        # person. Routines and MCP calls inside a test still run as 'routine' and 'mcp'.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
 
     def tearDown(self):
         akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")
@@ -524,7 +531,10 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
             props = schema.get("properties")
             self.assertIsInstance(props, dict, f"Tool '{tool_name}' must define properties dictionary")
             cap_spec = caps.get(tool_name) or {}
-            if cap_spec.get("request_schema") or cap_spec.get("path_params") or tool_name.startswith("routine."):
+            req = cap_spec.get("request_schema")
+            if isinstance(req, dict):  # per method: only a method a machine may call is offered over MCP (12-08)
+                req = any(req.get(m) for m in cap_spec.get("methods") or [] if is_machine_callable(tool_name, m))
+            if req or cap_spec.get("path_params") or tool_name.startswith("routine."):
                 self.assertGreater(len(props), 0, f"Parameterized tool '{tool_name}' must specify at least one property")
 
     def test_scratch_vaulting_boundary_for_large_outputs(self):

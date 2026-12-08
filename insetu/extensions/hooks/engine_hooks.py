@@ -299,7 +299,7 @@ def approve_rule(ctx):
     return {"status": "success"}
 class HookIdPayload(TypedDict):
     id: str
-@hooks_bp.route('execute', methods=['POST'], request_schema=HookIdPayload, docstring="Manually executes an automation rule.")
+@hooks_bp.route('execute', methods=['POST'], audience="human", request_schema=HookIdPayload, docstring="Manually executes an automation rule.")
 def execute_rule_manual(ctx):
     """Manually executes an automation rule."""
     data = ctx.payload or {}
@@ -320,7 +320,7 @@ def execute_rule_manual(ctx):
         job_category="ui_blocking"
     )
     return {"status": "accepted", "job_id": job_id}, 202
-@hooks_bp.route('delete', methods=['POST'], request_schema=HookIdPayload, docstring="Permanently deletes an automation rule.")
+@hooks_bp.route('delete', methods=['POST'], audience="human", request_schema=HookIdPayload, docstring="Permanently deletes an automation rule.")
 def delete_rule(ctx):
     """Permanently deletes an automation rule."""
     data = ctx.payload or {}

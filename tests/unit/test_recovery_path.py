@@ -76,7 +76,7 @@ class TestConfirmingRecoveryFiles(_ProtectedCase):
     def _confirm(self, content):
         with execution_frame(origin="agent"):
             change_id = execute_vfs_save("default", LIFEBOAT_URI, content)["change_id"]
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             return protected_changes.confirm(change_id, protected_changes.content_hash(content))
 
     def test_a_change_that_breaks_the_lifeboat_is_refused_at_confirm(self):
@@ -107,7 +107,7 @@ class TestConfirmingRecoveryFiles(_ProtectedCase):
         self.assertIn("last_good_kept", self._audit_events())
 
     def test_an_editor_save_that_breaks_the_cli_is_not_written(self):
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             body = execute_vfs_save("default", "vfs://insetu/insetu/cli.py", BROKEN, {protected_changes.SOURCE_KEY: protected_changes.EDITOR_SOURCE})
         self.assertEqual((body["status"], body["status_code"]), ("error", 422))
         self.assertEqual(self._cli_text(), ORIGINAL)

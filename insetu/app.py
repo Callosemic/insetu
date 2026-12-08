@@ -58,6 +58,7 @@ from insetu.core.sdk import (
     init_kernel_app,
     is_core_module,
     load_config,
+    start_thread,
 )
 import insetu.core.attestations as _attestations
 import insetu.core.protected_changes as _protected_changes
@@ -735,7 +736,7 @@ def api_system_panic():
         with open(".panic_lock", "w") as f: f.write("1")
         os._exit(1)
 
-    threading.Thread(target=crash_and_restart, daemon=True).start()
+    start_thread(crash_and_restart)
     return jsonify({"status": "success", "message": "Initiating kernel panic..."})
 
 @app.route('/recovery')

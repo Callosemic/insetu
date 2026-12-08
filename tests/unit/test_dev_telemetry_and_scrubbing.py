@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 from flask import Flask
 
 import akasa
@@ -21,6 +22,7 @@ from insetu.extensions.dev.engine_dev import (
 )
 from insetu.extensions.git import engine_git as _engine_git
 from insetu.extensions.notes import engine_notes as _engine_notes
+from tests.unit.person_entry import as_person
 
 
 class TestDevTelemetryAndScrubbing(unittest.TestCase):
@@ -52,7 +54,8 @@ class TestDevTelemetryAndScrubbing(unittest.TestCase):
             {"id": "api_key", "type": "password", "scope": "workspace", "secure": True, "default": ""},
         ]
         mgr = SettingsManager("dev", "default", schema=test_schema)
-        mgr.set("api_key", secret_val)
+        with execution_frame(workspace_id="default", origin="cli"):  # a person stores the secret
+            mgr.set("api_key", secret_val)
         mgr._sync_vfs_barrier()
 
         dev_ctx = dev_bp.get_context("default")
@@ -79,7 +82,7 @@ class TestDevTelemetryAndScrubbing(unittest.TestCase):
             )
 
             record_dev_enabled_at_boot(dev_ctx, workspace_id="default")
-            app = Flask(__name__)
+            app = as_person(Flask(__name__))
             app.register_blueprint(dev_bp.bp)
             client = app.test_client()
 
@@ -163,7 +166,7 @@ class TestDevModeGate(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_dev_routes_stay_off_until_enabled_at_boot(self):
-        app = Flask(__name__)
+        app = as_person(Flask(__name__))
         app.register_blueprint(dev_bp.bp)
         client = app.test_client()
 

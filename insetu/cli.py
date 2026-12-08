@@ -99,6 +99,18 @@ def load_recovery_app(cwd):
         return module.run_recovery_app
 
 
+def _as_cli(fn, *args, **kwargs):
+    """Runs a command as the person at the command line (origin 'cli'). serve boots as 'system'; mcp runs as 'mcp'.
+    If the SDK can't be imported (a broken install), the command still runs, with no frame: recovery must work."""
+    try:
+        from insetu.core.sdk import execution_frame as _execution_frame
+    except Exception as exc:  # noqa: BLE001 - any import failure; the command decides what it can do without one
+        print(f"⚠️ [CLI] Running without an origin (the SDK didn't import: {exc}).", file=sys.stderr)
+        return fn(*args, **kwargs)
+    with _execution_frame(origin="cli"):
+        return fn(*args, **kwargs)
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth]")
@@ -128,7 +140,7 @@ def main():
 
     elif command == "init":
         from insetu.core.system.cli_commands import handle_init as _handle_init
-        _handle_init(cwd, sys.argv[2:])
+        _as_cli(_handle_init, cwd, sys.argv[2:])
 
     elif command == "create-extension":
         ext_args = [arg for arg in sys.argv[2:] if arg != "--bundled"]
@@ -136,29 +148,29 @@ def main():
             print("Usage: insetu create-extension <extension_name> [--bundled]")
             sys.exit(1)
         from insetu.core.system.cli_commands import scaffold_extension as _scaffold_extension
-        _scaffold_extension(ext_args[0], bundled="--bundled" in sys.argv[2:])
+        _as_cli(_scaffold_extension, ext_args[0], bundled="--bundled" in sys.argv[2:])
 
     elif command == "gui":
         from insetu.core.system.cli_commands import launch_gui as _launch_gui
-        _launch_gui(cwd)
+        _as_cli(_launch_gui, cwd)
 
     elif command == "shortcut":
         from insetu.core.system.cli_commands import create_desktop_shortcut as _create_desktop_shortcut
-        _create_desktop_shortcut(cwd)
+        _as_cli(_create_desktop_shortcut, cwd)
 
     elif command == "service":
         if len(sys.argv) < 3:
             print("Usage: insetu service [install | uninstall | start | stop | restart | status]")
             sys.exit(1)
         from insetu.core.system.cli_commands import handle_service as _handle_service
-        _handle_service(sys.argv[2], cwd)
+        _as_cli(_handle_service, sys.argv[2], cwd)
 
     elif command == "auth":
         if sys.argv[2:3] != ["rotate"]:
             print("Usage: insetu auth rotate")
             sys.exit(1)
         from insetu.core.system.cli_commands import rotate_session_token_cli as _rotate_session_token_cli
-        _rotate_session_token_cli(cwd)
+        _as_cli(_rotate_session_token_cli, cwd)
 
     elif command == "mcp":
         scaffold_profiles(cwd)

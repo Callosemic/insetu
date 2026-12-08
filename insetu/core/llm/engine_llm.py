@@ -631,9 +631,9 @@ class LlmProfilesSavePayload(TypedDict, total=False):
     profiles: Optional[List[Dict[str, Any]]]
     endpoint_keys: Optional[Dict[str, str]]
 
-@llm_bp.route('profiles', methods=['GET', 'POST'], request_schema={"POST": LlmProfilesSavePayload}, docstring="[sync] Lists or updates the Compute Endpoint Pool, Cognitive Configuration Profiles, and the workspace's active_profile_id.")
+@llm_bp.route('profiles', methods=['GET', 'POST'], audience={'GET': 'machine', 'POST': 'human'}, request_schema={"POST": LlmProfilesSavePayload}, docstring="[sync] Lists or updates the Compute Endpoint Pool, Cognitive Configuration Profiles, and the workspace's active_profile_id.")
 def api_llm_profiles(ctx):
-    if ctx.method == 'GET' and not ctx.payload:
+    if ctx.method != 'POST':  # the method Layer 1 checked, never whether a payload came: a read never writes
         return get_compute_pool_and_profiles(ctx)
 
     data = ctx.payload or {}

@@ -32,6 +32,7 @@ __depends__ = []
 @offline_bp.route(
     "repo_toggle",
     methods=["POST"],
+    audience="human",
     request_schema=OfflineRepoTogglePayload,
     docstring="[sync] Toggles offline IndexedDB caching participation for a mounted repository.",
 )

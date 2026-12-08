@@ -11,7 +11,8 @@ import akasa
 import akasa.db as akasa_db
 from akasa.hooks import hooks as akasa_hooks
 import akasa.utils as akasa_utils
-from akasa.auth import rotate_master_key, _on_security_settings_updated
+from akasa.auth import rotate_master_key
+from akasa.context import execution_frame
 from akasa.settings import SettingsManager, _REGISTERED_SETTINGS_SCHEMAS, MASKED_SECRET_SENTINEL
 from akasa.utils import load_config, load_json_config, save_json_config
 from akasa.workers import _init_worker_schema
@@ -79,6 +80,10 @@ class TestConfigurationCascade(unittest.TestCase):
             {"id": "api_token", "type": "password", "scope": "workspace", "secure": True, "default": ""},
         ]
         mgr = SettingsManager("test_ext", "default", schema=test_schema)
+        # Settings are changed by a person (Origins and Authority).
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
         # 1. Daemon Scope -> host.json
         mgr.set("daemon_flag", True)
         sys_disk = json.loads(self.host_json_path.read_text(encoding="utf-8"))
@@ -100,44 +105,42 @@ class TestConfigurationCascade(unittest.TestCase):
         self.assertEqual(mgr.get("repo_strategy", repo="my-repo"), "merge")
         self.assertEqual(mgr.get("repo_strategy", repo="other-repo"), "rebase")
         # 4. Secure Vault -> secrets.json (Fernet v1: ciphertext on disk, plaintext on .get())
-        with patch("akasa.auth.get_master_key") as mock_key:
-            fixed_key = Fernet.generate_key()
-            mock_key.return_value = fixed_key
-            mgr.set("api_token", "super-secret-token-123")
-            secrets_path = self.control_dir / "secrets.json"
-            secrets_disk = json.loads(secrets_path.read_text(encoding="utf-8"))
-            raw_cipher = secrets_disk.get("test_ext", {}).get("api_token", "")
-            self.assertTrue(raw_cipher.startswith("v1:"))
-            self.assertNotIn("super-secret-token-123", raw_cipher)
-            self.assertEqual(mgr.get("api_token"), "super-secret-token-123")
+        mgr.set("api_token", "super-secret-token-123")
+        secrets_path = self.control_dir / "secrets.json"
+        secrets_disk = json.loads(secrets_path.read_text(encoding="utf-8"))
+        raw_cipher = secrets_disk.get("test_ext", {}).get("api_token", "")
+        self.assertTrue(raw_cipher.startswith("v1:"))
+        self.assertNotIn("super-secret-token-123", raw_cipher)
+        self.assertEqual(mgr.get("api_token"), "super-secret-token-123")
 
-            # 5. Secret Masking & Sentinel Preservation
-            self.assertEqual(mgr.get("api_token", mask_secrets=True), MASKED_SECRET_SENTINEL)
-            self.assertEqual(mgr.get_all(mask_secrets=True)["api_token"], MASKED_SECRET_SENTINEL)
+        # 5. Secret Masking & Sentinel Preservation
+        self.assertEqual(mgr.get("api_token", mask_secrets=True), MASKED_SECRET_SENTINEL)
+        self.assertEqual(mgr.get_all(mask_secrets=True)["api_token"], MASKED_SECRET_SENTINEL)
 
-            # Updating with MASKED_SECRET_SENTINEL must preserve existing secret
-            mgr.update({"api_token": MASKED_SECRET_SENTINEL, "ws_label": "Updated Label"})
-            self.assertEqual(mgr.get("api_token"), "super-secret-token-123")
-            self.assertEqual(mgr.get("ws_label"), "Updated Label")
-            # Updating with empty string must clear the secret
-            mgr.update({"api_token": ""})
-            self.assertEqual(mgr.get("api_token"), "")
-            self.assertEqual(mgr.get("api_token", mask_secrets=True), "")
+        # Updating with MASKED_SECRET_SENTINEL must preserve existing secret
+        mgr.update({"api_token": MASKED_SECRET_SENTINEL, "ws_label": "Updated Label"})
+        self.assertEqual(mgr.get("api_token"), "super-secret-token-123")
+        self.assertEqual(mgr.get("ws_label"), "Updated Label")
+        # Updating with empty string must clear the secret
+        mgr.update({"api_token": ""})
+        self.assertEqual(mgr.get("api_token"), "")
+        self.assertEqual(mgr.get("api_token", mask_secrets=True), "")
 
-            # 6. Legacy plaintext secret migration on .get() must not emit config_mutated on a read
-            mgr._sync_vfs_barrier()
-            secrets_path.write_text(json.dumps({"test_ext": {"api_token": "legacy-plaintext-key"}}), encoding="utf-8")
-            # patch.object: akasa/__init__.py binds the registry as `hooks`, shadowing the akasa.hooks
-            # submodule, so the dotted string target only resolves on Python 3.11+.
-            with patch.object(akasa_hooks, "emit") as mock_emit:
-                migrated_val = mgr.get("api_token")
-                self.assertEqual(migrated_val, "legacy-plaintext-key")
-                mock_emit.assert_not_called()
-            mgr._sync_vfs_barrier()
-            migrated_disk = json.loads(secrets_path.read_text(encoding="utf-8"))
-            self.assertTrue(migrated_disk["test_ext"]["api_token"].startswith("v1:"))
+        # 6. Reading a legacy plaintext secret returns it and writes nothing (it is encrypted when a person next saves it)
+        mgr._sync_vfs_barrier()
+        secrets_path.write_text(json.dumps({"test_ext": {"api_token": "legacy-plaintext-key"}}), encoding="utf-8")
+        # patch.object: akasa/__init__.py binds the registry as `hooks`, shadowing the akasa.hooks
+        # submodule, so the dotted string target only resolves on Python 3.11+.
+        with patch.object(akasa_hooks, "emit") as mock_emit:
+            migrated_val = mgr.get("api_token")
+            self.assertEqual(migrated_val, "legacy-plaintext-key")
+            mock_emit.assert_not_called()
+        mgr._sync_vfs_barrier()
+        migrated_disk = json.loads(secrets_path.read_text(encoding="utf-8"))
+        self.assertEqual(migrated_disk["test_ext"]["api_token"], "legacy-plaintext-key")
     def test_master_fernet_key_rotation_reencrypts_secrets(self):
-        """rotate_master_key atomically decrypts and re-encrypts secrets.json with the new key."""
+        """A person's rotation re-encrypts secrets.json with the new key (saving settings never rotates: akasa's
+        test_master_key_boundary covers that, and the rotate route)."""
         key_1 = Fernet.generate_key().decode("utf-8")
         key_2 = Fernet.generate_key().decode("utf-8")
         local_key_file = self.control_dir / "master_key.txt"
@@ -147,30 +150,21 @@ class TestConfigurationCascade(unittest.TestCase):
             {"id": "api_key", "type": "password", "scope": "workspace", "secure": True, "default": ""}
         ]
         mgr = SettingsManager("llm", "default", schema=test_schema)
-        mgr.set("api_key", "sk-live-secret-999")
-        mgr._sync_vfs_barrier()
-
-        self.assertEqual(mgr.get("api_key"), "sk-live-secret-999")
-        # Rotate to key_2
-        rotated = rotate_master_key(key_2)
-        mgr._sync_vfs_barrier()
-        self.assertTrue(rotated)
+        with execution_frame(workspace_id="default", origin="ui"):
+            mgr.set("api_key", "sk-live-secret-999")
+            mgr._sync_vfs_barrier()
+            self.assertEqual(mgr.get("api_key"), "sk-live-secret-999")
+            rotated = rotate_master_key(key_2)
+            mgr._sync_vfs_barrier()
+        self.assertTrue(rotated["rotated"])
         self.assertEqual(local_key_file.read_text(encoding="utf-8").strip(), key_2)
         self.assertEqual(mgr.get("api_key"), "sk-live-secret-999")
-        # Simulate invalid key saved to host.json via security_settings_updated hook
-        sys_data = load_json_config(self.host_json_path.as_posix(), {})
-        sys_data["security"] = {"master_fernet_key": "not-a-valid-fernet-key"}
-        save_json_config(self.host_json_path.as_posix(), sys_data, workspace_id="default")
-        mgr._sync_vfs_barrier()
-
-        _on_security_settings_updated(workspace_id="default")
-        mgr._sync_vfs_barrier()
-
-        # Verify invalid plaintext key was scrubbed from host.json and existing secrets remain intact
-        cleaned_sys = json.loads(self.host_json_path.read_text(encoding="utf-8"))
-        self.assertNotIn("security", cleaned_sys)
+        with self.assertRaises(ValueError):
+            with execution_frame(workspace_id="default", origin="ui"):
+                rotate_master_key("not-a-valid-fernet-key")
         self.assertEqual(local_key_file.read_text(encoding="utf-8").strip(), key_2)
         self.assertEqual(mgr.get("api_key"), "sk-live-secret-999")
+
     def test_all_ctx_settings_calls_reference_declared_schema_keys(self):
         """Every ctx.settings.get('key') and ctx.settings.set('key', ...) in Core and Extensions must exist in that module's settings_schema."""
         insetu_pkg_dir = Path(__file__).resolve().parent.parent.parent / "insetu"
@@ -240,6 +234,26 @@ class TestConfigurationCascade(unittest.TestCase):
         self.assertEqual(ws_disk["system"]["instance_emoji"], "🚀")
         self.assertEqual(ws_disk["system"]["extensions"], ["config", "git", "notes"])
 
+    def test_lazy_migration_waits_when_first_reached_from_a_public_request(self):
+        """Neon medium, high, Carbon: 'public' is sticky, so the migration's 'system' frame stays public when a
+        public route is the first to load the config, and its write is refused (a system_error on every such load)."""
+        config_path = self.control_dir / "config.json"
+        config_path.write_text(json.dumps({"instance_title": "Legacy Title", "target_repos": []}), encoding="utf-8")
+        errors = []
+        with patch.object(akasa_hooks, "emit_background", side_effect=lambda name, *a, **kw: errors.append(kw) if name == "system_error" else None):
+            with execution_frame(workspace_id="default", origin="public"):
+                loaded = load_config("default")
+        self.assertEqual(errors, [], "The migration's refused write must not be attempted (it is reported as an error).")
+        self.assertEqual(loaded["instance_title"], "Legacy Title", "The public read still sees the hydrated value.")
+        SettingsManager("system", "default")._sync_vfs_barrier()
+        self.assertFalse((self.control_dir / "workspace.settings.json").exists(), "A public request writes nothing.")
+        load_config.clear_all()
+        with execution_frame(workspace_id="default", origin="cli"):
+            load_config("default")
+        SettingsManager("system", "default")._sync_vfs_barrier()
+        ws_disk = json.loads((self.control_dir / "workspace.settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(ws_disk["system"]["instance_title"], "Legacy Title", "The next non-public load migrates.")
+
     def test_save_system_config_routes_to_tiers_and_sanitizes_topology(self):
         """save_system_config persists settings to SettingsManager and strips non-topology keys from config.json."""
         config_path = self.control_dir / "config.json"
@@ -253,7 +267,8 @@ class TestConfigurationCascade(unittest.TestCase):
             "ignore_dirs": ["venv", "dist"],
             "target_repos": [{"repo_dir": "core-repo", "title": "Core Repo"}],
         }
-        save_system_config("default", payload)
+        with execution_frame(workspace_id="default", origin="cli"):  # a person saves the configuration
+            save_system_config("default", payload)
         SettingsManager("system", "default")._sync_vfs_barrier()
 
         # 1. Verify config.json on disk is strictly topology-only
@@ -297,54 +312,53 @@ class TestConfigurationCascade(unittest.TestCase):
 
         self.assertGreaterEqual(len(_REGISTERED_SETTINGS_SCHEMAS), 10)
 
-        with patch("akasa.auth.get_master_key") as mock_key:
-            mock_key.return_value = Fernet.generate_key()
+        # The real master key in the test sandbox: secure fields are encrypted for real.
+        for ext_name, schema_spec in _REGISTERED_SETTINGS_SCHEMAS.items():
+            schema = schema_spec("default") if callable(schema_spec) else schema_spec
+            self.assertIsInstance(schema, list, f"Schema for '{ext_name}' must resolve to a list.")
+            mgr = SettingsManager(ext_name, "default", schema=schema)
 
-            for ext_name, schema_spec in _REGISTERED_SETTINGS_SCHEMAS.items():
-                schema = schema_spec("default") if callable(schema_spec) else schema_spec
-                self.assertIsInstance(schema, list, f"Schema for '{ext_name}' must resolve to a list.")
-                mgr = SettingsManager(ext_name, "default", schema=schema)
+            for field in schema:
+                fid = field.get("id")
+                ftype = field.get("type")
+                scope = field.get("scope")
+                self.assertTrue(fid, f"Missing 'id' in schema for '{ext_name}'")
+                self.assertTrue(ftype, f"Missing 'type' in field '{ext_name}.{fid}'")
+                self.assertIn(
+                    scope,
+                    ("daemon", "workspace", "repo"),
+                    f"Invalid or missing scope '{scope}' on '{ext_name}.{fid}'",
+                )
 
-                for field in schema:
-                    fid = field.get("id")
-                    ftype = field.get("type")
-                    scope = field.get("scope")
-                    self.assertTrue(fid, f"Missing 'id' in schema for '{ext_name}'")
-                    self.assertTrue(ftype, f"Missing 'type' in field '{ext_name}.{fid}'")
-                    self.assertIn(
-                        scope,
-                        ("daemon", "workspace", "repo"),
-                        f"Invalid or missing scope '{scope}' on '{ext_name}.{fid}'",
-                    )
+                if ftype == "action":
+                    continue
 
-                    if ftype == "action":
-                        continue
+                # Verify default read
+                default_val = field.get("default")
+                read_default = mgr.get(fid, repo="sample-repo")
+                self.assertEqual(
+                    read_default,
+                    default_val,
+                    f"Default mismatch on '{ext_name}.{fid}'",
+                )
 
-                    # Verify default read
-                    default_val = field.get("default")
-                    read_default = mgr.get(fid, repo="sample-repo")
-                    self.assertEqual(
-                        read_default,
-                        default_val,
-                        f"Default mismatch on '{ext_name}.{fid}'",
-                    )
+                # Verify round-trip write & read into the target tier
+                if ftype == "boolean":
+                    test_val = not bool(default_val)
+                elif ftype == "number":
+                    test_val = (int(default_val or 0)) + 42
+                elif ftype in ("object", "json") or isinstance(default_val, (dict, list)):
+                    test_val = {"test_key": "test_val"} if isinstance(default_val, dict) else ["test_item"]
+                else:
+                    test_val = f"test_val_{fid}"
 
-                    # Verify round-trip write & read into the target tier
-                    if ftype == "boolean":
-                        test_val = not bool(default_val)
-                    elif ftype == "number":
-                        test_val = (int(default_val or 0)) + 42
-                    elif ftype in ("object", "json") or isinstance(default_val, (dict, list)):
-                        test_val = {"test_key": "test_val"} if isinstance(default_val, dict) else ["test_item"]
-                    else:
-                        test_val = f"test_val_{fid}"
-
+                with execution_frame(workspace_id="default", origin="cli"):  # a person changes the setting
                     mgr.set(fid, test_val, repo="sample-repo")
-                    self.assertEqual(
-                        mgr.get(fid, repo="sample-repo"),
-                        test_val,
-                        f"Round-trip read/write failed for '{ext_name}.{fid}' (scope={scope})",
-                    )
+                self.assertEqual(
+                    mgr.get(fid, repo="sample-repo"),
+                    test_val,
+                    f"Round-trip read/write failed for '{ext_name}.{fid}' (scope={scope})",
+                )
 
     def test_defaults_config_template_is_pure_topology(self):
         """defaults/config_json.txt must not contain daemon or workspace settings keys."""

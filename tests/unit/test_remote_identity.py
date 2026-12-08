@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 
 from flask import Flask
 
@@ -263,7 +264,8 @@ class TestRemoteSettingsLifecycle(unittest.TestCase):
             pass
 
     def _write_host(self, data):
-        save_json_config(self.host_path.as_posix(), data, workspace_id="default")
+        with execution_frame(workspace_id="default", origin="cli"):  # configuration is written by a person
+            save_json_config(self.host_path.as_posix(), data, workspace_id="default")
         sync_vfs_barrier("default")
 
     def _read_host(self):
@@ -271,6 +273,10 @@ class TestRemoteSettingsLifecycle(unittest.TestCase):
         return json.loads(self.host_path.read_text(encoding="utf-8"))
 
     def test_legacy_settings_migrate_once_without_overwriting(self):
+        """Boot runs this migration as 'system' (insetu's upkeep)."""
+        upkeep = execution_frame(workspace_id="default", origin="system")
+        upkeep.__enter__()
+        self.addCleanup(upkeep.__exit__, None, None, None)
         self._write_host({
             "port": 5005,
             "tailscale": {"auto_bind": False, "serve_port_mode": "custom", "custom_serve_port": 9005},

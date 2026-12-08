@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from akasa.context import execution_frame
 
 import akasa
 import akasa.utils as akasa_utils
@@ -45,7 +46,8 @@ class TestLlmPoolPrecedence(unittest.TestCase):
             pass
 
     def _save(self, values):
-        self.ctx.settings.update(values)
+        with execution_frame(workspace_id="default", origin="cli"):  # settings are changed by a person
+            self.ctx.settings.update(values)
         sync_vfs_barrier("default")
 
     def test_fresh_install_uses_the_schema_default_pool(self):

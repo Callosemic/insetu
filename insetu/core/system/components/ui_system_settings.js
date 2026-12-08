@@ -3,6 +3,7 @@ import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles, toggleRepoInPinSet } from '/static/extensions/system/insetu_sdk.js';
 import { AppStore } from '/static/extensions/system/store.js';
 import { cascadeRepeaterIdRename } from '/static/extensions/system/components/ui_schema_repeater.js';
+import '/static/extensions/system/components/ui_settings_actions.js';
 
 /** Global header gear menu and unified 3-tier OS Settings Hub component. */
 export class InSetuSystemSettings extends InSetuElement {
@@ -1732,44 +1733,6 @@ export class InSetuSystemSettings extends InSetuElement {
 customElements.define('insetu-system-settings', InSetuSystemSettings);
 
 // OS-Managed Generic Settings Form Engine (Migrated to sutram/js/primitives.js)
-window.addEventListener('sutram-settings-action', async (e) => {
-    const { extName, field, resolve, reject } = e.detail;
-    const rawEndpoint = field.endpoint || `${extName}/action`;
-    const cleanEndpoint = rawEndpoint.startsWith('/') ? rawEndpoint.substring(1) : rawEndpoint;
-
-    try {
-        const res = await window.inSetu.api.post(cleanEndpoint, {});
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.error || "Action request failed.");
-        }
-        const data = await res.json();
-        if (res.status === 202 && data.job_id) {
-            window.inSetu.utils.pollJob(data.job_id, {
-                onProgress: (msg) => { if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus(`⏳ ${msg}`, null); },
-                onComplete: (statusData) => {
-                    if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus(statusData.message || "✅ Action Completed!", 2000);
-                    resolve(statusData);
-                },
-                onError: (err) => {
-                    if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus(`❌ ${err.message}`, 3000, true);
-                    reject(err);
-                }
-            });
-        } else {
-            if (cleanEndpoint === 'llm/catalog' && data && Array.isArray(data.models)) {
-                window.dispatchEvent(new CustomEvent('insetu:llm-catalog-updated', { detail: data }));
-                if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus(`✅ Synced ${data.count || data.models.length} models & tier defaults!`, 2500);
-            } else if (window.inSetu.ui.setGlobalStatus) {
-                window.inSetu.ui.setGlobalStatus(data.message || "✅ Action Completed!", 2000);
-            }
-            resolve(data);
-        }
-    } catch (err) {
-        if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus(`❌ ${err.message}`, 3000, true);
-        reject(err);
-    }
-});
 window.addEventListener('sutram-settings-save', async (e) => {
     const { extName, formData, repo, btn, origText, resolve, reject } = e.detail || {};
     const fullSchema = window.inSetu.serverSchemas?.[extName] || window.inSetu.settingsSchemas?.[extName] || window.ExtensionRegistry?.getExtension?.(extName)?.settingsSchema || e.detail?.schema || [];

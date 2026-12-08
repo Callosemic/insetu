@@ -12,7 +12,7 @@ import insetu.app as _insetu_app  # noqa: F401 - Registers core blueprints & pro
 import insetu.core.attestations as _attestations
 import insetu.core.protected_changes as _protected_changes
 from insetu.core.directives import DIRECTIVE_PRECEDENCE_LINE, get_directives
-from insetu.core.agent.orchestrator import ROUTINE_BANNED_CAPABILITIES
+from insetu.core.sdk import is_routine_banned_capability
 from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
 from insetu.core.sdk import (
     execution_frame,
@@ -46,12 +46,13 @@ class TestDirectivesAndAcceptance(unittest.TestCase):
         }
         ctrl = self.ws_root / ".insetu"
         ctrl.mkdir(parents=True, exist_ok=True)
-        save_json_config((ctrl / "config.json").as_posix(), cfg, workspace_id="default")
-        save_json_config(
-            (ctrl / "workspaces.json").as_posix(),
-            {"workspaces": {"default": {"config_path": "config.json"}}, "active_workspace": "default"},
-            workspace_id="default",
-        )
+        with execution_frame(workspace_id="default", origin="cli"):  # configuration is written by a person
+            save_json_config((ctrl / "config.json").as_posix(), cfg, workspace_id="default")
+            save_json_config(
+                (ctrl / "workspaces.json").as_posix(),
+                {"workspaces": {"default": {"config_path": "config.json"}}, "active_workspace": "default"},
+                workspace_id="default",
+            )
         mount_topology_volumes_dynamically(cfg, workspace_id="default")
         # The handler survives akasa's reset, but other suites clear it in tearDown.
         _protected_changes.install()
@@ -151,21 +152,22 @@ class TestDirectivesAndAcceptance(unittest.TestCase):
         valid_digest = info["expected_digest"]
 
         # Stale digest -> 409
-        with self.assertRaises(RuntimeError) as stale_cm:
+        with self.assertRaises(RuntimeError) as stale_cm, execution_frame(workspace_id="default", origin="ui"):
             self.ctx.call("system.directives.accept", repo="alpha", digest="0000stale")
         self.assertIn("changed after you reviewed", str(stale_cm.exception))
 
         # Machine origins -> 403
         for origin in ("mcp", "routine", "agent"):
             with execution_frame(origin=origin):
-                with self.assertRaises(RuntimeError) as machine_cm:
+                # Refused where every call passes (akasa's ctx.call), before the route runs.
+                with self.assertRaises(PermissionError) as machine_cm:
                     self.ctx.call("system.directives.accept", repo="alpha", digest=valid_digest)
                 self.assertIn("person", str(machine_cm.exception))
 
         # Hidden from MCP and routine-banned
         caps = get_registered_capabilities()
         for cap_id in ("system.directives.accept", "system.directives.revoke", "system.directives.save"):
-            self.assertIn(cap_id, ROUTINE_BANNED_CAPABILITIES)
+            self.assertTrue(is_routine_banned_capability(cap_id), cap_id)
             self.assertIs(caps[cap_id].get("mcp_expose"), False)
 
         mcp_ctx = mcp_bp.get_context("default")

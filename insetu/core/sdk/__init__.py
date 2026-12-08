@@ -12,7 +12,11 @@ from akasa.extension import (
     ExtensionContext as _BaseExtensionContext,
     DatabaseWrapper,
     get_registered_capabilities,
+    is_machine_callable,
 )
+from akasa.context import (HUMAN_ORIGINS, MACHINE_ORIGINS, SYSTEM_ORIGINS, MissingOriginError, origin_class, origin_may,
+                           register_origin_pass_through, require_human_origin, require_origin, require_origin_permission, start_thread, start_timer)
+register_origin_pass_through(__file__)  # a missing origin is reported at the code that called the SDK's wrappers
 from akasa.settings import (
     SettingsManager,
     StoreManager,
@@ -47,6 +51,7 @@ from akasa.auth.credentials import rotate_token as rotate_session_token
 from akasa.auth import (
     ensure_master_key_on_disk,
     encrypt_secret,
+    SECRET_VAULT_LOCK,
     decrypt_secret,
     rotate_master_key,
 )
@@ -73,6 +78,7 @@ from akasa.utils import (
     get_daemon_cwd,
     set_daemon_cwd,
     heal_daemon_config_files,
+    register_secret_file_name,
     get_system_index_path,
     get_daemon_host_config_path,
     get_core_modules,
@@ -106,6 +112,16 @@ from akasa.utils import (
     resolve_dag_wavefronts,
     extract_template_variables,
     interpolate_template_variables,
+    register_template_vocabulary,
+)
+# insetu's template words (akasa knows none): prompt macros, routine namespaces, wordcount tags and prompt includes.
+# insetu_sdk.js passes the same words to sutram's helper as INSETU_RESERVED_MACROS / INSETU_RESERVED_PREFIXES.
+register_template_vocabulary(
+    reserved_macros=("UNTIL", "triple", "inputs", "nodes", "item", "loop", "global", "sys", "system_prompt",
+                     "user_message", "user_prompt", "context_block", "history_summary", "plan_uri"),
+    reserved_prefixes=("wordcount_", "nodes.", "inputs.", "global.", "sys.", "item.", "loop.", "include_prompt:"),
+    passthrough_names=("UNTIL", "triple"),
+    passthrough_prefixes=("wordcount_", "include_prompt"),
 )
 from akasa.vfs import (
     MemoryVFSTransaction,
@@ -734,64 +750,40 @@ class InSetuExtension(AkasaExtension):
                 f"SDK Exception in '{self.name}': unknown route risk {risk!r} on '{rule}'; "
                 f"use one of {sorted(r for r in ROUTE_RISK_LABELS if r)}."
             )
-        if risk in ("ui_only", "exec") or ("DELETE" in methods and "mcp_expose" not in options) or options.get("mcp_expose") is False:
-            options["mcp_expose"] = False
-            _DYNAMIC_ROUTINE_BANNED_CAPABILITIES.update(cap_ids)
-        elif risk == "read":
+        if options.get("audience") == "human" or risk in ("ui_only", "exec") or options.get("mcp_expose") is False or (
+                "DELETE" in methods and not {"mcp_expose", "audience"} & set(options)):  # human-only: never read-safe
+            options["audience"] = "human"  # one declaration: akasa's is_machine_callable answers MCP and the routine ban
+            options.pop("mcp_expose", None)
+        elif risk == "read" and not (isinstance(options.get("audience"), dict) and "human" in options["audience"].values()):
             _DYNAMIC_READ_ONLY_SAFE_CAPABILITIES.update(cap_ids)
         return super().route(rule, **options)
 
 
-# "" = no label. "ui_only", "exec", or mcp_expose=False hide a route from MCP and ban it in routines; "read" marks it safe for /ask.
+# "" = no label. "ui_only", "exec", or mcp_expose=False (or audience="human") hide a route from MCP and ban it in
+# routines; "read" marks it safe for /ask. Each route declares itself: there is no list of names beside them.
 ROUTE_RISK_LABELS = frozenset({"", "ui_only", "exec", "read"})
-_DYNAMIC_ROUTINE_BANNED_CAPABILITIES: set = {
-    "dev.exec", "fs.download_zip", "topology.clean_conflicts",
-    "testing.approve", "testing.run", "preview.approve_command",
-    "system.directives.accept", "system.directives.revoke", "system.directives.save",
-    "preview.open_lan", "dev.sql.query", "system.reboot", "system.panic", "system.workspaces.delete",
-    "system.extensions.install_deps", "system.extensions.workspace.approve", "system.extensions.workspace.revoke",
-    "system.protected.confirm", "system.protected.discard", "system.UpdateConfig", "system.CreateWorkspace",
-    "system.DeleteWorkspace", "system.SwitchWorkspace", "system.RebootServer", "system.UpdateHostTopology",
-    "hooks.save", "hooks.toggle", "hooks.approve", "hooks.execute", "cronic.schedule", "cronic.run_now",
-    "agent.messages.append", "agent.ingest_reply", "agent.record_transaction", "agent.plan_task", "agent.rewind", "cartographer.claim_index",
-}
 _DYNAMIC_READ_ONLY_SAFE_CAPABILITIES: set = {
     "topology.overview", "topology.landmarks", "topology.verify_plan_targets", "topology.audit_upkeep",
     "context.assemble", "gather.context.assemble", "gather.context.query", "gather.pack_selection",
-    "cartographer.extract", "cartographer.verify_plan_targets",
+    "cartographer.extract",
     "fs.fetch", "fs.exists", "fs.git_diff", "fs.search",
     "git.compile_diffs", "git.list_dirty_diff_buckets", "prompts.resolve", "bridge.turn_diff",
     "bridge.commit_message", "bridge.compile_telemetry",
 }
 
 
-def get_dynamic_routine_banned_capabilities() -> frozenset:
-    """Returns all capability IDs banned from routine invocation (baseline + risk='ui_only'|'exec', DELETE, or mcp_expose=False)."""
-    return frozenset(_DYNAMIC_ROUTINE_BANNED_CAPABILITIES)
+# Names the orchestrator handles itself for a registered route: they answer as that route does.
+ROUTINE_ACTION_ALIASES = {"context.assemble": "gather.context.assemble"}
 
 
-def is_routine_banned_capability(action: str, extra_banned: Any = (), ctx: Any = None) -> bool:
-    """SSOT predicate evaluating whether `action` is banned from declarative routine `exec` steps."""
-    clean = str(action or "").strip()
-    if not clean:
-        return False
-    if clean in _DYNAMIC_ROUTINE_BANNED_CAPABILITIES or (extra_banned and clean in extra_banned):
-        return True
-    reg_caps = (
-        ctx.get_registered_capabilities()
-        if ctx is not None and hasattr(ctx, "get_registered_capabilities")
-        else get_registered_capabilities()
-    )
-    cap_info = reg_caps.get(clean) if isinstance(reg_caps, dict) else None
-    return bool(isinstance(cap_info, dict) and cap_info.get("mcp_expose") is False)
+def is_routine_banned_capability(action: str) -> bool:
+    """Whether a declarative routine's `exec` step may not call `action`: the same answer MCP gets, since a routine
+    may call what a machine may call (akasa's is_machine_callable). An unregistered name is banned too."""
+    clean = ROUTINE_ACTION_ALIASES.get(str(action or "").strip(), str(action or "").strip())
+    return bool(clean) and not is_machine_callable(clean)
 
 
-def get_dynamic_read_only_capabilities() -> frozenset:
-    """Returns all capability IDs marked safe for read-only (/ask) mode (baseline + risk='read')."""
-    return frozenset(_DYNAMIC_READ_ONLY_SAFE_CAPABILITIES)
-
-
-def is_read_only_safe_capability(action: str, extra_allowed: Any = ()) -> bool:
-    """SSOT predicate evaluating whether `action` is permitted in read-only ('ask') mode."""
-    clean = str(action or "").strip()
-    return bool(clean and (clean in _DYNAMIC_READ_ONLY_SAFE_CAPABILITIES or (extra_allowed and clean in extra_allowed)))
+def is_read_only_safe_capability(action: str) -> bool:
+    """Whether read-only ('ask') mode may call `action`: declared risk="read" (or listed below), and machine-callable."""
+    clean = ROUTINE_ACTION_ALIASES.get(str(action or "").strip(), str(action or "").strip())
+    return bool(clean and clean in _DYNAMIC_READ_ONLY_SAFE_CAPABILITIES and is_machine_callable(clean))

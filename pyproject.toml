@@ -28,7 +28,7 @@ dependencies = [
     "cryptography>=41.0.0",  # Tier 1 Kernel: Fernet encryption for secrets.json
     "watchdog>=3.0.0",      # Tier 1 VFS: Native filesystem event observer
     "ruamel.yaml>=0.18.0",   # Tier 2 Core: Round-trip YAML frontmatter parser
-    "akasa>=0.13.0,<0.14",    # Tier 1 Kernel: 0.13 adds akasa.settings, execute_binary(output_path=...), cancel_immediate_job, and akasa.workers.scratch (Sprint A2.12 Part 1); bump the upper bound when akasa breaks it
+    "akasa>=0.14.0,<0.15",    # Tier 1 Kernel: 0.14 adds origins and authority (origin classes, per-method audience, is_machine_callable, AuthorityRefusal, the master key's describe/reveal/rotate, register_secret_file_name, register_template_vocabulary); bump the upper bound when akasa breaks it
 ]
 
 [project.urls]

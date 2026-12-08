@@ -2,6 +2,7 @@
 from collections import OrderedDict
 import os
 from pathlib import Path
+import contextvars
 import threading
 import time
 from typing import Optional, Tuple
@@ -9,6 +10,7 @@ from typing import Optional, Tuple
 from insetu.core.sdk import (
     SettingsManager,
     compute_vfs_sha256,
+    execution_frame,
     get_all_workspace_ids,
     get_connection,
     get_workspace_physics,
@@ -93,7 +95,9 @@ def _watchdog_debouncer_loop():
                 except Exception: pass
 
             for ws_id, mutations in ws_groups.items():
-                hooks.emit_background('vfs_mutated', workspace_id=ws_id, mutations=mutations)
+                # A change made outside insetu (an editor, a git pull) comes from anyone: 'external' is a machine origin.
+                with execution_frame(workspace_id=ws_id, origin="external"):
+                    hooks.emit_background('vfs_mutated', workspace_id=ws_id, mutations=mutations)
 
 
 @hooks.on('pre_file_save')
@@ -212,7 +216,8 @@ def start_filesystem_observer(**kwargs):
                         'src_path': src_path
                     }
                     if _WATCHDOG_THREAD is None or not _WATCHDOG_THREAD.is_alive():
-                        _WATCHDOG_THREAD = threading.Thread(target=_watchdog_debouncer_loop, daemon=True)
+                        # A loop serving every outside edit starts clean: it emits each batch under 'external'.
+                        _WATCHDOG_THREAD = threading.Thread(target=contextvars.Context().run, args=(_watchdog_debouncer_loop,), daemon=True)
                         _WATCHDOG_THREAD.start()
 
             except Exception:

@@ -9,6 +9,7 @@ from .core import (
     SQLITE_WHITELIST, SUBPROCESS_WHITELIST, EXECUTE_BINARY_WHITELIST, report_violation, collect_unique_files
 )
 from .rules_exec_routes import check_exec_routes
+from .rules_threads import check_thread_context
 
 
 def _load_sdk_lazy_reexports_from_ast() -> frozenset:
@@ -47,7 +48,7 @@ SETTINGS_ACCESS_RATCHET: Dict[str, Tuple[int, str]] = {
     # Legacy seams, removed by later P13 phases
     "insetu/core/utils_core.py": (17, "Phase 3/4: helper seam (get_repo_path, get_sister_repos, sanitize_workspace_config)."),
     "insetu/core/attestations.py": (1, "S8: one-time move of approvals out of host.json into the attestation store; remove with that migration."),
-    "insetu/core/system/engine_system.py": (19, "Phase 3/4: the config route and the 3-tier cascade migration bridge."),
+    "insetu/core/system/engine_system.py": (18, "Phase 3/4: the config route and the 3-tier cascade migration bridge."),
     "insetu/core/system/watchdog.py": (2, "Phase 3: Watchdog observer reading load_config and target_repos."),
     "insetu/core/system/cli_commands.py": (5, "Phase 3/4: CLI init, service and mcp commands that read load_config and write config.json, host.json and workspace.settings.json."),
     "insetu/core/system/legacy.py": (2, "Phase 6: one-shot boot migration of legacy config.json keys."),
@@ -314,13 +315,13 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     # past the ceilings Gemini had just set. Each is owed back by a split (gemini_offline_bridge_followup.md).
     "insetu/core/fs/fs.js": 1529,  # Nov 19: ensureFreshContext drops cached text when a recompile starts
     "insetu/extensions/tracker/ext_tracker.js": 2932,
-    "insetu/core/topology/engine_topology.py": 2202,  # Nov 9 (was 2170)
+    "insetu/core/topology/engine_topology.py": 2245,  # Dec 8 (was 2202): +11, the ledger keeps a file that is on disk whichever writer's job runs first, and one slew loop starts; +15, each resolve job drains only its own writers' rows, one resolve at a time per workspace; +17, the slew loop starts clean and runs each writer's events, in order, under its origin and baggage; Nov 9 (was 2170)
     "insetu/core/agent/agent.js": 985,  # Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
-    "insetu/core/system/components/ui_system_settings.js": 1845,  # Nov 19 (was 1864): gear menu moved to dropdown items
+    "insetu/core/system/components/ui_system_settings.js": 1808,  # Dec 7 (was 1845): the settings action handler moved to ui_settings_actions.js; Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
     "insetu/core/bridge/bridge_vfs.py": 1586,  # Dec 3 (was 1617)
     "insetu/core/llm/engine_llm.py": 788,  # Dec 3 (was 815): moved default endpoints/profiles to llm_catalog.py
-    "insetu/core/utils_core.py": 1495,  # Nov 9 (was 1476): inside-out interpolation that never rescans values
+    "insetu/core/utils_core.py": 1497,  # Dec 8 (was 1495): +1, the repeater secret writer checks write_secret before encrypting (which can create the key); +1, the repeater secret writer holds the vault lock; Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
     "insetu/core/system/system.js": 1439,  # Nov 17 (was 1467): Migrated to AkasaBackendAdapter
     "insetu/core/gather/engine_gather.py": 1398,  # Nov 15 (was 1430): Extracted heal_missing_ephemeral_quickpack into context_assemble.py
@@ -330,18 +331,18 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/config/config.js": 1110,
     "insetu/extensions/update/ext_update.js": 1120,
     "insetu/extensions/update/engine_update.py": 957,
-    "insetu/extensions/preview/engine_preview.py": 928,
+    "insetu/extensions/preview/engine_preview.py": 939,  # Dec 8 (was 931): +3, a machine run takes Tailscale and CORS as off; +5, a machine's start uses its overrides for that run and may not widen exposure; Dec 7 (was 928): +3 for origins (a machine's start keeps no port; the lease timer carries its context)
     "insetu/extensions/skills/ext_skills.js": 828,
     "insetu/core/bridge/engine_bridge.py": 867,  # Dec 4 (was 920): Removed bridge/test routes
     "insetu/core/bridge/bridge_fuzzy.py": 754,  # Nov 17 (was 974): Extracted bridge_sandwich.py
-    "insetu/core/system/engine_system.py": 814,
+    "insetu/core/system/engine_system.py": 814,  # Dec 8: back to 814, the workspace route's payload branch went; +2, the legacy migration waits out a public request
     # Ring 1 (akasa) and Ring 2 (sutram) modules currently above 800 lines (shrinking in Wave 2):
     "sutram/sutram/js/primitives.js": 3151,  # U1+U3: SutramVariantBtn, computeFitActionCount, post-render clamping, SutramSubtabMenu 4-part quick bar, SutramSelectionTray confirmation settle; R1 reshoot: the deck header, numbered typed items and test handles
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer
     "sutram/sutram/js/app_shell.js": 1549,  # U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
-    "akasa/akasa/vfs.py": 1119,  # Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
-    "akasa/akasa/extension.py": 922,
-    "akasa/akasa/workers/__init__.py": 1200,
+    "akasa/akasa/vfs.py": 1157,  # Dec 8 (was 1128): +29, the configuration gate on every vfs write (by path), baggage on queued writes, mutations emitted in order, a bulk write checked whole before staging; Dec 7 (was 1119): +9, queued writes carry their origin to their hooks; Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
+    "akasa/akasa/extension.py": 985,  # Dec 8 (was 945): +1, a refusal raised inside a handler is 403 over HTTP; +4, each method keeps its own request schema; +12, a machine's write fields are refused rather than dropped on a read, and each method keeps its own path parameters; +23, the audience check fails closed (HEAD, unknown methods), audience declarations are validated, ctx.call runs the method it checked, and a machine's arguments go to the method it may call; Dec 7 (was 922): +23, per-method audience and the one machine-callable check (the security extension moved to akasa/security.py)
+    "akasa/akasa/workers/__init__.py": 1222,  # Dec 8 (was 1216): +6, job arguments must be an object, public coalesces apart; Dec 7 (was 1200): +16, deferred jobs run as 'scheduled', coalescing keeps origin classes apart, chains keep their origin
     "sutram/sutram/js/offline.js": 1058,  # Nov 18 (was 1018): adapter routing and bounded shell sync; split the app-shell vault into its own module
 }
 
@@ -2129,6 +2130,8 @@ def check_python_files():
     check_module_size_ratchet(PROJECT_ROOT, report=True)
     # EXEC_ROUTE_RISK_MANDATE: routes that can run a command are hidden from MCP and banned in routines, or reviewed (until S5)
     check_exec_routes(PROJECT_ROOT, report=True)
+    # THREAD_ORIGIN_MANDATE: one-off threads carry their starter's context; long-lived loops start clean (reviewed)
+    check_thread_context(PROJECT_ROOT, report=True)
     # Validate CODE_INDEX.md has no unresolved file/directory Cartographer placeholders
     code_index_path = PROJECT_ROOT / "CODE_INDEX.md"
     if code_index_path.exists():

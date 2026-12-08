@@ -32,24 +32,29 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from insetu.core.sdk import (
+    HUMAN_ORIGINS as _AKASA_HUMAN_ORIGINS,
+    MissingOriginError,
     execute_confirmed_protected_write,
+    execution_frame,
     get_current_origin,
+    require_human_origin,
     get_daemon_host_config_path,
     load_json_config,
     save_json_config,
+    register_secret_file_name,
 )
 
 ATTESTATIONS_FILENAME = "attestations.json"
 ATTESTATION_KINDS = frozenset({"command", "workspace_extension", "lan_lease", "repo_directive"})
-# Only origins in HUMAN_ORIGINS may record an approval; calls with no execution frame (None) or machine origins are refused.
-HUMAN_ORIGINS = frozenset({"ui", "cli"})
-# Kept as an informational constant for callers checking known machine origins.
-NON_HUMAN_ORIGINS = frozenset({"mcp", "routine", "agent"})
+# Only a person records an approval (Origins and Authority): the origin sets and classes are akasa's.
+HUMAN_ORIGINS = _AKASA_HUMAN_ORIGINS
 # Identifies this daemon process. A grant made "until restart" is valid only in the run that made it.
 DAEMON_RUN_ID = uuid.uuid4().hex
 
 _STORE_LOCK = threading.RLock()
 INSTALL_KEY_FILENAME = "install.key"
+# It signs a person's approvals, so only a person may write, move or delete it in a control directory.
+register_secret_file_name(INSTALL_KEY_FILENAME)
 # Overrides where the install key lives (tests, containers with a read-only home).
 INSTALL_KEY_DIR_ENV = "INSETU_INSTALL_KEY_DIR"
 
@@ -198,6 +203,8 @@ def _migrate_legacy_host_approvals(data: Dict[str, Any]) -> bool:
     legacy_hooks = host_data.get("approved_hooks")
     if not legacy_commands and not legacy_extensions and not legacy_hooks:
         return False
+    if get_current_origin() == "public":
+        return False  # 'public' stays public in a nested frame, so the move waits for a load that may write
     existing = {(r.get("kind"), r.get("subject")) for r in data["records"]}
     migrated_by = {"origin": "migration", "source": "legacy_host_config"}
     for workspace_id, signatures in (legacy_commands or {}).items():
@@ -222,7 +229,8 @@ def _migrate_legacy_host_approvals(data: Dict[str, Any]) -> bool:
     host_data.pop("approved_test_commands", None)
     host_data.pop("approved_workspace_extensions", None)
     host_data.pop("approved_hooks", None)
-    save_json_config(host_path, host_data, workspace_id="default")
+    with execution_frame(workspace_id="default", origin="system"):  # moving old records is insetu's own upkeep
+        save_json_config(host_path, host_data, workspace_id="default")
     return True
 
 
@@ -264,9 +272,12 @@ def attest(
         raise ValueError(f"Unknown attestation kind '{kind}'.")
     if not subject or not digest:
         raise ValueError("An attestation needs a subject and a digest.")
-    origin = get_current_origin()
-    if origin not in HUMAN_ORIGINS:
-        raise AttestationRefused(f"Approvals are made by a person; this call came from '{origin}'.")
+    try:
+        require_human_origin("record an approval")
+    except MissingOriginError:
+        raise
+    except PermissionError:
+        raise AttestationRefused(f"Approvals are made by a person; this call came from '{get_current_origin()}'.")
     with _STORE_LOCK:
         data = _load()
         data["records"] = [r for r in data["records"] if not (r.get("kind") == kind and r.get("subject") == subject)]

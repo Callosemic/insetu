@@ -7,6 +7,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
+from insetu.core.sdk import is_routine_banned_capability
 
 import akasa
 import akasa.utils as akasa_utils
@@ -274,6 +276,9 @@ class TestIncrementalEventsHonorGitignore(_WorkspaceCase):
 
         self.assertTrue(conflict_fp.exists(), "The audit must never delete anything")
 
+        person = execution_frame(workspace_id="default", origin="ui")  # cleaning conflicts is a person's action
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
         try:
             refused = ctx.call("topology.clean_conflicts", files=["vfs://alpha/pkg/mod.py"])
             refused_body = refused[0] if isinstance(refused, tuple) else refused
@@ -285,8 +290,7 @@ class TestIncrementalEventsHonorGitignore(_WorkspaceCase):
         self.assertEqual(cleaned["cleaned_conflicts"], ["vfs://alpha/pkg/mod.conflict_1794000000.py"])
         self.assertFalse(conflict_fp.exists())
 
-        from insetu.core.agent import orchestrator as _orchestrator
-        self.assertIn("topology.clean_conflicts", _orchestrator.ROUTINE_BANNED_CAPABILITIES)
+        self.assertTrue(is_routine_banned_capability("topology.clean_conflicts"))
 
     def test_config_mutated_without_a_sieve_change_does_not_walk_repositories(self):
         """Ordinary settings saves also emit config_mutated; with config.json unchanged, no repository is re-walked."""

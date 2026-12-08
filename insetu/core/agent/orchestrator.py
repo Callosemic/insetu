@@ -6,8 +6,6 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from insetu.core.sdk import (
     execution_frame,
-    get_dynamic_read_only_capabilities,
-    get_dynamic_routine_banned_capabilities,
     is_read_only_safe_capability,
     is_routine_banned_capability,
 )
@@ -51,9 +49,6 @@ from insetu.core.llm.llm_telemetry import (
     DEFAULT_TOKEN_BUDGET,
     estimate_call_cost_usd,
 )
-
-ROUTINE_BANNED_CAPABILITIES = get_dynamic_routine_banned_capabilities()
-READ_ONLY_MODE_ALLOWED_CAPABILITIES = get_dynamic_read_only_capabilities()
 
 
 def interpolate_payload_values(value: Any, scope: Dict[str, Any]) -> Any:
@@ -403,11 +398,11 @@ def _execute_declarative_routine_body(
         # --- 1. EXEC NODE (Deterministic Capability Invocation via ctx.call) ---
         if ntype == "exec":
             action = str(node.get("action") or node.get("capability") or "").strip()
-            if is_routine_banned_capability(action, extra_banned=ROUTINE_BANNED_CAPABILITIES, ctx=ctx):
+            if is_routine_banned_capability(action):
                 raise PermissionError(
                     f"Security Guardrail: Capability '{action}' in node '{nid}' is restricted and cannot be invoked by a declarative routine."
                 )
-            if clean_mode == "ask" and not is_read_only_safe_capability(action, extra_allowed=READ_ONLY_MODE_ALLOWED_CAPABILITIES):
+            if clean_mode == "ask" and not is_read_only_safe_capability(action):
                 raise PermissionError(
                     f"Security Guardrail: Mutating capability '{action}' in node '{nid}' is not permitted in read-only '{clean_mode}' mode."
                 )

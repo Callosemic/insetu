@@ -2,9 +2,8 @@
 import unittest
 from unittest.mock import patch
 
-from insetu.core.agent import orchestrator
 from insetu.core.mcp import engine_mcp
-from insetu.core.sdk import get_registered_capabilities
+from insetu.core.sdk import get_registered_capabilities, is_machine_callable, is_routine_banned_capability
 import insetu.extensions.dev.engine_dev  # noqa: F401  (registers dev.exec)
 
 CAPABILITY = "dev.exec"
@@ -16,7 +15,7 @@ class TestDevExecExposure(unittest.TestCase):
     def test_hidden_from_mcp(self):
         spec = get_registered_capabilities().get(CAPABILITY)
         self.assertIsNotNone(spec, f"{CAPABILITY} is not registered")
-        self.assertIs(spec.get("mcp_expose"), False)
+        self.assertFalse(is_machine_callable(CAPABILITY))
         ctx = type("Ctx", (), {"workspace_id": "default"})()
         with patch.object(engine_mcp, "list_available_routines", return_value=[]):
             names = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
@@ -28,7 +27,7 @@ class TestDevExecExposure(unittest.TestCase):
         self.assertEqual(reply["error"]["code"], -32601)
 
     def test_banned_in_routines(self):
-        self.assertIn(CAPABILITY, orchestrator.ROUTINE_BANNED_CAPABILITIES)
+        self.assertTrue(is_routine_banned_capability(CAPABILITY))
 
 
 if __name__ == "__main__":

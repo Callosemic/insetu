@@ -573,7 +573,7 @@ def api_testing_runs(ctx):
     return {"runs": [_hydrate_run_dict(ctx, r) for r in rows]}
 
 
-@testing_bp.route("run/<run_id>", methods=["GET"], risk="read", docstring="Returns detail for one test run.")
+@testing_bp.route("run/<run_id>", methods=["GET"], risk="read", audience="human", docstring="Returns detail for one test run. Human-only: it shares the capability id testing.run with starting a run.")
 def api_testing_run_detail(ctx, run_id):
     rec = get_run_record(ctx, run_id)
     if not rec:

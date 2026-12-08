@@ -13,9 +13,12 @@ import akasa.utils as akasa_utils
 import ast
 import contextlib
 import io
+from akasa.context import execution_frame
 from akasa.utils import load_config
 from akasa.workers import _init_worker_schema
 from insetu.core.sdk import (
+    is_routine_banned_capability,
+    is_machine_callable,
     InSetuExtension,
     ExtensionContext,
     get_registered_capabilities,
@@ -43,6 +46,7 @@ from insetu.core.llm.engine_llm import llm_bp
 from insetu.core.topology.engine_topology import TOPOLOGY_SCHEMA, mount_topology_volumes_dynamically
 from tests.fitness.core import FitnessState
 from tests.fitness.rules_python import BackendFitnessVisitor, check_python_files
+from tests.unit.person_entry import as_person
 
 
 class TestSdkImprovements(unittest.TestCase):
@@ -177,9 +181,10 @@ class TestSdkImprovements(unittest.TestCase):
         sync_vfs_barrier(self.workspace_id)
 
         llm_ctx = llm_bp.get_context(self.workspace_id)
-        llm_ctx.settings.update({
-            "compute_endpoints": [{"id": "anthropic_main", "driver": "anthropic", "api_key": "sk-test"}],
-        })
+        with execution_frame(workspace_id=self.workspace_id, origin="cli"):  # settings are changed by a person
+            llm_ctx.settings.update({
+                "compute_endpoints": [{"id": "anthropic_main", "driver": "anthropic", "api_key": "sk-test"}],
+            })
 
         captured_sys = []
 
@@ -226,7 +231,7 @@ class TestSdkImprovements(unittest.TestCase):
             akasa.vfs.mount_volume("default", "vfs", "alpha", repo_dir.as_posix())
             _force_scan(workspace_id="default")
 
-            app = _Flask(__name__)
+            app = as_person(_Flask(__name__))
             app.register_blueprint(_fs_bp.bp)
 
             with app.test_client() as client:
@@ -243,9 +248,8 @@ class TestSdkImprovements(unittest.TestCase):
 
                 # Verify fs.download_zip is mcp_expose=False, routine-banned, and enforces file-count / byte caps
                 import insetu.core.fs.engine_fs as _engine_fs
-                from insetu.core.agent.orchestrator import ROUTINE_BANNED_CAPABILITIES as _BANNED_CAPS
-                self.assertIs(get_registered_capabilities()["fs.download_zip"].get("mcp_expose"), False)
-                self.assertIn("fs.download_zip", _BANNED_CAPS)
+                self.assertFalse(is_machine_callable("fs.download_zip"))
+                self.assertTrue(is_routine_banned_capability("fs.download_zip"))
 
                 with patch.object(_engine_fs, "MAX_ZIP_FILE_COUNT", 2):
                     over_count = client.post(
@@ -362,6 +366,9 @@ class TestSdkImprovements(unittest.TestCase):
 
     def test_llm_and_bridge_capability_dispatch(self):
         """ctx.call('llm.complete') aggregates inference and ctx.call('bridge.sync') executes VFS patches in-process."""
+        person = execution_frame(workspace_id=self.workspace_id, origin="cli")  # a person drives these calls
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
         apply_declarative_schema("bridge", BRIDGE_SCHEMA, self.workspace_id)
         apply_declarative_schema("topology", TOPOLOGY_SCHEMA, self.workspace_id)
 

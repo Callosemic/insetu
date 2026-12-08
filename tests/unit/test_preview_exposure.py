@@ -14,8 +14,7 @@ import akasa
 import akasa.utils as akasa_utils
 from akasa.vfs import mount_volume
 import insetu.core.attestations as _attestations
-from insetu.core.agent import orchestrator
-from insetu.core.sdk import execution_frame, get_registered_capabilities
+from insetu.core.sdk import execution_frame, get_registered_capabilities, is_routine_banned_capability
 from insetu.core.system.security_io import approve_command, is_command_approved
 from insetu.extensions.preview import engine_preview
 from insetu.extensions.preview.engine_preview import (
@@ -56,6 +55,10 @@ class _PreviewCase(unittest.TestCase):
         mount_volume("default", "vfs", "", self.ws_root.as_posix())
         mount_volume("default", "vfs", "demo_app", self.repo_path.as_posix())
         self.ctx = preview_bp.get_context("default")
+        # These tests act as the person at the command line: starting a preview with settings changes them.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
 
     def tearDown(self):
         cleanup_all_preview_servers()
@@ -226,7 +229,7 @@ class TestCustomCommandApproval(_PreviewCase):
             with self.subTest(capability=name):
                 self.assertIsNotNone(caps.get(name), f"{name} is not registered")
                 self.assertIs(caps[name].get("mcp_expose"), False)
-                self.assertIn(name, orchestrator.ROUTINE_BANNED_CAPABILITIES)
+                self.assertTrue(is_routine_banned_capability(name), name)
 
 
 class TestServerHardening(_PreviewCase):

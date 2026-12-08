@@ -23,6 +23,9 @@ from insetu.core.sdk import (
     is_command_approved,
     is_port_listening as _is_port_listening,
     is_subpath,
+    origin_may,
+    start_thread,
+    start_timer,
 )
 
 PREVIEW_SETTINGS_SCHEMA = [
@@ -550,6 +553,10 @@ def _get_repo_status_snapshot(ctx, repo_dir: str) -> Dict[str, Any]:
         "tailscale_https": tailscale_https,
         "logs": recent_logs[-50:]
     }
+# What a machine's start may change for its own run; bind host, CORS and Tailscale widen who can reach the server.
+_RUN_ONLY_OVERRIDES = frozenset({"server_mode", "serve_dir", "port", "entry_target"})
+
+
 def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = None, lan_lease: Optional[str] = None) -> Dict[str, Any]:
     """
     Starts or restarts a repository's server. It binds loopback unless lan_lease names a duration in
@@ -571,10 +578,15 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
         if k in overrides and overrides[k] is not None:
             settings_to_persist[k] = overrides[k]
 
-    if settings_to_persist:
+    kept = bool(settings_to_persist) and origin_may("write_configuration", f"keep preview settings for {repo_dir}")
+    if kept:
         ctx.settings.update(settings_to_persist, repo=repo_dir)
+    elif set(settings_to_persist) - _RUN_ONLY_OVERRIDES:  # exposure stays a person's setting, even for one run
+        raise PermissionError(f"Only a person may change {sorted(set(settings_to_persist) - _RUN_ONLY_OVERRIDES)} for '{repo_dir}'.")
 
-    cfg = ctx.settings.get_all(repo=repo_dir)
+    cfg = {**ctx.settings.get_all(repo=repo_dir), **settings_to_persist}  # a machine's overrides apply to this run only
+    if settings_to_persist and not kept:  # and a person's saved exposure does not follow them
+        cfg.update(tailscale_https=False, static_cors=False)
     configured_mode = cfg.get("server_mode") or "auto"
     serve_dir = cfg.get("serve_dir") or "."
     port = int(cfg.get("port") or 0)
@@ -610,7 +622,8 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
     # Allocate sticky port if unconfigured (0) and persist back to repo.settings.json
     if port <= 0:
         port = _allocate_free_port(ctx, repo_dir, bind_host=bind_host)
-        ctx.settings.set("port", port, repo=repo_dir)
+        if origin_may("write_configuration", f"keep preview port for {repo_dir}"):  # a machine's start isn't kept
+            ctx.settings.set("port", port, repo=repo_dir)
 
     lease_digest = _lease_digest(effective_mode, entry_target, serve_dir, port)
     if standing_lease and standing_lease.get("digest") != lease_digest:
@@ -632,7 +645,7 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
     # If an external process is already listening on this port, adopt it without colliding
     if _is_port_listening(port):
         snapshot = _get_repo_status_snapshot(ctx, repo_dir)
-        snapshot["status"] = "external"
+        snapshot.update(status="external", port=port)  # a machine's port is not saved, so the snapshot would report the saved one
         return snapshot
 
     access_token = secrets.token_urlsafe(18) if effective_mode == "marimo" else None
@@ -687,8 +700,7 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
             except Exception:
                 pass
 
-    reader_thread = threading.Thread(target=_stream_logs, args=(proc, log_deque, access_token), daemon=True)
-    reader_thread.start()
+    reader_thread = start_thread(_stream_logs, args=(proc, log_deque, access_token))
 
     entry = {
         "proc": proc,
@@ -710,10 +722,9 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
             "timer": None,
         }
         if until:
-            timer = threading.Timer(max(0.0, float(until) - time.time()), _expire_lan_lease, args=(ctx.workspace_id, repo_dir, entry))
-            timer.daemon = True
-            lease["timer"] = timer
-            timer.start()
+            # Runs as the grantor until the lanes plan gives timers 'scheduled' (#93).
+            lease["timer"] = start_timer(max(0.0, float(until) - time.time()), _expire_lan_lease,
+                                         args=(ctx.workspace_id, repo_dir, entry))
         entry["lan_lease"] = lease
     with _REGISTRY_LOCK:
         _PROCESS_REGISTRY[key] = entry

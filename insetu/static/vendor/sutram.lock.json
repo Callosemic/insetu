@@ -2,7 +2,7 @@
   "sutram": {
     "repo": "https://github.com/Callosemic/sutram",
     "version": "2.15.0",
-    "commit": "3320cb6715b766820c9dd0ba32e575f180c34c03",
+    "commit": "e8a99d773a3545712942678e89e382f85b57a0e4",
     "dirty": false,
     "source": "sibling",
     "minified": true,

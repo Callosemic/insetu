@@ -4,6 +4,7 @@ import sys
 import json
 import shutil
 import getpass
+import contextvars
 import threading
 import subprocess
 import urllib.request
@@ -408,7 +409,9 @@ def launch_gui(cwd):
         print(f"Attaching GUI to active inSetu daemon on http://127.0.0.1:{port}...")
     else:
         print(f"No active daemon detected. Booting embedded server on port {port}...")
-        server_thread = threading.Thread(target=_run_app, daemon=True)
+        # The embedded server is the daemon, not the person at the command line: it starts clean, boots as
+        # 'system', and its requests take their origin from the token gate.
+        server_thread = threading.Thread(target=contextvars.Context().run, args=(_run_app,), daemon=True)
         server_thread.start()
 
     title = cfg.get("instance_title", "inSetu Workbench")

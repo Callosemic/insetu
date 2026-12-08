@@ -10,6 +10,7 @@ import secrets
 import importlib.util
 import time
 import zipfile
+import contextvars
 import threading
 from datetime import datetime
 from flask import Flask, request, jsonify, send_file, render_template_string, redirect
@@ -856,7 +857,7 @@ def system_reboot():
         cli_script = os.path.abspath(sys.argv[0])
         os.execv(python_exe, [python_exe, cli_script] + sys.argv[1:])
 
-    threading.Thread(target=restart, daemon=True).start()
+    threading.Thread(target=contextvars.copy_context().run, args=(restart,), daemon=True).start()
     return jsonify({"status": "success", "message": "Rebooting..."})
 
 def run_recovery_app():

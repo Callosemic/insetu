@@ -78,6 +78,7 @@ Split button primitive for collapsed `kind: 'variant-set'` entries. The main but
 ### `<sutram-generic-settings>`
 Dynamically generates form controls from backend JSON schemas.
 *   **Methods:** `this.shadowRoot.querySelector('sutram-generic-settings').openModal(extName: String, schema: Array, formData: Object)`
+*   **Action fields** (`type: "action"`): pressing one dispatches `sutram-settings-action` with `{extName, field, resolve, reject}`; insetu's handler (`ui_settings_actions.js`) posts to `field.endpoint`. `intent: "danger"` asks first with `field.confirm` (a declined confirmation resolves `{status: "cancelled"}` and sends nothing); `reveal: true` copies the reply's `value` to the clipboard and never renders it. An event without `detail` or `field` is ignored.
 
 ## V. Layout & Container Primitives
 

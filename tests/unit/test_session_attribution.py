@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from akasa.context import execution_frame
 
 from flask import Flask
 import akasa.auth as akasa_auth
@@ -92,6 +93,10 @@ class TestSessionAttribution(unittest.TestCase):
         apply_declarative_schema("agent", AGENT_SCHEMA, "default")
         mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
 
+        # These tests act as the person at the command line (Origins and Authority): settings and jobs need an origin.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
         llm_ctx = llm_bp.get_context("default")
         llm_ctx.settings.update({
             "compute_endpoints": [{"id": "anthropic_main", "driver": "anthropic", "api_key": "sk-test"}],
@@ -655,7 +660,7 @@ class TestSessionAttribution(unittest.TestCase):
             clean_env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", "AKASA_MASTER_KEY_PATH")}
             with patch.dict(os.environ, {**clean_env, "AKASA_TEST_MODE": "1"}, clear=True), \
                  patch.object(akasa_context, "_in_test_sandbox", False), \
-                 patch.object(akasa_auth, "get_daemon_cwd", return_value=tmp_root.as_posix()):
+                 patch("akasa.state.get_daemon_cwd", return_value=tmp_root.as_posix()):
                 resolved = akasa_auth._resolve_global_key_path(".insetu")
                 self.assertEqual(resolved, tmp_root / ".insetu" / "master_key.txt")
 

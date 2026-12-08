@@ -9,9 +9,8 @@ from unittest.mock import patch
 
 import akasa
 import akasa.utils as akasa_utils
-from insetu.core.agent import orchestrator
 from insetu.core.mcp import engine_mcp
-from insetu.core.sdk import execution_frame, get_registered_capabilities
+from insetu.core.sdk import execution_frame, get_registered_capabilities, is_read_only_safe_capability, is_routine_banned_capability
 from insetu.core.system.security_io import approve_command, is_command_approved
 from insetu.core.testing.engine_testing import RunPayload
 
@@ -77,8 +76,8 @@ class TestApprovalStaysHuman(unittest.TestCase):
         self.assertEqual(reply["error"]["code"], -32601)
 
     def test_routines_cannot_approve_and_ask_mode_cannot_run_tests(self):
-        self.assertIn(APPROVE_CAPABILITY, orchestrator.ROUTINE_BANNED_CAPABILITIES)
-        self.assertNotIn("testing.run", orchestrator.READ_ONLY_MODE_ALLOWED_CAPABILITIES)
+        self.assertTrue(is_routine_banned_capability(APPROVE_CAPABILITY), APPROVE_CAPABILITY)
+        self.assertFalse(is_read_only_safe_capability("testing.run"))
 
 
 if __name__ == "__main__":

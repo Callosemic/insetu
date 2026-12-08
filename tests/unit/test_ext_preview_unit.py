@@ -54,6 +54,10 @@ class TestExtPreviewUnit(unittest.TestCase):
         mount_volume("default", "vfs", "", self.ws_root.as_posix())
         mount_volume("default", "vfs", "demo_app", self.repo_path.as_posix())
         self.ctx = preview_bp.get_context("default")
+        # These tests act as the person at the command line: starting a preview with settings changes them.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
 
     def tearDown(self):
         cleanup_all_preview_servers()

@@ -8,7 +8,8 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Tuple
 from insetu.core.sdk import (
-    CORE_MODULES_TUPLE, AkasaURI, BoundedCache, CycleError, DefaultVFSDriver, MemoryVFSTransaction, SettingsManager, VFSTransaction,
+    CORE_MODULES_TUPLE, AkasaURI, BoundedCache, CycleError, DefaultVFSDriver, MemoryVFSTransaction, SECRET_VAULT_LOCK, SettingsManager,
+    VFSTransaction,
     get_registered_cache_stats,
     allocate_ephemeral_port, atomic_write_bytes, atomic_write_text, build_tree_dict, can_bind_port,
     compute_vfs_sha256, decrypt_secret, encrypt_secret, ensure_master_key_on_disk, evict_vfs_cache,
@@ -19,7 +20,7 @@ from insetu.core.sdk import (
     get_tenant_control_dir, get_workspace_physics, has_pending_vfs_write, heal_daemon_config_files,
     hooks, interpolate_template_variables, is_core_module, is_extension_enabled, is_port_listening,
     is_subpath, load_config, load_json_config, lookup_vfs_ancestor, mount_volume, parse_uri,
-    reclaim_process_memory, record_vfs_ancestor, register_driver, resolve_active_tenant,
+    reclaim_process_memory, record_vfs_ancestor, register_driver, require_origin_permission, resolve_active_tenant,
     resolve_dag_wavefronts, resolve_physical_path as _vfs_resolve_physical_path,
     resolve_physical_path, resolve_system_artifact_path, rotate_master_key, save_json_config,
     set_daemon_cwd, set_mount_authorizer, set_tenant_resolver, slugify, sniff_tenant_id,
@@ -1479,16 +1480,18 @@ def set_repeater_secret(
     legacy_key = f"endpoint_key__{item_id}" if (ext_name == "llm" and subfield_id == "api_key") else None
 
     sec_path = Path(get_tenant_control_dir(target_wid)) / "secrets.json"
-    raw = load_json_config(sec_path.as_posix(), {})
-    ext_sec = raw.setdefault(ext_name, {})
-    clean_val = (plain_secret or "").strip()
-    if clean_val:
-        enc = encrypt_secret(clean_val)
-        ext_sec[canonical_key] = enc
-        if legacy_key:
-            ext_sec[legacy_key] = enc
-    else:
-        ext_sec.pop(canonical_key, None)
-        if legacy_key:
-            ext_sec.pop(legacy_key, None)
-    save_json_config(sec_path.as_posix(), raw, workspace_id=target_wid)
+    require_origin_permission("write_secret", f"write a {ext_name} secret")  # before encrypting, which can create the key
+    with SECRET_VAULT_LOCK:  # akasa's lock: a key rotation never re-encrypts a vault mid-write
+        raw = load_json_config(sec_path.as_posix(), {})
+        ext_sec = raw.setdefault(ext_name, {})
+        clean_val = (plain_secret or "").strip()
+        if clean_val:
+            enc = encrypt_secret(clean_val)
+            ext_sec[canonical_key] = enc
+            if legacy_key:
+                ext_sec[legacy_key] = enc
+        else:
+            ext_sec.pop(canonical_key, None)
+            if legacy_key:
+                ext_sec.pop(legacy_key, None)
+        save_json_config(sec_path.as_posix(), raw, workspace_id=target_wid)

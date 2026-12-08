@@ -14,11 +14,11 @@ from akasa.db import apply_declarative_schema
 from akasa.utils import load_config
 from akasa.workers import _init_worker_schema
 import insetu.core.protected_changes as protected_changes
-from insetu.core.agent import orchestrator
 from insetu.core.bridge.bridge_vfs import PROTECTED_CONFIRMATION_FLAG, execute_bridge_sync
 from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
 from insetu.core.fs.engine_fs import fs_bp
 from insetu.core.sdk import (
+    is_routine_banned_capability,
     execute_confirmed_protected_write,
     execute_vfs_delete,
     execute_vfs_move,
@@ -126,7 +126,7 @@ class TestProposals(_ProtectedCase):
             self.assertEqual(execute_vfs_delete("default", CLI_URI)[1], 403)
         self.assertEqual(self._cli_text(), ORIGINAL)
         [change] = protected_changes.list_pending()
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             _body, status = protected_changes.confirm(change["id"], "delete")
         self.assertEqual(status, 200)
         sync_vfs_barrier("default")
@@ -153,7 +153,7 @@ class TestConfirmation(_ProtectedCase):
 
     def test_a_person_confirms_exactly_what_they_reviewed(self):
         change_id = self._propose()
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             _body, status = protected_changes.confirm(change_id, protected_changes.content_hash("SOMETHING ELSE\n"))
             self.assertEqual(status, 409)
             self.assertEqual(self._cli_text(), ORIGINAL)
@@ -175,14 +175,14 @@ class TestConfirmation(_ProtectedCase):
         for cap_id in ("system.protected.confirm", "system.protected.discard"):
             with self.subTest(capability=cap_id):
                 self.assertIs(self.caps[cap_id]["mcp_expose"], False)
-                self.assertIn(cap_id, orchestrator.ROUTINE_BANNED_CAPABILITIES)
+                self.assertTrue(is_routine_banned_capability(cap_id), cap_id)
 
     def test_a_change_to_a_file_that_moved_on_is_refused(self):
         change_id = self._propose()
         execute_confirmed_protected_write("default", CLI_URI, "NEWER = True\n")
         [change] = protected_changes.list_pending()
         self.assertTrue(change["stale"])
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             self.assertEqual(protected_changes.confirm(change_id, change["result_hash"])[1], 409)
             self.assertEqual(protected_changes.discard(change_id)[1], 200)
         self.assertEqual(self._cli_text(), "NEWER = True\n")
@@ -202,7 +202,7 @@ class TestWritersSeeTheHold(_ProtectedCase):
             body, status = self._fs_save(CHANGED)
         self.assertEqual((body["status"], status), ("pending_confirmation", 202))
         self.assertEqual(self._cli_text(), ORIGINAL)
-        with execution_frame(transport="HTTP"):
+        with execution_frame(transport="HTTP", origin="ui"):
             body, status = self._fs_save(BROKEN)
             self.assertEqual(status, 422, body)
             self.assertIn("smoke test failed", body["error"])

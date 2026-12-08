@@ -10,7 +10,6 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from insetu.core.agent.orchestrator import ROUTINE_BANNED_CAPABILITIES
 from insetu.core.agent.routine_loader import load_routine_definition
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
 from insetu.core.sdk import is_routine_banned_capability
@@ -79,7 +78,15 @@ def _check_exec_response_field_refs(ctx, routine: Dict[str, Any]) -> List[Dict[s
             continue
         nid = str(n.get("id") or "").strip()
         cap_name = str(n.get("capability") or n.get("action") or "").strip()
-        if cap_name and is_routine_banned_capability(cap_name, extra_banned=ROUTINE_BANNED_CAPABILITIES, ctx=ctx):
+        if cap_name and cap_name not in cap_registry:
+            findings.append(_finding(
+                "error",
+                "unknown_capability",
+                nid,
+                None,
+                f"Capability '{cap_name}' is not registered: check its name, or enable the extension that provides it.",
+            ))
+        elif cap_name and is_routine_banned_capability(cap_name):
             findings.append(_finding(
                 "error",
                 "restricted_capability",

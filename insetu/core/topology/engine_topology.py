@@ -4,6 +4,7 @@ import time
 import uuid
 import json
 import fnmatch
+import contextvars
 import threading
 import traceback
 import queue
@@ -19,6 +20,11 @@ from insetu.core.sdk import (
     hooks,
     set_workspace_router,
     thread_safe_cache,
+    execution_frame,
+    get_current_baggage,
+    get_current_origin,
+    origin_class,
+    start_timer,
 )
 from insetu.core.directives import get_directives
 from insetu.core.languages import (
@@ -89,7 +95,8 @@ TOPOLOGY_SCHEMA = {
         "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
         "filepath": "TEXT",
         "mutation_type": "TEXT",
-        "timestamp": "REAL"
+        "timestamp": "REAL",
+        "origin_class": "TEXT DEFAULT ''",  # whose write: each resolve job takes only its own writers' rows
     }
 }
 topology_bp = InSetuExtension(
@@ -451,47 +458,65 @@ def _topology_slew_limiter_loop():
             while not _TOPOLOGY_RAM_QUEUE.empty():
                 pending.append(_TOPOLOGY_RAM_QUEUE.get_nowait())
 
-            # Group by workspace
-            ws_groups = {}
-            for ws_id, ev in pending:
-                if ws_id not in ws_groups:
-                    ws_groups[ws_id] = []
-                ws_groups[ws_id].append(ev)
+            # This loop serves every writer, so it holds no origin of its own: each run of one writer's events, in
+            # the order they came, is folded and resolved under that writer's origin.
             active_ws_ids = set(get_all_workspace_ids())
-            for ws_id, events in ws_groups.items():
+            for ws_id, origin, baggage, events in _writer_runs(pending):
                 if (ws_id or "default") not in active_ws_ids:
                     continue
                 folded = fold_vfs_events(events)
                 if not folded:
                     continue
-
-                # Bulk commit to SQLite
-                try:
-                    conn = get_connection("topology", workspace_id=ws_id)
-                    now = time.time()
-                    conn.executemany(
-                        "INSERT INTO topology_event_buffer (filepath, mutation_type, timestamp) VALUES (?, ?, ?)",
-                        [(ev.get('filepath'), ev.get('operation', 'save'), now) for ev in folded]
-                    )
-                    conn.commit()
-                except Exception as e:
-                    print(f"⚠️ [Topology Slew] Bulk DB insert failed for {ws_id}: {e}")
-                    try:
-                        hooks.emit_background('system_error', source="Topology:Slew_Insert", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=f"Workspace: {ws_id}, Events: {len(folded)}", workspace_id=ws_id)
-                    except Exception: pass
-                # Trigger macro-resolution worker FIRST (as a silent background task)
-                job_id = f"tpl_res_{ws_id}"
-                topology_bp.get_context(ws_id).jobs.submit("resolve_topology_task", coalesce=True, job_category="system_background", job_id=job_id)
-
-                # Guardrail: Delay the SSE broadcast by 250ms to ensure the worker has finished updating 
-                # the SQLite ledger. Otherwise, the UI fetches a stale manifest and flashes the cards.
-                if sse_bus:
-                    threading.Timer(0.25, lambda w=ws_id, f=folded: sse_bus.emit_sse('vfs_mutated', {"mutations": f, "workspace_id": w})).start()
+                with execution_frame(workspace_id=ws_id, origin=origin, baggage=baggage):
+                    _resolve_folded_events(ws_id, origin, folded)
         except Exception as e:
             print(f"⚠️ [Topology Slew] Worker loop error: {e}")
             try:
-                hooks.emit_background('system_error', source="Topology:Slew_Loop", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload="", workspace_id="default")
+                with execution_frame(workspace_id="default", origin="system"):  # the loop reports its own failure
+                    hooks.emit_background('system_error', source="Topology:Slew_Loop", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload="", workspace_id="default")
             except Exception: pass
+
+
+def _writer_runs(pending):
+    """Splits queued (workspace, origin, baggage, event) items by workspace, then into runs of one writer (origin and
+    baggage) in the order they came, so another workspace's events never split a run."""
+    by_ws = {}
+    for ws_id, origin, baggage, ev in pending:
+        runs = by_ws.setdefault(ws_id, [])
+        if runs and runs[-1][1] == origin and runs[-1][2] == baggage:
+            runs[-1][3].append(ev)
+        else:
+            runs.append((ws_id, origin, baggage, [ev]))
+    return [run for runs in by_ws.values() for run in runs]
+
+
+def _resolve_folded_events(ws_id, origin, folded):
+    """Records one writer's folded mutations and starts the resolution job under that writer's origin."""
+    # Bulk commit to SQLite
+    try:
+        conn = get_connection("topology", workspace_id=ws_id)
+        now = time.time()
+        conn.executemany(
+            "INSERT INTO topology_event_buffer (filepath, mutation_type, timestamp, origin_class) VALUES (?, ?, ?, ?)",
+            [(ev.get('filepath'), ev.get('operation', 'save'), now, origin_class(origin)) for ev in folded]
+        )
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ [Topology Slew] Bulk DB insert failed for {ws_id}: {e}")
+        try:
+            hooks.emit_background('system_error', source="Topology:Slew_Insert", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=f"Workspace: {ws_id}, Events: {len(folded)}", workspace_id=ws_id)
+        except Exception: pass
+    # Trigger macro-resolution worker FIRST (as a silent background task); one job per origin class,
+    # since a machine's request never joins a person's job.
+    job_id = f"tpl_res_{ws_id}_{origin_class(origin)}"
+    topology_bp.get_context(ws_id).jobs.submit("resolve_topology_task", coalesce=True, job_category="system_background", job_id=job_id)
+
+    # Guardrail: Delay the SSE broadcast by 250ms to ensure the worker has finished updating 
+    # the SQLite ledger. Otherwise, the UI fetches a stale manifest and flashes the cards.
+    if sse_bus:
+        start_timer(0.25, sse_bus.emit_sse, args=('vfs_mutated', {"mutations": folded, "workspace_id": ws_id}))
+
+
 @topology_bp.on('vfs_mutated', priority=90)
 def broadcast_cross_workspace_mutations(mutations=None, workspace_id=None, **kwargs):
     """
@@ -561,9 +586,11 @@ def buffer_topology_events(mutations=None, workspace_id=None, **kwargs):
     and buffers them in RAM to absorb I/O storms before hitting SQLite.
     """
     global _TOPOLOGY_SLEW_THREAD
-    if _TOPOLOGY_SLEW_THREAD is None or not _TOPOLOGY_SLEW_THREAD.is_alive():
-        _TOPOLOGY_SLEW_THREAD = threading.Thread(target=_topology_slew_limiter_loop, daemon=True)
-        _TOPOLOGY_SLEW_THREAD.start()
+    with _BUFFER_LOCKS_GUARD:  # two first events at once start one loop
+        if _TOPOLOGY_SLEW_THREAD is None or not _TOPOLOGY_SLEW_THREAD.is_alive():
+            # A loop serving every writer starts with a clean context; each queued item carries its writer's origin.
+            _TOPOLOGY_SLEW_THREAD = threading.Thread(target=contextvars.Context().run, args=(_topology_slew_limiter_loop,), daemon=True)
+            _TOPOLOGY_SLEW_THREAD.start()
 
     if not mutations:
         return
@@ -585,7 +612,7 @@ def buffer_topology_events(mutations=None, workspace_id=None, **kwargs):
             norm_path += '/'
 
         op = m.get("operation", "save")
-        _TOPOLOGY_RAM_QUEUE.put_nowait((workspace_id, {"filepath": norm_path, "operation": op}))
+        _TOPOLOGY_RAM_QUEUE.put_nowait((workspace_id, get_current_origin(), get_current_baggage(), {"filepath": norm_path, "operation": op}))
 def _reconcile_repo_ledger_with_sieve(conn, workspace_id: Optional[str], repo_dir: str, repo_cfg: dict, live_cfg: dict) -> Tuple[int, List[str]]:
     """
     Reconciles a repository's topology_ledger rows against get_valid_workspace_files() when
@@ -727,12 +754,35 @@ def _git_ignored_paths(repo_path, rel_paths, repo_cfg, live_cfg):
     return {p for p in (res.stdout or "").split("\0") if p}
 
 
-def resolve_topology_buffer(workspace_id):
-    """Processes any pending events in topology_event_buffer, updates topology_ledger, and emits topology_resolved."""
+def _on_disk(vfs_uri: str, workspace_id: str) -> bool:
+    """Whether the file a ledger row names exists on disk now."""
+    try:
+        physical = resolve_physical_path(vfs_uri, workspace_id)
+    except Exception:
+        return False
+    return bool(physical) and os.path.exists(physical)
+
+
+_BUFFER_LOCKS: Dict[str, threading.Lock] = {}
+_BUFFER_LOCKS_GUARD = threading.Lock()
+
+
+def resolve_topology_buffer(workspace_id, writer_class: Optional[str] = None):
+    """Processes pending events in topology_event_buffer (only writer_class's rows when given; rows from before the
+    column existed count as a machine's), updates topology_ledger, and emits topology_resolved. One at a time per workspace."""
+    with _BUFFER_LOCKS_GUARD:
+        lock = _BUFFER_LOCKS.setdefault(workspace_id, threading.Lock())
+    with lock:
+        return _resolve_topology_buffer_locked(workspace_id, writer_class)
+
+
+def _resolve_topology_buffer_locked(workspace_id, writer_class):
     _ensure_sieve_reconciled(workspace_id)
     ctx = topology_bp.get_context(workspace_id)
     conn = ctx.db
-    events = conn.execute("SELECT id, filepath, mutation_type FROM topology_event_buffer ORDER BY timestamp ASC").fetchall()
+    where = "" if writer_class is None else " WHERE origin_class = ? OR (? = 'machine' AND COALESCE(origin_class, '') = '')"
+    events = conn.execute(f"SELECT id, filepath, mutation_type FROM topology_event_buffer{where} ORDER BY timestamp ASC",
+                          () if writer_class is None else (writer_class, writer_class)).fetchall()
     if not events:
         return []
 
@@ -840,13 +890,14 @@ def resolve_topology_buffer(workspace_id):
         if op in ("delete", "deleted", "remove", "removed"):
             dirty_repos.add(repo_dir)
 
-            # Query the ledger before deletion to perfectly identify all affected structural buckets
+            # Query the ledger before deletion to identify the affected buckets. The ledger follows the disk: a file
+            # written again since (a later save that another writer's job resolved first) is not evicted.
             if raw_fp.endswith('/'):
-                affected = conn.execute("SELECT bucket_id FROM topology_ledger WHERE filepath = ? OR filepath LIKE ?", (filepath, filepath + "/%")).fetchall()
-                conn.execute("DELETE FROM topology_ledger WHERE filepath = ? OR filepath LIKE ?", (filepath, filepath + "/%"))
+                rows = conn.execute("SELECT filepath, bucket_id FROM topology_ledger WHERE filepath = ? OR filepath LIKE ?", (filepath, filepath + "/%")).fetchall()
             else:
-                affected = conn.execute("SELECT bucket_id FROM topology_ledger WHERE filepath = ?", (filepath,)).fetchall()
-                conn.execute("DELETE FROM topology_ledger WHERE filepath = ?", (filepath,))
+                rows = conn.execute("SELECT filepath, bucket_id FROM topology_ledger WHERE filepath = ?", (filepath,)).fetchall()
+            affected = [r for r in rows if not _on_disk(r["filepath"], workspace_id)]
+            conn.executemany("DELETE FROM topology_ledger WHERE filepath = ?", [(r["filepath"],) for r in affected])
 
             for row in affected:
                 dirty_buckets.add(f"{repo_dir}::{row['bucket_id']}")
@@ -994,7 +1045,7 @@ def _background_resolve_topology(ctx, job_id: Optional[str] = None):
     total_resolved = 0
     while True:
         ctx.jobs.update_progress("Resolving physical topology boundaries...")
-        events = resolve_topology_buffer(ctx.workspace_id)
+        events = resolve_topology_buffer(ctx.workspace_id, writer_class=origin_class(get_current_origin()))
         if not events:
             break
         total_resolved += len(events)

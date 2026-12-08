@@ -38,6 +38,7 @@ from insetu.core.testing.runner import (
 )
 from insetu.core.topology.engine_topology import TOPOLOGY_SCHEMA, force_topology_scan, mount_topology_volumes_dynamically
 from tests.fitness.rules_python import check_pytest_discovery_mandate, check_single_test_runner_mandate
+from tests.unit.person_entry import as_person
 
 
 @pytest.fixture
@@ -116,7 +117,7 @@ def testing_workspace_two_repos(tmp_path):
 
 @pytest.fixture
 def testing_client(testing_workspace):
-    app = Flask(__name__)
+    app = as_person(Flask(__name__))
     app.register_blueprint(testing_bp.bp)
     return app.test_client()
 
@@ -1356,7 +1357,7 @@ def test_handoff_includes_finished_session_runs_with_watermark_on_send(testing_w
     test_ctx = testing_bp.get_context("default")
     _settle_create(agent_ctx, "ses_h", "Handoff Test")
     with patch.object(agent_ctx.jobs, "submit", return_value="j1"):
-        app_ag = Flask(__name__)
+        app_ag = as_person(Flask(__name__))
         app_ag.register_blueprint(_agent_bp.bp)
         p_resp = app_ag.test_client().post("/api/default/agent/prompt", json={"session_id": "ses_h", "prompt": "fix it", "mode": "code"})
     assert p_resp.status_code == 202
