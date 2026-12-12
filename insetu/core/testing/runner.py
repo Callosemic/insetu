@@ -346,8 +346,18 @@ def mark_expected_failures(current_result: Dict[str, Any], expected_failures: Li
     }
 
 
-def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, Any]] = None, max_failures: int = 35) -> str:
-    """Renders a copy-ready text summary for a model, capped at max_failures."""
+def _trim_failure_message(message: str, max_lines: int = 12, max_chars: int = 2000) -> str:
+    """Keeps a failure message's first lines and marks the trim; the full text stays in the run's log."""
+    lines = message.splitlines()
+    if len(lines) > max_lines:
+        return "\n".join(lines[:max_lines]) + f"\n    [message trimmed: {len(lines) - max_lines} more lines in the log]"
+    if len(message) > max_chars:
+        return message[:max_chars] + " [message trimmed: full text in the log]"
+    return message
+
+
+def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, Any]] = None) -> str:
+    """Renders a copy-ready text summary for a model: every failure, each message trimmed to its first lines."""
     res = run_record.get("result") or {}
     failures = list(res.get("failures") or [])
     lines = [
@@ -359,12 +369,8 @@ def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, A
             f"Comparison: +{len(comparison.get('newly_failing', []))} newly failing, "
             f"{len(comparison.get('fixed', []))} fixed, {len(comparison.get('still_failing', []))} still failing"
         )
-    shown = failures[:max_failures]
-    for item in shown:
-        lines.append(f"- {item.get('test_id', 'test')}: {item.get('message', '')}")
-    omitted = len(failures) - len(shown)
-    if omitted > 0:
-        lines.append(f"... and {omitted} more failure(s) omitted.")
+    for item in failures:
+        lines.append(f"- {item.get('test_id', 'test')}: {_trim_failure_message(str(item.get('message') or ''))}")
     if run_record.get("log_path"):
         lines.append(f"Log: {run_record['log_path']}")
     return "\n".join(lines)

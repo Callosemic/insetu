@@ -1,6 +1,7 @@
 ---
 id: diff_audit
 title: Pre-Commit Diff Audit
+default_epistemic_mode: audit
 domain: Version Control
 description: Compiles fresh Git diffs, audits each dirty diff bucket in parallel, and synthesizes a unified pre-commit review and Conventional Commit message.
 slash_command: /audit
@@ -22,13 +23,15 @@ nodes:
   - id: audit_bucket
     type: llm
     tier: fast
+    carries_step_mode: false
     parents:
       - list_buckets
     order: 30
     map_over: "{{ nodes.list_buckets.buckets }}"
   - id: synthesize_audit_report
     type: llm
-    tier: thinking
+    tier: frontier
+    carries_step_mode: true
     parents:
       - audit_bucket
     order: 40

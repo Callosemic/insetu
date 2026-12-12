@@ -50,6 +50,7 @@ While `inSetu` already verifies its static AST fitness rules with synthetic nega
 ## 4. Sprint 3: Mutation Testing on the Core Reducers (mutmut, through the kit)
 
 - [ ] [S3.T1] List the pure reducers (`insetu/core/bridge/bridge_fuzzy.py`, `insetu/core/bridge/bridge_ast.py`, `insetu/core/agent/expressions.py`) as mutation targets in `pyproject.toml`, list the files tests read from the repository (`tests/parity/`, `tests/unit/js_loader.mjs`) for mutmut to copy, and run it through the kit weekly or on demand. A surviving mutant becomes a tracker ticket, not a CI failure. <!-- targets: vfs://insetu/pyproject.toml, test_contract: vfs://insetu/tests/unit/test_bridge_anchor_invariants.py -->
+- [ ] Someday (decided 2026-12-09): a routine that audits existing tests by mutation, reporting tests that never go red, so tests written before the red-run rule (orchestrator model §4.4) get the same proof after the fact.
 
 ## 5. Sprint 4: Branch Coverage Floors (Through `kiemma`)
 

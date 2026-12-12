@@ -30,18 +30,19 @@ from insetu.core.agent.expressions import (
     evaluate_when_condition,
     vault_if_oversized as _vault_if_oversized,
 )
-from insetu.core.agent.llm_contract import (
+from insetu.core.agent.handoff_contract import (
     build_paused_for_user_response,
     build_web_chat_handoff_branch,
     collect_wavefront_handoff_branches,
-    execute_llm_dag_node,
 )
+from insetu.core.agent.llm_contract import execute_llm_dag_node
 from insetu.core.agent.plan_ledger import execute_bridge_sync_and_test_gate
 from insetu.core.agent.routine_loader import (
     compile_node_wavefronts as _compile_node_wavefronts,
     is_prose_document_uri, load_routine_definition, persist_routine_response as _persist_routine_response,
     resolve_routine_mode,
 )
+from insetu.core.agent.step_state import clamp_mode_for_routine, first_open_plan_task, resolve_auto_sub_routine, resolve_step_state
 from insetu.core.llm.llm_telemetry import (
     DEFAULT_SESSION_BUDGET_STEP_USD,
     DEFAULT_SESSION_BUDGET_USD,
@@ -219,6 +220,21 @@ def _execute_declarative_routine_body(
         slice_uris=seed_readonly,
         source="user_pinned",
     )
+    hydrated_run_pins = clamp_uris_to_topology(
+        ctx.workspace_id,
+        list(extra_inputs.get("run_pinned_files") or (envelope.run_pinned_files if envelope is not None else []) or []),
+        expand_dirs=False,
+    )
+    act_t_init = first_open_plan_task(extra_inputs.get("active_plan") if isinstance(extra_inputs.get("active_plan"), dict) else envelope.active_plan)
+    act_target_set = {InSetuURI.canonicalize(str(u)) for u in ((act_t_init or {}).get("targets") or []) if u}
+    if hydrated_run_pins:
+        envelope.run_pinned_files = list(dict.fromkeys(list(envelope.run_pinned_files or []) + hydrated_run_pins))
+        for rp_uri in hydrated_run_pins:
+            if rp_uri in act_target_set:
+                envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != rp_uri]
+                envelope.apply_working_set_delta(add=[rp_uri], source="run_pin")
+            else:
+                envelope.add_reference_target(rp_uri, reason="run_pin", lens="full", source="run_pin")
     if routine_includes:
         envelope.apply_working_set_delta(add=routine_includes, source="routine_include")
 
@@ -245,6 +261,21 @@ def _execute_declarative_routine_body(
     if isinstance(extra_inputs.get("active_plan"), dict):
         envelope.active_plan = extra_inputs["active_plan"]
         envelope.active_plan_prompt_block = str(extra_inputs.get("active_plan_prompt_block") or "")
+    if _depth > 0:
+        envelope.epistemic_mode = clamp_mode_for_routine(envelope.epistemic_mode, routine)  # type: ignore[assignment]
+    else:
+        settled_mode, settled_scope = resolve_step_state(
+            mode=clean_mode,
+            routine_id=routine.get("id", routine_id),
+            routine=routine,
+            active_plan=envelope.active_plan,
+            inputs=extra_inputs,
+            has_raw_patches=has_raw_patches,
+            piggybacked_mode=envelope.piggybacked_epistemic_mode,
+            piggybacked_scope=envelope.piggybacked_scope_mode,
+        )
+        envelope.epistemic_mode = settled_mode  # type: ignore[assignment]
+        envelope.scope_mode = settled_scope  # type: ignore[assignment]
     context_nonce = extra_inputs.get("_context_nonce") or envelope.context_nonce or secrets.token_hex(4)
     secret_values = _collect_secret_values_for_scrubbing(ctx)
     is_manual_transport = (
@@ -315,7 +346,7 @@ def _execute_declarative_routine_body(
             raise RuntimeError("Agent turn cancelled by user.")
         nid = node["id"]
         cur_node_state = envelope.get_node(nid)
-        if isinstance(cur_node_state, dict) and cur_node_state.get("status") == "completed":
+        if isinstance(cur_node_state, dict) and cur_node_state.get("status") in ("completed", "refused"):
             return
         ntype = str(node.get("type", "llm")).lower()
         when_clause = node.get("when") or node.get("condition")
@@ -347,12 +378,7 @@ def _execute_declarative_routine_body(
                 if "{{" in routine_key_expr
                 else (_resolve_var_path(routine_key_expr, scope_now) or routine_key_expr)
             )
-            routine_map = node.get("routine_map") or {}
-            target_sub_routine = (
-                routine_map.get(str(resolved_key))
-                or node.get("routine")
-                or (routine_map.get("EDIT_CODE") if routine_map else None)
-            )
+            target_sub_routine = resolve_auto_sub_routine(node, envelope, str(resolved_key))
             if not target_sub_routine:
                 with context_lock:
                     _set_node_state(nid, {"status": "skipped", "reason": f"No sub-routine mapped for key '{resolved_key}'"})
@@ -389,10 +415,12 @@ def _execute_declarative_routine_body(
                     if cf not in committed_files:
                         committed_files.append(cf)
                 _set_node_state(nid, {
-                    "status": "completed",
-                    "sub_routine": target_sub_routine,
-                    "response": final_response_text,
+                    "status": "refused" if sub_res.get("refused") else "completed",
+                    "sub_routine": target_sub_routine, "response": final_response_text,
                     "transaction_id": last_transaction_id,
+                    "refused_readonly": bool(sub_res.get("refused_readonly")),
+                    "out_of_target_warnings": list(sub_res.get("out_of_target_warnings") or []),
+                    "error": sub_res.get("refusal_error") or sub_res.get("refused_readonly_error") or "",
                 })
             return
         # --- 1. EXEC NODE (Deterministic Capability Invocation via ctx.call) ---
@@ -500,11 +528,26 @@ def _execute_declarative_routine_body(
                         _run_single_dag_node(b_wave[0])
                     else:
                         ctx.jobs.map_parallel(_run_single_dag_node, b_wave)
+                refused_body = next(
+                    (
+                        envelope.get_node(bn["id"])
+                        for bn in body_nodes
+                        if isinstance(envelope.get_node(bn["id"]), dict)
+                        and envelope.get_node(bn["id"]).get("status") == "refused"
+                    ),
+                    None,
+                )
+                if refused_body is not None:
+                    loop_status = "refused"
+                    with context_lock:
+                        _set_node_state(nid, {"status": "refused", "iterations": it_idx, "error": refused_body.get("error", "")})
+                    break
                 if until_expr and evaluate_when_condition(until_expr, envelope.to_scope_dict(ctx)):
                     loop_status = "converged"
                     break
-            with context_lock:
-                _set_node_state(nid, {"status": "completed" if loop_status == "converged" else loop_status, "iterations": it_idx})
+            if loop_status != "refused":
+                with context_lock:
+                    _set_node_state(nid, {"status": "completed" if loop_status == "converged" else loop_status, "iterations": it_idx})
             record_trace_step(
                 envelope, context_lock, nid,
                 node_type="loop", status="completed",
@@ -568,7 +611,7 @@ def _execute_declarative_routine_body(
         for n in wave:
             nid = n["id"]
             n_cur = envelope.get_node(nid)
-            if isinstance(n_cur, dict) and n_cur.get("status") == "completed":
+            if isinstance(n_cur, dict) and n_cur.get("status") in ("completed", "refused"):
                 continue
             w_clause = n.get("when") or n.get("condition")
             if not evaluate_when_condition(w_clause, scope_wave):
@@ -638,9 +681,13 @@ def _execute_declarative_routine_body(
             if pre_wave_uris is not None:
                 envelope.settle_wavefront_uris(pre_wave_uris)
 
+        wave_refused = False
         for n in active_wave_nodes:
             n_state = envelope.get_node(n["id"])
             if isinstance(n_state, dict):
+                if n_state.get("status") == "refused":
+                    wave_refused = True
+                    break
                 if n_state.get("status") == "paused_for_query_hop":
                     handoff_responses.pop(n["id"], None)
                     envelope.nodes.pop(n["id"], None)
@@ -661,13 +708,34 @@ def _execute_declarative_routine_body(
                 if str(n.get("type", "llm")).lower() == "llm" and isinstance(n_state.get("text"), str):
                     out_tok = len(n_state["text"]) // 4
                     in_tok = int((envelope.get_node("fetch_context") or {}).get("total_tokens_estimated") or 0)
-                    n_tier = str(n.get("tier") or "standard").lower()
+                    n_tier = str(n_state.get("tier") or n.get("tier") or "standard").lower()
                     if n_tier not in ("fast", "decision"):
                         accumulated_tokens += out_tok
                     session_cost_usd += estimate_call_cost_usd(
                         ctx.workspace_id, n_tier, "", in_tok, out_tok, is_web_chat=False
                     )
                     envelope.session_cost_usd = round(session_cost_usd, 6)
+        if wave_refused:
+            break
+
+    refused_node_err = next(
+        (str(ns.get("error") or "Step refused.") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("status") == "refused"),
+        "",
+    )
+    if refused_node_err:
+        envelope.staged_task_actions = []
+        refusal_out = f"⛔ {refused_node_err}"
+        return {
+            "status": "completed", "routine_id": routine.get("id", routine_id),
+            "wavefronts": [[n["id"] for n in w] for w in wavefronts],
+            "response": refusal_out, "raw_response": refusal_out,
+            "unapplied_patches": "", "output": refusal_out,
+            "out_of_target_warnings": [], "refused": True, "refusal_error": refused_node_err,
+            "refused_readonly": False,
+            "effective_intent": envelope.effective_intent, "mode": clean_mode,
+            "transaction_id": last_transaction_id, "transaction_ids": turn_transaction_ids,
+            "committed_files": committed_files, "envelope": envelope,
+        }
 
     if routine.get("output"):
         declared_out = _interpolate_all_syntax(str(routine["output"]), envelope.to_scope_dict(ctx)).strip()
@@ -682,8 +750,22 @@ def _execute_declarative_routine_body(
     # strictly at the root egress (_depth == 0) so nested sub-routines always compose raw text.
     unapplied_patches = ""
     display_response_text = final_response_text
+    refused_ro_err = next(
+        (str(ns.get("error") or "Patch refused: touches read-only file(s).") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("refused_readonly")),
+        "",
+    )
+    out_of_target_warnings = list(dict.fromkeys(
+        str(w)
+        for ns in envelope.nodes.values()
+        if isinstance(ns, dict)
+        for w in (ns.get("out_of_target_warnings") or [])
+        if w
+    ))
     parsed_final_blocks = parse_blocks(final_response_text) if (_depth == 0 and final_response_text and "<<<<<<<" in final_response_text) else {}
-    if parsed_final_blocks:
+    if refused_ro_err and _depth == 0:
+        prose_only = strip_yomama_blocks_keep_prose(final_response_text) if parsed_final_blocks else final_response_text
+        display_response_text = f"{prose_only}\n\n⛔ {refused_ro_err}".strip() if prose_only else f"⛔ {refused_ro_err}"
+    elif parsed_final_blocks:
         prose_only = strip_yomama_blocks_keep_prose(final_response_text)
         total_chunks = sum(len(blks) for blks in parsed_final_blocks.values())
         file_count = len(parsed_final_blocks)
@@ -694,6 +776,9 @@ def _execute_declarative_routine_body(
             unapplied_patches = final_response_text
             staged_summary = f"📦 Staged {total_chunks} patch(es) across {file_count} file(s) for review. Check and confirm the patch stacks below to commit."
             display_response_text = f"{prose_only}\n\n{staged_summary}".strip() if prose_only else staged_summary
+        if out_of_target_warnings:
+            warn_block = "\n".join(f"⚠️ {w}" for w in out_of_target_warnings)
+            display_response_text = f"{display_response_text}\n\n{warn_block}".strip()
     elif _depth == 0 and not display_response_text.strip() and envelope.staged_task_actions:
         tm_cnt = len(envelope.staged_task_actions)
         display_response_text = f"📋 Updated execution plan ({tm_cnt} task directive(s))."
@@ -703,6 +788,8 @@ def _execute_declarative_routine_body(
         "wavefronts": [[n["id"] for n in w] for w in wavefronts],
         "response": display_response_text, "raw_response": final_response_text,
         "unapplied_patches": unapplied_patches, "output": display_response_text,
+        "out_of_target_warnings": out_of_target_warnings,
+        "refused_readonly": bool(refused_ro_err), "refused_readonly_error": refused_ro_err,
         "effective_intent": envelope.effective_intent, "mode": clean_mode,
         "transaction_id": last_transaction_id, "transaction_ids": turn_transaction_ids,
         "committed_files": committed_files, "envelope": envelope,

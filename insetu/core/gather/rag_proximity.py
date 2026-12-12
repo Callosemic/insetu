@@ -295,8 +295,14 @@ def expand_scouted_working_set_targets(
         parse_plan_markdown as _parse_plan_md,
     )
 
+    from insetu.core.agent.plan_ledger import enrich_plan_task_reads as _enrich_plan_reads
+    from insetu.core.agent.step_state import first_open_plan_task as _first_open_plan_task
+
     existing_plan = envelope.active_plan if isinstance(envelope.active_plan, dict) else None
-    plan_source_uri = next((f for f in envelope.all_context_files if is_prose_fn(f)), "")
+    plan_source_uri = next(
+        (u for u, art in envelope.artifacts.items() if art.bucket != "governance" and is_prose_fn(u)),
+        "",
+    )
     raw_scout_tasks = list(envelope.scouted_tasks or [])
     if not existing_plan and not raw_scout_tasks and plan_source_uri:
         raw_plan_txt = ctx.vfs.read(plan_source_uri) or ""
@@ -332,58 +338,74 @@ def expand_scouted_working_set_targets(
     global_prose_docs = [gf for gf in global_files if is_prose_fn(gf)]
     global_code_slices = [gf for gf in global_files if not is_prose_fn(gf)]
 
-    # 3. Enrich every task's `targets` with any existing workspace files mentioned in its `description` or `test_contract`,
-    # then scope this turn's working set strictly to `global_prose_docs` + the active step's `targets`!
-    if isinstance(existing_plan, dict) and len(existing_plan.get("tasks") or []) >= 2:
+    # 3. Enrich every task's `reads` (never `targets`) with files mentioned in its `description` or `test_contract`,
+    # mount step reads via ContextSliceReference at full lens, and preserve run pins and probe reads across rotation.
+    run_pins = list(dict.fromkeys(
+        list(getattr(envelope, "run_pinned_files", None) or [])
+        + ([plan_source_uri] if plan_source_uri else [])
+        + ([str(existing_plan.get("source_uri"))] if isinstance(existing_plan, dict) and existing_plan.get("source_uri") else [])
+    ))
+    envelope.run_pinned_files = run_pins
+    step_reads_set: Set[str] = set()
+    if isinstance(existing_plan, dict) and len(existing_plan.get("tasks") or []) >= 1:
         for t_item in existing_plan["tasks"]:
             if not isinstance(t_item, dict):
                 continue
-            t_targets = list(t_item.get("targets") or [])
             t_desc = str(t_item.get("description") or "")
-            for desc_file in extract_doc_referenced_files(ctx, t_desc, t_desc, allowed_repos=all_sister_repos, max_files=6):
-                if desc_file and InSetuURI(desc_file).basename != "CODE_INDEX.md" and desc_file not in t_targets:
-                    t_targets.append(desc_file)
+            extra_r = [
+                df for df in extract_doc_referenced_files(ctx, t_desc, t_desc, allowed_repos=all_sister_repos, max_files=6)
+                if df and InSetuURI(df).basename != "CODE_INDEX.md"
+            ]
             if t_item.get("test_contract"):
                 tc_uri = str(t_item["test_contract"]).split("::", 1)[0].strip()
-                for c_tc in clamp_rag_files_to_topology(ctx, [tc_uri], allowed_repos=all_sister_repos, allow_genesis=True):
-                    if c_tc and c_tc not in t_targets:
-                        t_targets.append(c_tc)
-            t_item["targets"] = t_targets
+                extra_r.extend(clamp_rag_files_to_topology(ctx, [tc_uri], allowed_repos=all_sister_repos, allow_genesis=True))
+            _enrich_plan_reads(t_item, extra_r)
 
-        act_id = existing_plan.get("active_task_id")
-        act_task = next((t for t in existing_plan["tasks"] if t.get("id") == act_id), None) or next(
-            (t for t in existing_plan["tasks"] if not t.get("completed")), None
-        )
-        if act_task and act_task.get("targets"):
-            step_targets = list(act_task["targets"])
+        act_task = _first_open_plan_task(existing_plan)
+        if act_task and (act_task.get("targets") or act_task.get("reads")):
+            step_targets = list(act_task.get("targets") or [])
+            step_target_set = set(step_targets)
+            step_reads = [r for r in (act_task.get("reads") or []) if r not in step_target_set]
+            step_reads_set = set(step_reads)
+            ro_run_pins = [rp for rp in run_pins if rp not in step_target_set]
+            ro_run_pin_set = set(ro_run_pins)
             prose_docs_to_keep = list(dict.fromkeys(
-                global_prose_docs + [
+                [p for p in global_prose_docs if p not in ro_run_pin_set] + [
                     f for f in scouted_files
-                    if is_prose_fn(f) and (f == plan_source_uri or f in step_targets or InSetuURI(f).basename in (act_task.get("description") or ""))
+                    if is_prose_fn(f) and f not in ro_run_pin_set and (f in step_target_set or f in step_reads_set or InSetuURI(f).basename in (act_task.get("description") or ""))
                 ]
             ))
+            keep_set = step_target_set | step_reads_set | set(prose_docs_to_keep) | set(global_code_slices) | set(run_pins)
             deferred_files = [
                 f for f in list(envelope.editable_files) + list(envelope.readonly_files) + scouted_files
-                if f not in step_targets and f not in prose_docs_to_keep and f not in global_code_slices
+                if f not in keep_set
             ]
             for df in deferred_files:
-                if df in envelope.artifacts and envelope.artifacts[df].source != "user_pinned":
+                if df in envelope.artifacts and envelope.artifacts[df].source not in ("user_pinned", "probe"):
                     del envelope.artifacts[df]
+                    envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != df]
                 if df not in dropped_hop1:
                     dropped_hop1.append(df)
             for g_code in global_code_slices:
-                if g_code not in step_targets and g_code in envelope.artifacts and envelope.artifacts[g_code].source != "user_pinned":
+                if g_code not in step_target_set and g_code not in step_reads_set and g_code in envelope.artifacts and envelope.artifacts[g_code].source != "user_pinned":
                     del envelope.artifacts[g_code]
+            for rp_uri in run_pins:
+                if rp_uri in step_target_set:
+                    envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != rp_uri]
+                else:
+                    envelope.add_reference_target(rp_uri, reason="run_pin", lens="full", source="run_pin")
+            for r_uri in step_reads:
+                envelope.add_reference_target(r_uri, reason="step_read", lens="full", source="step_read")
             scouted_files = list(dict.fromkeys(prose_docs_to_keep + step_targets))
             relevant_repos = list({
-                InSetuURI(f).repo for f in step_targets if InSetuURI(f).scheme == "vfs" and InSetuURI(f).repo
+                InSetuURI(f).repo for f in (step_targets + step_reads) if InSetuURI(f).scheme == "vfs" and InSetuURI(f).repo
             }) or relevant_repos
         envelope.active_plan = existing_plan
         envelope.active_plan_prompt_block = _format_plan_meta(existing_plan)
 
     envelope.apply_working_set_delta(
         add=scouted_files,
-        slice_uris=[gf for gf in global_code_slices if gf not in scouted_files],
+        slice_uris=[gf for gf in global_code_slices if gf not in scouted_files and gf not in step_reads_set],
         drop=dropped_hop1,
         source="scout_hop1",
     )

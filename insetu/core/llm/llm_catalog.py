@@ -1,13 +1,28 @@
-"""Multi-source model and token pricing catalog harvester and cognitive tier classifier extracted from engine_llm.py (God-Objects Wave 3.5)."""
+"""Multi-source model and token pricing catalog harvester and canonical cognitive tier definitions/classifier (God-Objects Wave 3.5)."""
 
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.sdk import atomic_write_text
 from insetu.core.system.security_io import fetch_url
 from insetu.core.utils_core import get_domain_cache_path, save_json_config
+
+COGNITIVE_TIERS: Tuple[str, ...] = ("decision", "fast", "standard", "thinking", "frontier")
+
+
+def validate_tier_name(tier: Optional[str]) -> str:
+    """Validates a tier name strictly against COGNITIVE_TIERS, raising ValueError on any unknown or legacy name."""
+    if tier is None or str(tier).strip() == "":
+        return "standard"
+    clean = str(tier).strip().lower()
+    if clean not in COGNITIVE_TIERS:
+        raise ValueError(
+            f"Unknown tier '{tier}'. Valid tier roles are: {', '.join(COGNITIVE_TIERS)}."
+        )
+    return clean
+
 
 PUBLIC_CATALOG_SOURCES = {
     "openrouter": "https://openrouter.ai/api/v1/models",
@@ -252,7 +267,7 @@ def harvest_external_model_catalog(ctx, endpoints=None) -> Dict[str, Any]:
 
     # 2. Probe Local Registered Ollama / OpenAI-Compatible Endpoints
     if endpoints is None:
-        from .engine_llm import get_compute_pool_and_profiles as _get_pool
+        from .llm_pool import get_compute_pool_and_profiles as _get_pool
         endpoints = (_get_pool(ctx) or {}).get("endpoints") or []
     for ep in (endpoints or []):
         if not isinstance(ep, dict) or ep.get("driver") != "openai_compatible":

@@ -1,6 +1,7 @@
 ---
 id: upkeep
 title: Codebase Upkeep & Hygiene
+default_epistemic_mode: edit
 domain: Core Agent
 description: Two-stage maintenance routine for documentation/symbol drift, zero-logic God-object modularization, and test suite relevance.
 slash_command: /upkeep
@@ -33,6 +34,7 @@ nodes:
   - id: propose_upkeep_plan
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - pack_flagged_targets
     order: 30
@@ -41,6 +43,7 @@ nodes:
   - id: synthesize_upkeep_patches
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - pack_flagged_targets
     order: 40

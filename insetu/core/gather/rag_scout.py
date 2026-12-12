@@ -123,4 +123,27 @@ def extract_doc_referenced_files(
         return []
 
 
+def accumulate_scout_candidates(
+    ctx,
+    parsed_payload: Dict[str, Any],
+    existing_list: List[str],
+    allowed_repos: Optional[List[str]] = None,
+) -> List[str]:
+    """Merges clamped `requested_files` / `candidate_files` from `parsed_payload` into `existing_list` while removing `drop_files`."""
+    from insetu.core.gather.rag_proximity import clamp_rag_files_to_topology as _clamp_fn
+    raw_drops = list(parsed_payload.get("drop_files") or [])
+    clamped_drops = set(_clamp_fn(ctx, raw_drops, allowed_repos=allowed_repos, allow_genesis=False)) if (ctx and raw_drops) else set()
+    drops = set(raw_drops) | clamped_drops
+    acc = [f for f in (existing_list or []) if f not in drops]
+    raw_new = [
+        rf for rf in (parsed_payload.get("requested_files") or parsed_payload.get("candidate_files") or [])
+        if isinstance(rf, str) and rf.strip()
+    ]
+    valid_new = _clamp_fn(ctx, raw_new, allowed_repos=allowed_repos, allow_genesis=False) if (ctx and raw_new) else raw_new
+    for vf in valid_new:
+        if vf not in acc and vf not in drops:
+            acc.append(vf)
+    return acc
+
+
 

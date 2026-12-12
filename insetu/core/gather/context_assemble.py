@@ -10,7 +10,7 @@ The Unified RAG Funnel (context.assemble):
 
 import hashlib, json, os, re, secrets, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict, Union
 
 from insetu.core.sdk import InSetuURI
 from insetu.core.system.security_io import collect_workspace_secrets, scrub_outbound_secrets
@@ -31,11 +31,13 @@ MAX_RAG_FILES_PER_HOP = 15
 GATHER_CONTEXT_SLICE_ORIGIN = "gather.context_slice"
 
 
-def _build_projection_dict(uri: str, requested_lens: str, served_lens: str, text: str, truncated: bool = False, **extra) -> Dict[str, Any]:
+def _build_projection_dict(uri: str, requested_lens: str, served_lens: str, text: str, truncated: bool = False, source_sha256: Optional[str] = None, **extra) -> Dict[str, Any]:
     body = text or ""
+    body_sha = compute_vfs_sha256(body) if body else ""
     return {
         "uri": uri, "lens": requested_lens, "served_lens": served_lens, "content": body, "text": body,
-        "tokens": max(1, len(body) // 4) if body else 0, "sha256": compute_vfs_sha256(body) if body else "",
+        "tokens": max(1, len(body) // 4) if body else 0, "sha256": body_sha,
+        "source_sha256": source_sha256 if source_sha256 is not None else body_sha,
         "truncated": bool(truncated), **extra,
     }
 
@@ -126,11 +128,11 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
     if InSetuURI(canon_uri).basename == "CODE_INDEX.md":
         tree_txt = _project_code_index_filename_tree(ctx, canon_uri)
         return _build_projection_dict(canon_uri, clean_lens, "outline", tree_txt)
+    raw_text = ctx.vfs.read(canon_uri)
+    raw_src_sha = compute_vfs_sha256(raw_text) if raw_text is not None else None
     if clean_lens == "outline":
         outline_txt = slice_code_index_for_blast_radius(ctx, [canon_uri], max_chars=int(params.get("max_chars", 4000)))
-        return _build_projection_dict(canon_uri, "outline", "outline", outline_txt, truncated=("truncated]" in outline_txt))
-
-    raw_text = ctx.vfs.read(canon_uri)
+        return _build_projection_dict(canon_uri, "outline", "outline", outline_txt, truncated=("truncated]" in outline_txt), source_sha256=raw_src_sha)
     if raw_text is None:
         uri_obj = InSetuURI(canon_uri)
         sib_notes: List[str] = []
@@ -150,7 +152,7 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
         return _build_projection_dict(canon_uri, clean_lens, "genesis", genesis_body)
 
     if clean_lens == "genesis":
-        return _build_projection_dict(canon_uri, "genesis", "full", raw_text)
+        return _build_projection_dict(canon_uri, "genesis", "full", raw_text, source_sha256=raw_src_sha)
 
     if clean_lens == "slice":
         prov, req_syms, truncated = get_language_provider(canon_uri), params.get("requested_symbols"), False
@@ -161,13 +163,13 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
                 sliced = prov.slice_interface(canon_uri, raw_text)
         else:
             sliced, truncated = raw_text[:2000], len(raw_text) > 2000
-        return _build_projection_dict(canon_uri, "slice", "slice", sliced, truncated=truncated)
+        return _build_projection_dict(canon_uri, "slice", "slice", sliced, truncated=truncated, source_sha256=raw_src_sha)
 
     if clean_lens == "diff" and params.get("base_text") is not None:
         from insetu.core.languages import format_interleaved_file_diff as _fmt_diff
-        return _build_projection_dict(canon_uri, "diff", "diff", _fmt_diff(canon_uri, str(params["base_text"]), raw_text))
+        return _build_projection_dict(canon_uri, "diff", "diff", _fmt_diff(canon_uri, str(params["base_text"]), raw_text), source_sha256=raw_src_sha)
 
-    return _build_projection_dict(canon_uri, clean_lens, "full", raw_text)
+    return _build_projection_dict(canon_uri, clean_lens, "full", raw_text, source_sha256=raw_src_sha)
 
 
 # --- Main Assembler Capability ---
@@ -359,7 +361,7 @@ def pack_envelope_working_set(
     cur_readonly = envelope.readonly_files
     outline_sub = slice_code_index_for_blast_radius(ctx, cur_editable or cur_all_files)
 
-    rendered_blocks: List[Tuple[str, str, str]] = []
+    rendered_blocks: List[Union[Tuple[str, str, str], Tuple[str, str, str, str]]] = []
     routine_uses_history = any(bool(n.get("use_history")) for n in (ordered_nodes or []) if isinstance(n, dict))
     if routine_uses_history and history_messages and len(history_messages) > 1:
         hist_lines = [
@@ -385,11 +387,12 @@ def pack_envelope_working_set(
         rendered_blocks.append(("ctx://contexts/active_execution_plan.txt", "full", plan_blk_str))
 
     soft_tok_ceiling = int(envelope.context_soft_ceiling or 150000)
-    file_projections: List[Tuple[str, str, str, int]] = []
+    file_projections: List[Tuple[str, str, str, int, str]] = []
     running_tokens = sum(len(b_txt) // 4 for _, _, b_txt in rendered_blocks) + (len(outline_sub) // 4 if outline_sub else 0)
+    forced_qc = set(getattr(envelope, "query_context_requested_uris", None) or ())
     for f_uri in cur_all_files:
         art_obj = envelope.artifacts.get(f_uri)
-        lens_u = art_obj.lens if art_obj else ("slice" if f_uri in cur_readonly and f_uri not in cur_editable else "full")
+        lens_u = "full" if f_uri in forced_qc else (art_obj.lens if art_obj else ("slice" if f_uri in cur_readonly and f_uri not in cur_editable else "full"))
         req_syms = art_obj.symbols if (art_obj and art_obj.symbols) else None
         proj = project_resource_lens(
             ctx, f_uri, lens="full" if f_uri.startswith("ctx://") else lens_u, requested_symbols=req_syms
@@ -397,35 +400,36 @@ def pack_envelope_working_set(
         served_l = proj.get("served_lens") or lens_u
         content_str = proj.get("content") or ""
         tok_cnt = int(proj.get("tokens") or (len(content_str) // 4))
+        src_sha = str(proj.get("source_sha256") or proj.get("sha256") or "")
         if art_obj is not None:
             art_obj.served_lens = served_l
             art_obj.tokens = tok_cnt
             art_obj.sha256 = str(proj.get("sha256") or "")
-        file_projections.append((f_uri, served_l, content_str, tok_cnt))
+        file_projections.append((f_uri, served_l, content_str, tok_cnt, src_sha))
         running_tokens += tok_cnt
 
     if running_tokens > soft_tok_ceiling:
         for idx_p in range(len(file_projections) - 1, -1, -1):
             if running_tokens <= soft_tok_ceiling:
                 break
-            f_uri, served_l, content_str, tok_cnt = file_projections[idx_p]
+            f_uri, served_l, content_str, tok_cnt, src_sha = file_projections[idx_p]
             art_obj = envelope.artifacts.get(f_uri)
-            if served_l == "full" and art_obj and art_obj.source not in ("user_pinned", "constitution") and not is_prose_document_uri(f_uri):
+            if served_l == "full" and art_obj and art_obj.source not in ("user_pinned", "constitution", "step_read", "probe") and not is_prose_document_uri(f_uri):
                 sliced_proj = project_resource_lens(ctx, f_uri, lens="slice")
                 s_content = sliced_proj.get("content") or ""
                 s_tok = int(sliced_proj.get("tokens") or (len(s_content) // 4))
                 if s_tok < tok_cnt:
                     running_tokens -= (tok_cnt - s_tok)
-                    file_projections[idx_p] = (f_uri, "slice", s_content, s_tok)
+                    file_projections[idx_p] = (f_uri, "slice", s_content, s_tok, src_sha)
                     art_obj.lens = "slice"
                     art_obj.served_lens = "slice"
                     art_obj.tokens = s_tok
                     art_obj.sha256 = str(sliced_proj.get("sha256") or "")
 
-    for f_uri, served_l, content_str, _ in file_projections:
+    for f_uri, served_l, content_str, _, src_sha in file_projections:
         if content_str:
             block_str = f"{'=' * 60}\n>>>NEW FILE :: {f_uri} | Lens: {served_l.upper()}\n{'=' * 60}\n\n{content_str}\n"
-            rendered_blocks.append((f_uri, served_l, block_str))
+            rendered_blocks.append((f_uri, served_l, block_str, src_sha))
 
     if outline_sub:
         rendered_blocks.append(("ctx://contexts/neighborhood_code_index_outline.txt", "outline", outline_sub))
@@ -433,7 +437,10 @@ def pack_envelope_working_set(
     if ext_notices:
         rendered_blocks.append(("ctx://contexts/external_edit_notices.txt", "full", "\n".join(ext_notices)))
 
-    full_text, delta_text, next_hashes, delta_meta = envelope.partition_full_vs_delta_blocks(rendered_blocks)
+    full_text, delta_text, next_hashes, delta_meta = envelope.partition_full_vs_delta_blocks(
+        rendered_blocks, force_resend_uris=forced_qc
+    )
+    envelope.query_context_requested_uris = []
     ro_for_header = list(dict.fromkeys(cur_readonly + [f for f in cur_all_files if f not in cur_editable]))
     ro_header = (
         "READ-ONLY REFERENCE FILES (Do NOT generate patches for these files):\n"
@@ -457,7 +464,7 @@ def pack_envelope_working_set(
     )
     base_filename = f"ctx://contexts/quickpack_{int(time.time())}_context.txt"
     _compile_ephemeral_quickpack(
-        ctx, base_filename, header_block, [b_txt for _, _, b_txt in rendered_blocks],
+        ctx, base_filename, header_block, [blk[2] for blk in rendered_blocks],
         list(cur_all_files), "Quickpack", "Ad-hoc context export.",
     )
 
@@ -557,6 +564,20 @@ def resolve_envelope_query_directives(
         envelope.recalled_messages_text = joined_recalled
         envelope.holding["recalled_messages_text"] = joined_recalled
     clamped_drop = set(effective_clamp(ctx, raw_drop_uris)) if raw_drop_uris else set()
+    envelope.query_context_requested_uris = list(dict.fromkeys(list(getattr(envelope, "query_context_requested_uris", None) or []) + clamped_add))
+    if isinstance(envelope.active_plan, dict) and envelope.active_plan.get("tasks"):
+        from insetu.core.agent.plan_ledger import record_step_read as _record_step_read
+        act_t, _ = _record_step_read(envelope.active_plan, clamped_add)
+        from insetu.core.agent.schemas.plan import (
+            canonicalize_plan_uris as _canon_plan_uris,
+            format_active_plan_meta_projection as _format_plan_meta,
+        )
+        if act_t is not None:
+            t_targets = set(_canon_plan_uris(act_t.get("targets")))
+            for u in clamped_add:
+                if InSetuURI.canonicalize(str(u)) not in t_targets:
+                    envelope.add_reference_target(u, reason="probe", lens="full", source="probe")
+            envelope.active_plan_prompt_block = _format_plan_meta(envelope.active_plan)
     envelope.apply_working_set_delta(add=clamped_add, drop=list(clamped_drop), source="probe")
     return clamped_add, clamped_drop
 

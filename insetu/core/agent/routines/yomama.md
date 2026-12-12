@@ -1,6 +1,7 @@
 ---
 id: yomama
 title: /yomama (Apply & Heal Patches)
+default_epistemic_mode: edit
 domain: Core Agent
 description: Validates and commits Yomama patch blocks directly to the VFS, automatically healing failed anchors or syntax errors against live disk state.
 slash_command: /yomama

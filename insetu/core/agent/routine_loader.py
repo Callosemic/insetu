@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.expressions import normalize_condition_expr as _default_normalize_cond_expr
 from insetu.core.languages import get_language_provider
+from insetu.core.prompts.engine_prompts import require_prompt_text, resolve_prompt_text
 from insetu.core.sdk import CycleError, TemplateOverlayVFSDriver, extract_template_variables, resolve_dag_wavefronts, slugify
 from insetu.core.utils_core import InSetuURI, get_sister_repos, load_yaml_string, parse_frontmatter, update_frontmatter
 
@@ -135,6 +136,26 @@ def validate_routine_definition(
         nid = str(n.get("id", "unknown")).strip()
         if nid in RESERVED_ROUTINE_NODE_IDS:
             return False, f"Node id '{nid}' in routine '{rid}' is a reserved envelope namespace key.", []
+        if str(n.get("type", "llm")).lower() == "llm":
+            from insetu.core.agent.step_state import (
+                EPISTEMIC_MODES as _EPISTEMIC_MODES,
+                required_modes_for_routine as _req_modes,
+                validate_tier_name as _val_tier,
+            )
+            if n.get("tier") and "{{" not in str(n.get("tier")):
+                try:
+                    _val_tier(n.get("tier"))
+                except ValueError as te:
+                    return False, f"Invalid tier on node '{nid}' in routine '{rid}': {te}", []
+            m_prompts = n.get("mode_prompts")
+            if isinstance(m_prompts, dict) and m_prompts:
+                invalid_m = [str(m) for m in m_prompts if str(m).strip().lower() not in _EPISTEMIC_MODES]
+                if invalid_m:
+                    return False, f"Node '{nid}' in routine '{rid}' has unknown mode prompt section(s): {', '.join(invalid_m)}.", []
+                if not str(n.get("prompt") or n.get("prompt_uri") or routine_dict.get("include_prompt") or "").strip():
+                    missing_m = [m for m in _req_modes(routine_dict) if not str(m_prompts.get(m) or "").strip()]
+                    if missing_m:
+                        return False, f"Node '{nid}' in routine '{rid}' is missing mode prompt section(s): {', '.join(missing_m)}.", []
         for cond_key in ("when", "condition", "until"):
             err = _validate_expr_syntax(n.get(cond_key), f"node '{nid}' {cond_key}")
             if err:
@@ -148,12 +169,52 @@ def validate_routine_definition(
                     return False, f"DAG Topology Error in loop '{nid}': {e}", []
                 for bn in body_nodes:
                     if isinstance(bn, dict):
+                        if str(bn.get("type", "llm")).lower() == "llm" and bn.get("tier") and "{{" not in str(bn.get("tier")):
+                            from insetu.core.agent.step_state import validate_tier_name as _val_tier
+                            try:
+                                _val_tier(bn.get("tier"))
+                            except ValueError as te:
+                                return False, f"Invalid tier on loop node '{bn.get('id')}' in routine '{rid}': {te}", []
                         for ck in ("when", "condition", "until"):
                             err = _validate_expr_syntax(bn.get(ck), f"loop node '{bn.get('id')}' {ck}")
                             if err:
                                 return False, err, []
 
     return True, "", wave_ids
+
+
+def resolve_raw_node_prompt(
+    ctx,
+    node: Dict[str, Any],
+    routine: Dict[str, Any],
+    epistemic_mode: Optional[str] = None,
+) -> str:
+    """Resolves the raw un-interpolated prompt template for a routine node, selecting `mode_prompts[epistemic_mode]` when present."""
+    mode_prompts = node.get("mode_prompts") if isinstance(node, dict) else None
+    mode_key = str(epistemic_mode or "").strip().lower()
+    raw_p = ""
+    if isinstance(mode_prompts, dict) and mode_key and mode_prompts.get(mode_key):
+        raw_p = str(mode_prompts[mode_key]).strip()
+    if not raw_p:
+        raw_p = str(node.get("prompt") or node.get("user_message") or "").strip()
+    if re.fullmatch(r'[-\s]+', raw_p):
+        raw_p = ""
+    p_uri = str(node.get("prompt_uri") or routine.get("include_prompt") or "").strip()
+    if p_uri:
+        p_uri = InSetuURI.canonicalize(p_uri, default_prefix="ctx://prompts/")
+    if not raw_p and not p_uri and isinstance(mode_prompts, dict) and mode_prompts:
+        nid = node.get("id", "unknown") if isinstance(node, dict) else "unknown"
+        rid = routine.get("id", "unknown") if isinstance(routine, dict) else "unknown"
+        raise ValueError(
+            f"Node '{nid}' in routine '{rid}' has no prompt section for mode '{mode_key or 'default'}' (available: {', '.join(sorted(mode_prompts))})."
+        )
+    base_fp = p_uri or str(routine.get("filepath") or "ctx://prompts/routine.md")
+    if raw_p:
+        return resolve_prompt_text(ctx, target_uri=base_fp, raw_content=raw_p, interpolate_vars=False) or ""
+    if p_uri:
+        return require_prompt_text(resolve_prompt_text(ctx, target_uri=p_uri, interpolate_vars=False), p_uri, routine.get("id"))
+    return ""
+
 
 def _extract_markdown_node_sections(body_text: str) -> Dict[str, str]:
     """Splits a Markdown-as-Code routine body by top-level `## <node_id>` headings, ignoring empty `---` artifacts and preserving unheaded bodies under 'execute_prompt'."""
@@ -165,7 +226,7 @@ def _extract_markdown_node_sections(body_text: str) -> Dict[str, str]:
     sections: Dict[str, List[str]] = {}
     preamble_lines: List[str] = []
     current_node_id: Optional[str] = None
-    heading_re = re.compile(r'^##\s+([a-zA-Z0-9_-]+)\s*(?:<!--.*?-->)?\s*$')
+    heading_re = re.compile(r'^##\s+([a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)?)\s*(?:<!--.*?-->)?\s*$')
     for line in cleaned_body.split("\n"):
         m = heading_re.match(line.strip())
         if m:
@@ -244,6 +305,14 @@ def _parse_routine_text(raw_text: str, fallback_id: str, is_markdown: bool) -> D
             node_copy.setdefault("order", (idx + 1) * 10)
             if node_copy.get("prompt_uri") and isinstance(node_copy["prompt_uri"], str):
                 node_copy["prompt_uri"] = InSetuURI.canonicalize(node_copy["prompt_uri"], default_prefix="ctx://prompts/")
+            mode_prefix = f"{nid}:"
+            mode_sections = {
+                k[len(mode_prefix):].strip().lower(): v
+                for k, v in section_prompts.items()
+                if k.startswith(mode_prefix) and v
+            }
+            if mode_sections:
+                node_copy["mode_prompts"] = mode_sections
             if nid in section_prompts and section_prompts[nid]:
                 node_copy["prompt"] = section_prompts[nid]
             elif (
@@ -318,7 +387,7 @@ def serialize_routine_to_markdown(defn: Dict[str, Any]) -> str:
         "description": str(defn.get("description") or ""),
         "slash_command": str(defn.get("slash_command") or f"/{rid}"),
     }
-    for opt_key in ("scopes", "includes", "show_if_exists", "show_if_missing", "include_prompt", "response_path", "archive_path", "mcp_expose", "transport", "intent_key", "intent_description", "modes", "default_mode", "output"):
+    for opt_key in ("scopes", "includes", "show_if_exists", "show_if_missing", "include_prompt", "response_path", "archive_path", "mcp_expose", "transport", "intent_key", "intent_description", "modes", "default_mode", "default_epistemic_mode", "mode_sections", "output"):
         if opt_key in defn and defn[opt_key] not in (None, [], ""):
             fm_data[opt_key] = defn[opt_key]
 
@@ -330,6 +399,7 @@ def serialize_routine_to_markdown(defn: Dict[str, Any]) -> str:
             continue
         n_copy = dict(n)
         prompt_body = str(n_copy.pop("prompt", "") or "").strip()
+        mode_prompts = n_copy.pop("mode_prompts", None)
         if str(n_copy.get("type") or "").lower() == "loop" and isinstance(n_copy.get("body"), list):
             clean_body = []
             for bn in n_copy["body"]:
@@ -344,6 +414,10 @@ def serialize_routine_to_markdown(defn: Dict[str, Any]) -> str:
         clean_nodes.append(n_copy)
         if prompt_body:
             body_sections.append(f"## {n_copy['id']}\n{prompt_body}")
+        if isinstance(mode_prompts, dict):
+            for m_key, m_body in mode_prompts.items():
+                if str(m_body or "").strip():
+                    body_sections.append(f"## {n_copy['id']}:{m_key}\n{str(m_body).strip()}")
     if clean_nodes:
         fm_data["nodes"] = clean_nodes
     body_str = "\n\n".join(body_sections)

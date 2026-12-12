@@ -12,6 +12,39 @@ export const CORE_MODE_ROUTINES = {
     undo: 'workspace_turn'
 };
 export const ONE_SHOT_ROUTINES = new Set(['test', 'wrap', 'close_session', 'upkeep', 'debt_ratchet', 'yomama', 'undo']);
+export const READ_ONLY_STEP_KINDS = new Set(['explore', 'plan', 'audit', 'explain']);
+
+export function getFirstOpenPlanTask(plan) {
+    const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
+    if (tasks.length === 0) return null;
+    const activeId = plan?.active_task_id;
+    if (activeId) {
+        const match = tasks.find(t => t && t.id === activeId && !t.completed);
+        if (match) return match;
+    }
+    return tasks.find(t => t && !t.completed) || null;
+}
+
+export function resolveDraftStepMode(kind) {
+    const k = String(kind || 'edit').trim().toLowerCase();
+    return READ_ONLY_STEP_KINDS.has(k)
+        ? { agentMode: 'ask', agentRoutineId: 'ask' }
+        : { agentMode: 'code', agentRoutineId: 'code' };
+}
+
+export function formatStagedTaskActionLabel(act) {
+    if (!act) return '';
+    if (act.op === 'complete') return `✓ Mark [${act.task_id}] Complete`;
+    if ((act.op === 'update' || act.op === 'add') && Array.isArray(act.promote_reads) && act.promote_reads.length > 0) {
+        const names = act.promote_reads.map(u => {
+            const raw = String(u || '');
+            return new window.inSetu.utils.InSetuURI(raw).basename || raw;
+        }).join(', ');
+        return `Move ${names} → targets [${act.task_id}]`;
+    }
+    if (act.op === 'add') return `+ Add Task [${act.task_id}]`;
+    return `${act.op}: ${act.task_id}`;
+}
 
 export function getAllAgentCommandOptions(routines = []) {
     const baseCommands = [
@@ -68,7 +101,8 @@ export const EMPTY_SESSION_VIEW_STATE = Object.freeze({
     handoffBranchIdx: 0,
     handoffBranchResponses: {},
     lastTurnCommittedFiles: [],
-    sessionSummary: ''
+    sessionSummary: '',
+    draftEpistemicMode: ''
 });
 
 export const AgentStore = createExtensionStore('Agent', {
@@ -104,6 +138,11 @@ export const AgentStore = createExtensionStore('Agent', {
             activeSessionId: newSession ? newSession.session_id : s.activeSessionId
         }));
     },
+    setComposerCommand: ({ mode, routineId = 'workspace_turn', scope = '', promptInput, ...extra } = {}) => {
+        const patch = { agentMode: mode, agentRoutineId: routineId, agentScope: scope, draftEpistemicMode: '', ...extra };
+        if (promptInput !== undefined) patch.promptInput = promptInput;
+        AgentStore.setState(patch);
+    },
     setModePrefix: (modeId, explicitRoutineId = null, explicitScope = null) => {
         const st = AgentStore.getState();
         const raw = st.promptInput || '';
@@ -113,6 +152,7 @@ export const AgentStore = createExtensionStore('Agent', {
                 agentRoutineId: 'workspace_turn',
                 agentMode: 'auto',
                 agentScope: '',
+                draftEpistemicMode: '',
                 promptInput: stripped
             });
             return;
@@ -122,6 +162,7 @@ export const AgentStore = createExtensionStore('Agent', {
                 agentRoutineId: CORE_MODE_ROUTINES[modeId],
                 agentMode: modeId,
                 agentScope: '',
+                draftEpistemicMode: '',
                 promptInput: stripped
             });
             return;
@@ -131,6 +172,7 @@ export const AgentStore = createExtensionStore('Agent', {
                 agentRoutineId: explicitRoutineId || 'workspace_turn',
                 agentMode: 'user',
                 agentScope: explicitScope || '',
+                draftEpistemicMode: '',
                 promptInput: stripped
             });
         }

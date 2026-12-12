@@ -25,24 +25,26 @@ from .session_ledger import (
     list_sessions as _list_sessions,
 )
 from .session_views import compact_session_history as _compact_session_history
-from .turn_settlement import (
-    load_session_state,
+from .session_housekeeping import (
     settle_archive_session,
     settle_bind_active_job,
     settle_budget_ratchet,
     settle_cancel_turn,
-    settle_committed_transaction,
-    settle_completed_turn,
     settle_create_session,
     settle_delete_session,
+    settle_rename_session,
+    settle_worker_error,
+)
+from .turn_settlement import (
+    load_session_state,
+    settle_committed_transaction,
+    settle_completed_turn,
     settle_forward_rewind,
     settle_ingested_reply,
     settle_paused_turn,
     settle_plan_task_action,
     settle_prompt_submission,
-    settle_rename_session,
     settle_undo,
-    settle_worker_error,
 )
 from .schemas.plan import (
     format_active_plan_meta_projection as _format_active_plan_meta,
@@ -163,6 +165,7 @@ ChatPromptPayload = TypedDict("ChatPromptPayload", {
     "session_id": str, "prompt": str, "mode": str, "profile_id": str, "attached_files": List[str],
     "read_only_files": List[str], "pinned_repos": List[str], "routine_id": str, "transport": str,
     "web_chat_window_mode": str, "handoff_responses": Dict[str, str], "resume_checkpoint": bool,
+    "pill": str, "epistemic_mode": str, "scope_mode": str,
 }, total=False)
 AgentSessionActionPayload = TypedDict("AgentSessionActionPayload", {"session_id": str, "transaction_id": str, "committed_files": List[str], "action": str, "task_id": str, "repo": str, "task_actions": List[Dict[str, Any]]}, total=False)
 
@@ -454,10 +457,27 @@ def submit_prompt(ctx):
                     norm_u = str(InSetuURI(raw_u))
                     if norm_u not in seen_pre_fp:
                         prev_e = prev_by_fp.get(norm_u) or {}
-                        reconciled_pre_ws.append({"filepath": norm_u, "tier": tier_name, "idle_turns": int(prev_e.get("idle_turns") or 0), "user_pinned": bool(prev_e.get("user_pinned", default_upin))})
+                        reconciled_pre_ws.append({
+                            "filepath": norm_u,
+                            "tier": tier_name,
+                            "idle_turns": int(prev_e.get("idle_turns") or 0),
+                            "user_pinned": bool(prev_e.get("user_pinned", default_upin)),
+                            "run_pin": bool(prev_e.get("run_pin", False)),
+                        })
                         seen_pre_fp.add(norm_u)
                 except Exception:
                     pass
+        for prev_e in pre_ws:
+            fp_rp = prev_e.get("filepath")
+            if prev_e.get("run_pin") and fp_rp and fp_rp not in seen_pre_fp:
+                reconciled_pre_ws.append({
+                    "filepath": fp_rp,
+                    "tier": prev_e.get("tier") or "pinned",
+                    "idle_turns": int(prev_e.get("idle_turns") or 0),
+                    "user_pinned": bool(prev_e.get("user_pinned", False)),
+                    "run_pin": True,
+                })
+                seen_pre_fp.add(fp_rp)
         pre_ws = reconciled_pre_ws
         scope_str = str(parsed_colon.get("scope") or data.get("scope") or "").strip()
         cmd_pill = (
@@ -499,6 +519,9 @@ def submit_prompt(ctx):
         extra_turn_inputs["transport"] = data["transport"]
     if data.get("web_chat_window_mode"):
         extra_turn_inputs["web_chat_window_mode"] = str(data["web_chat_window_mode"]).strip()
+    for step_k in ("pill", "epistemic_mode", "scope_mode"):
+        if data.get(step_k):
+            extra_turn_inputs[step_k] = str(data[step_k]).strip()
     if is_handoff_resume:
         extra_turn_inputs["is_handoff_resume"] = True
     if isinstance(data.get("handoff_responses"), dict):
@@ -652,14 +675,28 @@ def _execute_agent_turn(
         routine_inputs["web_chat_sent_hashes"] = existing_web_chat_state["sent_hashes"]
     if "web_chat_window_mode" not in routine_inputs and existing_web_chat_state.get("window_mode"):
         routine_inputs["web_chat_window_mode"] = existing_web_chat_state["window_mode"]
+    existing_ws_list: List[Dict[str, Any]] = []
+    if s_row and s_row.get("working_set_json"):
+        try:
+            existing_ws_list = json.loads(s_row["working_set_json"] or "[]")
+        except Exception:
+            existing_ws_list = []
     if s_row and s_row.get("active_plan_json"):
         try:
             saved_plan = json.loads(s_row["active_plan_json"] or "{}")
-            if isinstance(saved_plan, dict) and saved_plan.get("tasks") and saved_plan.get("active_task_id"):
+            if isinstance(saved_plan, dict) and saved_plan.get("tasks"):
                 routine_inputs["active_plan"] = saved_plan
                 routine_inputs["active_plan_prompt_block"] = _format_active_plan_meta(saved_plan)
         except Exception:
             pass
+    if "run_pinned_files" not in routine_inputs and existing_ws_list:
+        hydrated_rp = [
+            str(w["filepath"])
+            for w in existing_ws_list
+            if isinstance(w, dict) and w.get("run_pin") and w.get("filepath")
+        ]
+        if hydrated_rp:
+            routine_inputs["run_pinned_files"] = hydrated_rp
 
     try:
         with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id):
@@ -679,12 +716,6 @@ def _execute_agent_turn(
     except Exception:
         settle_worker_error(ctx, session_id)
         raise
-    existing_ws_list: List[Dict[str, Any]] = []
-    if s_row and s_row.get("working_set_json"):
-        try:
-            existing_ws_list = json.loads(s_row["working_set_json"] or "[]")
-        except Exception:
-            existing_ws_list = []
 
     if routine_result.get("status") in ("paused_for_user", "paused_for_budget"):
         return settle_paused_turn(

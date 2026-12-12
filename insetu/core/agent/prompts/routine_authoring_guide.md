@@ -21,14 +21,20 @@ show_if_exists:
 response_path: vfs://my_repo/notes/report_{date}.md
 archive_path: vfs://my_repo/notes/archive/
 output: "{{ nodes.step_two.text }}"
+default_epistemic_mode: edit
+mode_sections:
+  - edit
+  - verify
 nodes:
   - id: step_one
     type: llm
     tier: fast
+    carries_step_mode: false
     parents: []
   - id: step_two
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - step_one
     output_schema: conversational_with_patches
@@ -45,8 +51,21 @@ nodes:
 ## step_one
 Analyze the request (Scope: `{{ inputs.scope | all }}`): {{ user_goal | general cleanup }}
 
-## step_two
+## step_two:edit
 Synthesize the final response and Yomama patches based on `{{ nodes.step_one.text }}`.
+
+## step_two:verify
+Evaluate verification results without emitting patches.
+
+### 1b. Epistemic Modes, Mode Sections & Tier Floors
+* **`default_epistemic_mode:`** Declares the routine's default epistemic mode (`explore`, `plan`, `edit`, `verify`, `audit`, `explain`). Any routine that runs `bridge.sync` should declare `default_epistemic_mode: edit`.
+* **`carries_step_mode: true | false`** Marks which LLM node(s) carry the active step's epistemic mode and enforce its tier floor; helper/scout/classifier nodes set `carries_step_mode: false`.
+* **`mode_sections:` & `## <node_id>:<mode>`** Multi-mode routines declare `mode_sections: [...]` in frontmatter and provide a matching `## <node_id>:<mode>` section (e.g. `## step_two:edit`, `## step_two:verify`) for every listed mode. Unknown mode suffixes are rejected at validation time.
+* **Canonical Tiers & Mode Floors:** Only the five canonical tiers are accepted (`decision`, `fast`, `standard`, `thinking`, `frontier`). Mode-carrying nodes omitting `tier:` default to the mode's floor, and declaring a tier below the floor is refused:
+  * `explore` → floor `decision` (default `fast`)
+  * `plan`, `edit` → floor `thinking`
+  * `verify`, `explain` → floor `standard`
+  * `audit` → floor `frontier`
 ```
 
 ### 2. Colon-Scoped Slash Commands (`/routine:scope` & `/user:routine:scope`)

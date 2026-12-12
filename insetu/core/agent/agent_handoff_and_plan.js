@@ -4,7 +4,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { AgentStore } from '/static/extensions/agent/agent_store.js';
+import { AgentStore, formatStagedTaskActionLabel, getFirstOpenPlanTask, resolveDraftStepMode } from '/static/extensions/agent/agent_store.js';
 
 export function estimateFileTokensFromState(filepath, tier, fileTokenMap) {
     if (!filepath) return 0;
@@ -262,11 +262,23 @@ export async function ensureAgentSessionTelemetryCompiled(comp, { latestTurnOnly
  */
 export function queueNextPlanStep(comp, nextTask, { draft = true } = {}) {
     if (!nextTask) return;
-    const targets = Array.isArray(nextTask.targets) && nextTask.targets.length > 0 ? nextTask.targets : null;
-    AgentStore.setState(s => ({
-        pinnedFiles: targets || s.pinnedFiles,
-        ...(draft ? { agentMode: 'code', agentRoutineId: 'code', promptInput: `Execute [${nextTask.id}]: ${nextTask.description}` } : {})
-    }));
+    const targets = Array.isArray(nextTask.targets) ? nextTask.targets.filter(Boolean) : [];
+    const reads = Array.isArray(nextTask.reads) ? nextTask.reads.filter(Boolean) : [];
+    const draftMode = resolveDraftStepMode(nextTask.kind);
+    AgentStore.setState(s => {
+        const runPins = (s.workingSetRaw || []).filter(w => w && w.run_pin && w.filepath).map(w => w.filepath);
+        const nextPinned = Array.from(new Set(targets));
+        const nextRefs = Array.from(new Set([...runPins, ...reads])).filter(u => !nextPinned.includes(u));
+        return {
+            pinnedFiles: nextPinned,
+            referenceFiles: nextRefs,
+            ...(draft ? {
+                ...draftMode,
+                draftEpistemicMode: String(nextTask.kind || 'edit').trim().toLowerCase(),
+                promptInput: `Execute [${nextTask.id}]: ${nextTask.description}`
+            } : {})
+        };
+    });
     if (draft) comp?.setStatus?.(`➡️ Next step [${nextTask.id}] is in the composer. Review it and send when ready.`, 4000);
 }
 
@@ -657,7 +669,7 @@ export class InSetuAgentPlanStepper extends InSetuElement {
         }).catch(() => null);
         if (!res?.active_plan) return;
         AgentStore.setState({ activePlan: res.active_plan });
-        this.dispatchEvent(new CustomEvent('insetu-clear-task-actions', { bubbles: true, composed: true }));
+        this.dispatchEvent(new CustomEvent('insetu-clear-task-actions', { detail: { appliedActions: actionsToApply }, bubbles: true, composed: true }));
         queueNextPlanStep(this, res.next_task, { draft: startNext });
     }
 
@@ -694,15 +706,14 @@ export class InSetuAgentPlanStepper extends InSetuElement {
         const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
         if (tasks.length === 0 && !this.activePlanPath) return html``;
         const doneCount = tasks.filter(t => t.completed).length;
-        const activeId = plan?.active_task_id;
-        const activeTask = tasks.find(t => t.id === activeId) || tasks.find(t => !t.completed) || null;
+        const activeTask = getFirstOpenPlanTask(plan);
         const nextAfterActive = activeTask
             ? tasks.find(t => !t.completed && t.id !== activeTask.id)
             : null;
         const filePath = plan?.plan_filepath || this.activePlanPath || '';
         const pendingCommitTx = plan?.pending_commit_tx || '';
         const stagedActs = Array.isArray(this.stagedTaskActions) ? this.stagedTaskActions : [];
-        const canCompleteNow = Boolean(pendingCommitTx || activeTask?.kind === 'explore' || activeTask?.kind === 'verify');
+        const canCompleteNow = Boolean(pendingCommitTx || (activeTask?.kind && activeTask.kind !== 'edit'));
 
         return html`
             <sutram-surface variant="inset" intent="highlight" padding="xs" gap="xs">
@@ -719,7 +730,7 @@ export class InSetuAgentPlanStepper extends InSetuElement {
                                 ?compact=${true}
                                 intent=${act.op === 'complete' ? 'success' : 'highlight'}
                                 icon=${act.op === 'complete' ? 'check-circle-2' : 'plus-circle'}
-                                label=${act.op === 'complete' ? `✓ Mark [${act.task_id}] Complete` : (act.op === 'add' ? `+ Add Task [${act.task_id}]` : `${act.op}: ${act.task_id}`)}
+                                label=${formatStagedTaskActionLabel(act)}
                                 .onClick=${() => this._applyStagedTaskActions([act], act.op === 'complete')}>
                             </sutram-async-btn>
                         `)}

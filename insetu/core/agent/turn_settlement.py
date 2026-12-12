@@ -14,11 +14,16 @@ from insetu.core.agent import session_ledger
 from insetu.core.agent.plan_ledger import (
     apply_task_manage_to_plan,
     build_promoted_plan_state,
+    evaluate_ingested_reply_directives,
     partition_turn_task_directives,
     reconcile_plan_file_ticks_on_disk,
 )
-from insetu.core.agent.working_set import reconcile_working_set_ttl
-from insetu.core.bridge.parser import strip_yomama_blocks_keep_prose
+from insetu.core.agent.step_state import first_open_plan_task
+from insetu.core.agent.working_set import (
+    plan_has_open_tasks,
+    reconcile_working_set_ttl,
+    resolve_active_run_pins,
+)
 from insetu.core.gather.context_assemble import (
     compile_query_quickpack,
     record_affinity_interaction,
@@ -62,11 +67,24 @@ def _rotate_ws_for_next_task(
     ws: List[Dict[str, Any]],
     next_task: Optional[Dict[str, Any]],
     ws_fn=None,
+    *,
+    plan_obj: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Rotates the session working set to pin `next_task['targets']` when a plan step advances."""
+    """Rotates the session working set on step advance, or releases run pins when the plan has no open tasks remaining."""
     fn = ws_fn or reconcile_working_set_ttl
-    if next_task and next_task.get("targets") and callable(fn):
-        return fn(ws, active_plan_targets=list(next_task["targets"]), advance_turn_age=False)
+    if not callable(fn):
+        return ws
+    if next_task is not None:
+        return fn(
+            ws,
+            active_plan_targets=list(next_task.get("targets") or []),
+            active_plan_reads=list(next_task.get("reads") or []),
+            run_pins=resolve_active_run_pins(ws, plan_obj),
+            sync_run_pins=True,
+            advance_turn_age=False,
+        )
+    if not plan_has_open_tasks(plan_obj):
+        return fn(ws, run_pins=[], sync_run_pins=True, advance_turn_age=False)
     return ws
 
 
@@ -148,10 +166,12 @@ def settle_completed_turn(
     fetch_ctx_state = (env.get_node("fetch_context") if env is not None else None) or {}
     ctx_est_tok = int(fetch_ctx_state.get("total_tokens_estimated") or 0)
     auto_complete = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
+    pre_plan = (env.active_plan if (env is not None and isinstance(env.active_plan, dict) and env.active_plan.get("tasks")) else _parse_json_field(s_row, "active_plan_json", {}))
     ops_to_apply, staged_tm_for_ui, cleaned_unapplied = partition_turn_task_directives(
         routine_result.get("unapplied_patches") or raw_full_response or "",
         preset_actions=(env.staged_task_actions if env is not None else None),
         auto_complete=auto_complete,
+        active_plan=pre_plan if (isinstance(pre_plan, dict) and pre_plan.get("tasks")) else None,
     )
 
     active_plan_final: Optional[Dict[str, Any]] = None
@@ -170,14 +190,62 @@ def settle_completed_turn(
         else:
             effective_row = live_row if live_row is not None else s_row
             base_ws = _parse_json_field(live_row, "working_set_json", []) if (live_row is not None and live_row.get("working_set_json")) else existing_ws_list
+            live_plan = _parse_json_field(effective_row, "active_plan_json", {})
+            raw_env_plan = env.active_plan if env is not None else None
+            if isinstance(raw_env_plan, dict) and raw_env_plan.get("tasks"):
+                active_plan_final = dict(raw_env_plan)
+                if live_plan.get("plan_filepath") and not active_plan_final.get("plan_filepath"):
+                    active_plan_final["plan_filepath"] = live_plan["plan_filepath"]
+                    active_plan_final["is_ephemeral"] = False
+                    active_plan_final["recommend_file_upgrade"] = False
+            else:
+                active_plan_final = live_plan if live_plan.get("tasks") else None
+
+            fallback_plan_path = str((effective_row.get("active_plan_path") if effective_row else "") or "")
+            default_tx = tx_id or str((effective_row.get("last_transaction_id") if effective_row else "") or "").strip() or None
+            completed_by_tm = None
+            rotate_target_task = None
+            should_rotate = False
+            prev_active_id = (first_open_plan_task(active_plan_final) or {}).get("id")
+            if ops_to_apply and session_id:
+                reduced_plan, completed_by_tm, next_task, tm_ticks = apply_task_manage_to_plan(
+                    active_plan_final,
+                    ops_to_apply,
+                    default_tx_id=default_tx,
+                    fallback_filepath=fallback_plan_path,
+                )
+                if reduced_plan is not None:
+                    active_plan_final = reduced_plan
+                    files_to_tick.extend(tm_ticks)
+                    if completed_by_tm is not None or (next_task or {}).get("id") != prev_active_id:
+                        rotate_target_task = next_task
+                        should_rotate = True
+
+            if tx_id and completed_by_tm is None:
+                active_plan_final, completed_by_tx, next_after_tx, tx_ticks = _apply_commit_to_plan(
+                    active_plan_final, tx_id, auto_complete=auto_complete, fallback_filepath=fallback_plan_path
+                )
+                files_to_tick.extend(tx_ticks)
+                if completed_by_tx is not None:
+                    rotate_target_task = next_after_tx
+                    should_rotate = True
+
+            env_run_pins = list(env.run_pinned_files or []) if env is not None else []
+            active_run_pins = resolve_active_run_pins(
+                base_ws, active_plan_final, prev_plan=live_plan, env_run_pins=env_run_pins
+            )
             surviving_ws = reconcile_working_set_ttl(
                 base_ws,
                 pinned_this_turn=pinned_final,
                 user_pinned_uris=list(attached_files or []),
                 referenced_this_turn=readonly_final,
                 committed_this_turn=committed_list,
+                run_pins=active_run_pins,
+                sync_run_pins=True,
                 advance_turn_age=True,
             )
+            if should_rotate:
+                surviving_ws = _rotate_ws_for_next_task(surviving_ws, rotate_target_task, plan_obj=active_plan_final)
             for ws_item in surviving_ws:
                 fp_ws = ws_item.get("filepath")
                 if fp_ws and fp_ws in turn_tok_map:
@@ -201,40 +269,6 @@ def settle_completed_turn(
                 window_mode=(env.web_chat_window_mode if env is not None else None) or effective_wc_state.get("window_mode") or "same_window",
                 sent_hashes=ratified_hashes,
             ))
-
-            live_plan = _parse_json_field(effective_row, "active_plan_json", {})
-            raw_env_plan = env.active_plan if env is not None else None
-            if isinstance(raw_env_plan, dict) and raw_env_plan.get("tasks"):
-                active_plan_final = dict(raw_env_plan)
-                if live_plan.get("plan_filepath") and not active_plan_final.get("plan_filepath"):
-                    active_plan_final["plan_filepath"] = live_plan["plan_filepath"]
-                    active_plan_final["is_ephemeral"] = False
-                    active_plan_final["recommend_file_upgrade"] = False
-            else:
-                active_plan_final = live_plan if live_plan.get("tasks") else None
-
-            fallback_plan_path = str((effective_row.get("active_plan_path") if effective_row else "") or "")
-            default_tx = tx_id or str((effective_row.get("last_transaction_id") if effective_row else "") or "").strip() or None
-            completed_by_tm = None
-            if ops_to_apply and session_id:
-                reduced_plan, completed_by_tm, next_task, tm_ticks = apply_task_manage_to_plan(
-                    active_plan_final,
-                    ops_to_apply,
-                    default_tx_id=default_tx,
-                    fallback_filepath=fallback_plan_path,
-                )
-                if reduced_plan is not None:
-                    active_plan_final = reduced_plan
-                    files_to_tick.extend(tm_ticks)
-                    surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_task)
-
-            if tx_id and completed_by_tm is None:
-                active_plan_final, completed_by_tx, next_after_tx, tx_ticks = _apply_commit_to_plan(
-                    active_plan_final, tx_id, auto_complete=auto_complete, fallback_filepath=fallback_plan_path
-                )
-                files_to_tick.extend(tx_ticks)
-                if completed_by_tx is not None:
-                    surviving_ws = _rotate_ws_for_next_task(surviving_ws, next_after_tx)
 
             asst_snapshot = {
                 "mode": routine_result.get("mode", mode),
@@ -290,6 +324,7 @@ def settle_completed_turn(
         "committed_files": committed_list,
         "execution_trace": (env.execution_trace if env is not None else []) or [],
         "file_token_map": turn_tok_map,
+        "out_of_target_warnings": list(routine_result.get("out_of_target_warnings") or []),
         "active_plan": None if session_deleted_mid_turn else active_plan_final,
     }
     if session_deleted_mid_turn:
@@ -351,13 +386,8 @@ def settle_paused_turn(
     pinned_turn = list((env.editable_files if env is not None else None) or attached_files or [])
     readonly_turn = list((env.readonly_files if env is not None else None) or read_only_files or [])
     const_turn = list(env.constitution_files if env is not None else [])
-    paused_ws = reconcile_working_set_ttl(
-        existing_ws_list or [],
-        pinned_this_turn=pinned_turn,
-        user_pinned_uris=list(attached_files or []),
-        referenced_this_turn=readonly_turn,
-        advance_turn_age=False,
-    )
+    env_run_pins = list(env.run_pinned_files or []) if env is not None else []
+    active_plan_obj = env.active_plan if env is not None else None
     wc_state = existing_web_chat_state or {}
     pause_wc_mode = (env.web_chat_window_mode if env is not None else None) or wc_state.get("window_mode") or "same_window"
     pause_wc_hashes = (env.sent_hashes if env is not None else None) or wc_state.get("sent_hashes") or {}
@@ -368,11 +398,23 @@ def settle_paused_turn(
         "pending_handoff": routine_result.get("pending_handoff"),
         "wavefronts": routine_result.get("wavefronts", []),
     }
-    active_plan_obj = env.active_plan if env is not None else None
     with session_ledger.session_transaction(ctx):
         prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
         if session_id and not prompt_superseded:
             s_row_p = session_ledger.get_session_row(ctx, session_id)
+            prev_paused_plan = _parse_json_field(s_row_p, "active_plan_json", {})
+            paused_run_pins = resolve_active_run_pins(
+                existing_ws_list or [], active_plan_obj, prev_plan=prev_paused_plan, env_run_pins=env_run_pins
+            )
+            paused_ws = reconcile_working_set_ttl(
+                existing_ws_list or [],
+                pinned_this_turn=pinned_turn,
+                user_pinned_uris=list(attached_files or []),
+                referenced_this_turn=readonly_turn,
+                run_pins=paused_run_pins,
+                sync_run_pins=True,
+                advance_turn_age=False,
+            )
             p_ledger: Dict[str, Any] = _parse_json_field(s_row_p, "token_ledger_json", {})
             _apply_envelope_budget_floor(p_ledger, env)
             merged_pause_wc = session_ledger.merge_web_chat_state(
@@ -424,8 +466,12 @@ def settle_ingested_reply(
     """Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction."""
     quickpack_info = compile_query_quickpack(ctx, raw_text)
     auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
-    ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(raw_text, auto_complete=auto_comp)
-    clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
+    pre_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
+    pre_plan = _parse_json_field(pre_row, "active_plan_json", {}) if pre_row else {}
+    pre_ws = _parse_json_field(pre_row, "working_set_json", []) if pre_row else []
+    ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err = evaluate_ingested_reply_directives(
+        raw_text, active_plan=pre_plan, working_set=pre_ws, auto_complete=auto_comp
+    )
 
     fallback_path = ""
     auto_applied_plan = None
@@ -448,7 +494,8 @@ def settle_ingested_reply(
             }
             pre_snap = mk_snap(cur_ws, cur_plan)
             if ops_to_apply and s_row:
-                next_plan, _, next_task, files_to_tick = apply_task_manage_to_plan(
+                prev_ingest_act = (first_open_plan_task(raw_plan) or {}).get("id")
+                next_plan, comp_ingest, next_task, files_to_tick = apply_task_manage_to_plan(
                     raw_plan,
                     ops_to_apply,
                     default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
@@ -457,7 +504,8 @@ def settle_ingested_reply(
                 if next_plan is not None:
                     auto_applied_plan = next_plan
                     cur_plan = next_plan if next_plan.get("tasks") else None
-                    cur_ws = _rotate_ws_for_next_task(cur_ws, next_task)
+                    if comp_ingest is not None or (next_task or {}).get("id") != prev_ingest_act:
+                        cur_ws = _rotate_ws_for_next_task(cur_ws, next_task, plan_obj=auto_applied_plan)
                     session_ledger.set_session_plan_state(ctx, session_id, auto_applied_plan, working_set=cur_ws)
             if clean_prose:
                 ingest_snap = pre_snap if role == "user" else mk_snap(cur_ws, cur_plan)
@@ -473,6 +521,8 @@ def settle_ingested_reply(
         "task_manage_actions": staged_for_ui,
         "cleaned_patch_text": cleaned_patch_text,
         "unapplied_patches": cleaned_patch_text,
+        "readonly_refusal": ro_err,
+        "out_of_target_warnings": out_of_target_warnings,
         "active_plan": auto_applied_plan,
     }
 
@@ -552,7 +602,7 @@ def settle_committed_transaction(
         )
         auto_advanced = bool(auto_complete and completed_t is not None)
         if auto_advanced:
-            updated_ws = _rotate_ws_for_next_task(updated_ws, next_task)
+            updated_ws = _rotate_ws_for_next_task(updated_ws, next_task, plan_obj=plan_obj)
 
         now = time.time()
         session_ledger.set_session_last_transaction(ctx, clean_sid, clean_tx, updated_at=now)
@@ -628,42 +678,11 @@ def settle_plan_task_action(
         if next_plan is None:
             return {"status": "no_active_plan", "active_plan": None}
         existing_ws = _parse_json_field(s_row, "working_set_json", [])
-        existing_ws = _rotate_ws_for_next_task(existing_ws, next_task, ws_fn=reconcile_ws_fn)
+        existing_ws = _rotate_ws_for_next_task(existing_ws, next_task, ws_fn=reconcile_ws_fn, plan_obj=next_plan)
         session_ledger.set_session_plan_state(ctx, session_id, next_plan, working_set=existing_ws)
 
     _best_effort_tick_plan_files(ctx, next_plan, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
     return {"status": "success", "completed_task": completed_task, "next_task": next_task, "active_plan": next_plan}
-
-
-def settle_create_session(ctx, session_id: str, title: str) -> Dict[str, Any]:
-    """Creates a new session in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        rec = session_ledger.create_session_record(ctx, session_id, title)
-    return {"status": "success", "session_id": rec["session_id"], "title": rec["title"]}
-
-
-def settle_rename_session(ctx, session_id: str, title: str) -> Optional[Dict[str, Any]]:
-    """Renames a session in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        rec = session_ledger.rename_session_record(ctx, session_id, title)
-    if not rec:
-        return None
-    return {"status": "success", **rec}
-
-
-def settle_archive_session(ctx, session_id: str, archived: Optional[bool] = None) -> Optional[Dict[str, Any]]:
-    """Archives or unarchives a session in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        rec = session_ledger.archive_session_record(ctx, session_id, archived=archived)
-    if not rec:
-        return None
-    return {"status": "success", **rec}
-
-
-def settle_delete_session(ctx, session_id: str) -> Dict[str, Any]:
-    """Deletes a session and its messages in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        return session_ledger.delete_session_record(ctx, session_id)
 
 
 def settle_forward_rewind(
@@ -681,12 +700,6 @@ def settle_forward_rewind(
             session_id=session_id,
             restore_composer=restore_composer,
         )
-
-
-def settle_cancel_turn(ctx, session_id: str) -> None:
-    """Clears active_job_id and checkpoint_json on cancel in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        session_ledger.clear_session_active_job(ctx, session_id, clear_checkpoint=True)
 
 
 def settle_prompt_submission(
@@ -722,39 +735,6 @@ def settle_prompt_submission(
             ctx, session_id, job_id, updated_at=now, clear_checkpoint=(not is_resume)
         )
     return user_msg_id
-
-
-def settle_bind_active_job(
-    ctx,
-    *,
-    session_id: str,
-    job_id: str,
-    expected_current: Optional[str] = None,
-    now: Optional[float] = None,
-) -> None:
-    """Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement."""
-    with session_ledger.session_transaction(ctx):
-        session_ledger.set_session_active_job(
-            ctx,
-            session_id,
-            job_id,
-            updated_at=now,
-            expected_current=expected_current,
-        )
-
-
-def settle_budget_ratchet(ctx, session_id: str, resolved_budget: Dict[str, Any]) -> None:
-    """Persists a ratcheted session budget ceiling in one DB transaction."""
-    with session_ledger.session_transaction(ctx):
-        session_ledger.set_session_token_ledger(ctx, session_id, resolved_budget)
-
-
-def settle_worker_error(ctx, session_id: Optional[str]) -> None:
-    """Clears active_job_id on worker exception in one DB transaction."""
-    if not session_id:
-        return
-    with session_ledger.session_transaction(ctx):
-        session_ledger.clear_session_active_job(ctx, session_id)
 
 
 def reconcile_missed_bridge_commit(ctx, session_id: str, s_row: Any) -> None:

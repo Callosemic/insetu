@@ -320,7 +320,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/system/components/ui_system_settings.js": 1808,  # Dec 7 (was 1845): the settings action handler moved to ui_settings_actions.js; Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
     "insetu/core/bridge/bridge_vfs.py": 1586,  # Dec 3 (was 1617)
-    "insetu/core/llm/engine_llm.py": 788,  # Dec 3 (was 815): moved default endpoints/profiles to llm_catalog.py
+
     "insetu/core/utils_core.py": 1497,  # Dec 8 (was 1495): +1, the repeater secret writer checks write_secret before encrypting (which can create the key); +1, the repeater secret writer holds the vault lock; Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
     "insetu/core/system/system.js": 1439,  # Nov 17 (was 1467): Migrated to AkasaBackendAdapter
@@ -945,9 +945,9 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
             self._check_llm_call_origin(node)
-            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_views.py, and session_ledger.py outside session_transaction()
+            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_housekeeping.py, session_views.py, and session_ledger.py outside session_transaction()
             if (
-                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_views.py", "session_ledger.py")
+                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_housekeeping.py", "session_views.py", "session_ledger.py")
                 and not (self.filename == "session_ledger.py" and self.current_function_name == "session_transaction")
                 and isinstance(node.func, ast.Attribute)
                 # The ctx.db wrapper's delete/update/insert_or_replace commit internally, so they count as commits.

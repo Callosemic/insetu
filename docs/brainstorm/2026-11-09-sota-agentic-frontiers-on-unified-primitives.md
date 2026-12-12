@@ -111,6 +111,7 @@ In `insetu/core/llm/llm_drivers.py` (`run_single_inference` and the SSE stream l
 ---
 
 ## 5. Frontier 4: Closed-Loop Preview & DOM Telemetry (`render` Lens & Runtime Console Sensor)
+*Decided 2026-12-09:* until this lands, a change people can see gets a look check: the plan lists what to look at, at which widths, and a person answers it (on a decision card, with the agent chat UI, P29). The `render` lens becomes the look check's deterministic first pass; the judgement stays with the person. The UI is a domain of its own (orchestrator model §14).
 
 ### 5.1 The Gap
 When modifying frontend Lit components (`insetu/core/**/*.js`, `sutram/sutram/js/*.js`), static linters (`rules_javascript.py` and `sutram_consumer_linter.py`) catch contract violations at rest, and Node's `js_loader.mjs` tests pure state logic. However, visual layout regressions, Shadow DOM slot mismatches, or runtime browser console errors (`Uncaught TypeError` during `firstUpdated()` or `render()`) only manifest when the component mounts in a real browser DOM.

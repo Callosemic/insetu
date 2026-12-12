@@ -1,6 +1,7 @@
 ---
 id: debt_ratchet
 title: Technical Debt Ratchet
+default_epistemic_mode: edit
 domain: Core Agent
 description: Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and applies a surgical cleanup patch if needed.
 slash_command: /ratchet
@@ -16,6 +17,7 @@ nodes:
   - id: triage_turn_diff
     type: llm
     tier: decision
+    carries_step_mode: false
     parents:
       - collect_turn_diff
     order: 15
@@ -27,6 +29,7 @@ nodes:
   - id: audit_turn_diff
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - triage_turn_diff
     order: 20

@@ -11,6 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.agent.routine_loader import load_routine_definition
+from insetu.core.agent.step_state import EPISTEMIC_MODES, required_modes_for_routine, validate_tier_name
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
 from insetu.core.sdk import is_routine_banned_capability
 from insetu.core.utils_core import BoundedCache, InSetuURI, get_sister_repos
@@ -136,10 +137,34 @@ def check_routine(ctx, routine: Dict[str, Any]) -> List[Dict[str, Any]]:
     `## <node>` section) if it has one, otherwise its `prompt_uri`, otherwise the routine's `include_prompt`.
     """
     findings: List[Dict[str, Any]] = []
-    for node in routine.get("nodes") or []:
+    if not isinstance(routine, dict):
+        return findings
+    all_nodes = _iter_all_routine_nodes(routine.get("nodes"))
+    has_bridge_sync = any(
+        str(nd.get("type") or "").lower() == "exec" and str(nd.get("capability") or "").strip().lower() == "bridge.sync"
+        for nd in all_nodes
+    )
+    declared_def_mode = str(routine.get("default_epistemic_mode") or "").strip().lower()
+    if has_bridge_sync and declared_def_mode not in EPISTEMIC_MODES:
+        findings.append(_finding(
+            "warning",
+            "missing_default_epistemic_mode",
+            None,
+            None,
+            "Routine runs bridge.sync without declaring default_epistemic_mode (e.g. 'edit').",
+        ))
+    req_modes = required_modes_for_routine(routine)
+    for node in all_nodes:
         if not isinstance(node, dict) or str(node.get("type", "llm")).lower() != "llm":
             continue
         node_id = node.get("id")
+        raw_tier = node.get("tier")
+        if raw_tier and "{{" not in str(raw_tier):
+            try:
+                validate_tier_name(raw_tier)
+            except ValueError as te:
+                findings.append(_finding("error", "invalid_tier", node_id, None, str(te)))
+        mode_prompts = node.get("mode_prompts") if isinstance(node.get("mode_prompts"), dict) else {}
         raw_prompt = str(node.get("prompt") or node.get("user_message") or "").strip()
         if _DASHES_ONLY.fullmatch(raw_prompt or "-"):
             raw_prompt = ""
@@ -147,10 +172,35 @@ def check_routine(ctx, routine: Dict[str, Any]) -> List[Dict[str, Any]]:
         if prompt_uri:
             prompt_uri = InSetuURI.canonicalize(prompt_uri, default_prefix="ctx://prompts/")
 
-        if raw_prompt:
+        if mode_prompts:
+            for m_key in mode_prompts:
+                if str(m_key).strip().lower() not in EPISTEMIC_MODES:
+                    findings.append(_finding(
+                        "error",
+                        "invalid_mode_section",
+                        node_id,
+                        None,
+                        f"Node '{node_id}' has unknown mode prompt section '## {node_id}:{m_key}'.",
+                    ))
+        if mode_prompts and not raw_prompt and not prompt_uri:
+            for req_m in req_modes:
+                if not str(mode_prompts.get(req_m) or "").strip():
+                    findings.append(_finding(
+                        "error",
+                        "missing_mode_section",
+                        node_id,
+                        None,
+                        f"Node '{node_id}' is missing required mode prompt section '## {node_id}:{req_m}'.",
+                    ))
+        if raw_prompt or mode_prompts:
             base_uri = prompt_uri or str(routine.get("filepath") or "ctx://prompts/routine.md")
-            expanded = resolve_prompt_text(ctx, target_uri=base_uri, raw_content=raw_prompt, interpolate_vars=False) or ""
-            findings.extend(_missing_includes(expanded, node_id))
+            if raw_prompt:
+                expanded = resolve_prompt_text(ctx, target_uri=base_uri, raw_content=raw_prompt, interpolate_vars=False) or ""
+                findings.extend(_missing_includes(expanded, node_id))
+            for m_body in mode_prompts.values():
+                if str(m_body or "").strip():
+                    exp_m = resolve_prompt_text(ctx, target_uri=base_uri, raw_content=str(m_body), interpolate_vars=False) or ""
+                    findings.extend(_missing_includes(exp_m, node_id))
             continue
         if not prompt_uri:
             findings.append(_finding(

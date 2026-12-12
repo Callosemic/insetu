@@ -7,11 +7,14 @@ Contains zero SQL writes and zero database commits; session persistence is owned
 """
 
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import fnmatch
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
+from insetu.core.agent.step_state import first_open_plan_task, format_invalid_kind_feedback
 from insetu.core.agent.schemas.plan import (
     build_promoted_plan_markdown,
+    canonicalize_plan_uris,
     extract_task_manage_directives,
     reduce_plan_actions,
     tick_task_in_plan_markdown,
@@ -19,6 +22,7 @@ from insetu.core.agent.schemas.plan import (
 from insetu.core.bridge.parser import (
     parse_blocks,
     serialize_block_chunk,
+    strip_yomama_blocks_keep_prose,
 )
 from insetu.core.sdk import slugify
 from insetu.core.utils_core import (
@@ -33,6 +37,113 @@ def _canon_plan_uri(raw_uri: Any) -> str:
         return InSetuURI.canonicalize(str(raw_uri)) if raw_uri else ""
     except Exception:
         return str(raw_uri or "")
+
+
+def enrich_plan_task_reads(task_dict: Dict[str, Any], candidate_reads: List[str]) -> List[str]:
+    """Appends unique read URIs (excluding task targets) onto `task_dict['reads']` and returns the updated list."""
+    t_targets = {_canon_plan_uri(u) for u in (task_dict.get("targets") or []) if u}
+    t_reads = [r for r in (task_dict.get("reads") or []) if _canon_plan_uri(r) not in t_targets]
+    seen_reads = {_canon_plan_uri(r) for r in t_reads}
+    for u in (candidate_reads or []):
+        cu = _canon_plan_uri(u)
+        if cu and cu not in t_targets and cu not in seen_reads:
+            t_reads.append(u)
+            seen_reads.add(cu)
+    task_dict["reads"] = t_reads
+    return t_reads
+
+
+def record_step_read(active_plan: Optional[Dict[str, Any]], uris: List[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Records `uris` (excluding targets) on the active task's `reads` list; returns `(active_task, added_read_uris)`."""
+    act_t = first_open_plan_task(active_plan)
+    if act_t is None or not uris:
+        return act_t, []
+    before = {_canon_plan_uri(r) for r in (act_t.get("reads") or []) if r}
+    enrich_plan_task_reads(act_t, uris)
+    added = [u for u in uris if _canon_plan_uri(u) not in before and _canon_plan_uri(u) in {_canon_plan_uri(r) for r in act_t.get("reads") or []}]
+    return act_t, added
+
+
+def _rename_scope_covers_uri(raw_scope: str, canon_uri: str) -> bool:
+    """True when a RENAME SCOPE prefix or glob covers `canon_uri`; glob scopes are decided strictly by fnmatch."""
+    if not raw_scope or not canon_uri:
+        return False
+    if "*" in raw_scope or "?" in raw_scope:
+        full_pat = _canon_plan_uri(raw_scope)
+        return bool(full_pat) and fnmatch.fnmatch(canon_uri, full_pat)
+    clean_scope = _canon_plan_uri(raw_scope)
+    if not clean_scope:
+        return False
+    prefix = clean_scope.rstrip("/")
+    return canon_uri == prefix or canon_uri.startswith(prefix + "/")
+
+
+def check_patch_against_step_scope(
+    patch_text: str,
+    *,
+    active_plan: Optional[Dict[str, Any]] = None,
+    readonly_files: Optional[List[str]] = None,
+) -> Tuple[List[str], List[str], str]:
+    """
+    Single Source of Truth read-only and target-scope gate for Yomama patches (both automated routine runs and pasted replies).
+    Returns `(refused_readonly_uris, out_of_target_warnings, refusal_error_message)`.
+    """
+    parsed_blocks = parse_blocks(patch_text or "")
+    if not parsed_blocks:
+        return [], [], ""
+
+    act_t = first_open_plan_task(active_plan)
+    readonly_set: Set[str] = {_canon_plan_uri(u) for u in (readonly_files or []) if u}
+    if act_t and act_t.get("reads"):
+        readonly_set.update(_canon_plan_uri(u) for u in act_t["reads"] if u)
+    readonly_set.discard("")
+
+    ro_hits: Set[str] = set()
+    touched_files: List[str] = []
+    for raw_file, blks in parsed_blocks.items():
+        cf = _canon_plan_uri(raw_file)
+        if cf and cf in readonly_set:
+            ro_hits.add(cf)
+        if cf and cf not in touched_files and not any(isinstance(b, dict) and b.get("type") == "rename" for b in (blks or [])):
+            touched_files.append(cf)
+        for blk in (blks or []):
+            if not isinstance(blk, dict):
+                continue
+            btype = blk.get("type")
+            if btype in ("relocate", "rename", "move_file", "archive_file", "delete_file"):
+                for end_key in ("source_uri", "target_uri"):
+                    end_val = blk.get(end_key)
+                    if end_val:
+                        ce = _canon_plan_uri(end_val)
+                        if ce in readonly_set:
+                            ro_hits.add(ce)
+                        if ce and ce not in touched_files:
+                            touched_files.append(ce)
+                if btype == "rename":
+                    scope_val = str(blk.get("scope") or raw_file or "").strip()
+                    for ro_u in readonly_set:
+                        if _rename_scope_covers_uri(scope_val, ro_u):
+                            ro_hits.add(ro_u)
+                    canon_scope = _canon_plan_uri(scope_val)
+                    if canon_scope and canon_scope not in touched_files:
+                        touched_files.append(canon_scope)
+
+    if ro_hits:
+        ro_list = sorted(ro_hits)
+        err = (
+            f"Refused entire patch batch (including target blocks) because it touches read-only file(s) "
+            f"{', '.join(ro_list)}; request a move to targets via TASK_MANAGE UPDATE first."
+        )
+        return ro_list, [], err
+
+    warnings: List[str] = []
+    if act_t is not None:
+        act_id = act_t.get("id") or "?"
+        allowed_targets = {_canon_plan_uri(u) for u in (act_t.get("targets") or []) if u}
+        for tf in touched_files:
+            if tf and tf not in allowed_targets:
+                warnings.append(f"Patch modifies '{tf}', which is outside active step [{act_id}] targets.")
+    return [], warnings, ""
 
 
 def apply_task_manage_to_plan(
@@ -60,6 +171,7 @@ def partition_turn_task_directives(
     *,
     preset_actions: Optional[List[Dict[str, Any]]] = None,
     auto_complete: bool = False,
+    active_plan: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
     """Extracts `TASK_MANAGE` directives and partitions them into `(immediate_ops, staged_for_ui, cleaned_patch_text)`."""
     extracted_actions, cleaned_patch_text = extract_task_manage_directives(raw_text or "")
@@ -74,9 +186,75 @@ def partition_turn_task_directives(
         immediate_ops = ("add", "update", "set_active", "complete", "reopen", "drop")
     else:
         immediate_ops = ("add", "update") if has_complete_op else ("add", "update", "set_active")
-    ops_to_apply = [a for a in task_actions if a.get("op") in immediate_ops]
-    staged_for_ui = [a for a in task_actions if a.get("op") not in immediate_ops]
+    plan_tasks_by_id = {
+        str(t.get("id")): t
+        for t in ((active_plan.get("tasks") or []) if isinstance(active_plan, dict) else [])
+        if isinstance(t, dict) and t.get("id")
+    }
+    if any(a.get("invalid_kind") is not None for a in task_actions):
+        return [], [], ""
+    ops_to_apply: List[Dict[str, Any]] = []
+    staged_for_ui: List[Dict[str, Any]] = []
+    for raw_act in task_actions:
+        act = dict(raw_act)
+        if act.get("op") in ("update", "add") and act.get("targets"):
+            tid = str(act.get("task_id") or "")
+            t_cur = plan_tasks_by_id.get(tid)
+            if t_cur is not None:
+                cur_reads = set(canonicalize_plan_uris(t_cur.get("reads")))
+                promoted = [u for u in canonicalize_plan_uris(act["targets"]) if u in cur_reads]
+                if promoted:
+                    act["promote_reads"] = promoted
+                    staged_for_ui.append(act)
+                    continue
+        if act.get("op") in immediate_ops:
+            ops_to_apply.append(act)
+        else:
+            staged_for_ui.append(act)
     return ops_to_apply, staged_for_ui, cleaned_patch_text
+
+
+def find_invalid_task_manage_kinds(raw_text: str) -> List[Dict[str, Any]]:
+    """Returns any TASK_MANAGE actions carrying an `invalid_kind` marker."""
+    extracted, _ = extract_task_manage_directives(raw_text or "")
+    return [dict(a) for a in extracted if a.get("invalid_kind") is not None]
+
+
+def evaluate_ingested_reply_directives(
+    raw_text: str,
+    *,
+    active_plan: Optional[Dict[str, Any]],
+    working_set: List[Dict[str, Any]],
+    auto_complete: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str, str, List[str], str]:
+    """
+    Pure pre-transaction gate for pasted/ingested replies: refuses invalid TASK_MANAGE kinds,
+    collects session run pins (minus active targets) as read-only files, and runs `check_patch_against_step_scope`.
+    Returns `(ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err)`.
+    """
+    invalid_kinds = find_invalid_task_manage_kinds(raw_text)
+    if invalid_kinds:
+        return [], [], "", f"⛔ {format_invalid_kind_feedback(invalid_kinds)}", [], ""
+    plan_arg = active_plan if (isinstance(active_plan, dict) and active_plan.get("tasks")) else None
+    ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(
+        raw_text, auto_complete=auto_complete, active_plan=plan_arg
+    )
+    clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
+    act_t = first_open_plan_task(plan_arg)
+    act_targets = set(canonicalize_plan_uris((act_t or {}).get("targets")))
+    paste_ro_pins = [
+        u for u in canonicalize_plan_uris(
+            [w.get("filepath") for w in (working_set or []) if isinstance(w, dict) and w.get("run_pin") and w.get("filepath")]
+        )
+        if u not in act_targets
+    ]
+    ro_hits, out_of_target_warnings, ro_err = check_patch_against_step_scope(
+        cleaned_patch_text, active_plan=plan_arg, readonly_files=paste_ro_pins
+    )
+    if ro_hits:
+        cleaned_patch_text = ""
+        clean_prose = f"{clean_prose}\n\n⛔ {ro_err}".strip() if clean_prose else f"⛔ {ro_err}"
+    return ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err
 
 
 def reconcile_plan_file_ticks_on_disk(
@@ -263,39 +441,17 @@ def execute_bridge_sync_and_test_gate(
         if callable(is_cancelled_fn) and is_cancelled_fn():
             raise RuntimeError("Agent turn cancelled by user.")
         parsed_blocks = parse_blocks(patch_text)
-        readonly_set = set(envelope.readonly_files)
-
-        def _is_readonly(raw_uri: Any) -> bool:
-            if not raw_uri:
-                return False
-            try:
-                return raw_uri in readonly_set or InSetuURI.canonicalize(str(raw_uri)) in readonly_set
-            except Exception:
-                return raw_uri in readonly_set
-
-        # A cross-file op makes the bridge accept both of its ends, so neither end may be a read-only file.
-        ro_cross_files = sorted({
-            str(blk.get(end_key))
-            for blks in parsed_blocks.values() for blk in (blks or [])
-            if isinstance(blk, dict) and blk.get("type") in ("relocate", "rename", "move_file", "archive_file", "delete_file")
-            for end_key in ("source_uri", "target_uri")
-            if _is_readonly(blk.get(end_key))
-        })
-        if ro_cross_files:
+        ro_hits, out_of_target_warnings, ro_err = check_patch_against_step_scope(
+            patch_text, active_plan=envelope.active_plan, readonly_files=envelope.readonly_files
+        )
+        if ro_hits:
             with context_lock:
                 set_node_state_fn(nid, {
-                    "status": "failed", "can_commit": False, "failed_cells": [],
-                    "error": f"The patch moves content into or out of read-only file(s) {', '.join(ro_cross_files)}; nothing was applied.",
+                    "status": "failed", "can_commit": False, "refused_readonly": True,
+                    "failed_cells": [], "error": ro_err,
                 })
             return final_response_text, last_transaction_id
-        target_files = [f for f in parsed_blocks.keys() if not _is_readonly(f)]
-        if parsed_blocks and not target_files:
-            with context_lock:
-                set_node_state_fn(nid, {
-                    "status": "failed", "can_commit": False, "failed_cells": [],
-                    "error": "The patch targets only read-only files; nothing was applied.",
-                })
-            return final_response_text, last_transaction_id
+        target_files = list(parsed_blocks.keys())
 
         bridge_res = ctx.call(
             "bridge.sync", text=patch_text, active_files=target_files, dry_run=is_validate_only,
@@ -341,6 +497,7 @@ def execute_bridge_sync_and_test_gate(
                     "status": "completed", "can_commit": True, "failed_cells": [],
                     "transaction_id": last_transaction_id, "committed_files": list(target_files),
                     "bridge_telemetry": bridge_res, "test_diagnostics": test_diag_res,
+                    "out_of_target_warnings": out_of_target_warnings,
                 }
                 if requested_test_run_id:
                     node_state["test_run_id"] = requested_test_run_id

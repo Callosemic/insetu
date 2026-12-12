@@ -283,22 +283,26 @@ class TestTopologyBufferByOrigin(_WorkspaceCase):
             get_ctx.return_value = SimpleNamespace(jobs=SimpleNamespace(submit=lambda *a, **k: None))
             engine_topology._resolve_folded_events("default", origin, [{"filepath": f"vfs://alpha/{rel}", "operation": "save"}])
 
+    def _buffered(self):
+        return [r["filepath"] for r in self._db().execute("SELECT filepath FROM topology_event_buffer").fetchall()]
+
     def test_a_resolve_job_takes_only_its_own_writers_rows(self):
         self._fold("ui", "pkg/a.py")
         self._fold("mcp", "pkg/b.py")
-        drained = engine_topology.resolve_topology_buffer("default", writer_class="machine")
-        self.assertEqual([e["filepath"] for e in drained], ["vfs://alpha/pkg/b.py"])
-        left = [r["filepath"] for r in self._db().execute("SELECT filepath FROM topology_event_buffer").fetchall()]
-        self.assertEqual(left, ["vfs://alpha/pkg/a.py"])
-        self.assertEqual(engine_topology.resolve_topology_buffer("default")[0]["filepath"], "vfs://alpha/pkg/a.py")
+        # Only this test's two rows are asserted: other tests' writes can reach the shared buffer from the slew loop.
+        drained = [e["filepath"] for e in engine_topology.resolve_topology_buffer("default", writer_class="machine")]
+        self.assertIn("vfs://alpha/pkg/b.py", drained)
+        self.assertNotIn("vfs://alpha/pkg/a.py", drained)
+        self.assertIn("vfs://alpha/pkg/a.py", self._buffered())
+        self.assertIn("vfs://alpha/pkg/a.py", [e["filepath"] for e in engine_topology.resolve_topology_buffer("default")])
 
     def test_the_resolve_worker_drains_its_own_class(self):
         self._fold("ui", "pkg/a.py")
         self._fold("mcp", "pkg/b.py")
         with patch.object(engine_topology.time, "sleep"), execution_frame(workspace_id="default", origin="mcp"):
             engine_topology._background_resolve_topology("default")
-        left = [r["filepath"] for r in self._db().execute("SELECT filepath FROM topology_event_buffer").fetchall()]
-        self.assertEqual(left, ["vfs://alpha/pkg/a.py"])
+        self.assertIn("vfs://alpha/pkg/a.py", self._buffered())
+        self.assertNotIn("vfs://alpha/pkg/b.py", self._buffered())
 
 
 class TestMachinePreviewStart(_PreviewCase):

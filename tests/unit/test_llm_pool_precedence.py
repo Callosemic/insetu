@@ -9,10 +9,10 @@ import akasa
 import akasa.utils as akasa_utils
 from akasa.vfs import sync_vfs_barrier
 
-from insetu.core.llm.engine_llm import (
-    llm_bp,
+from insetu.core.llm.engine_llm import llm_bp
+from insetu.core.llm.llm_pool import (
     get_compute_pool_and_profiles,
-    _resolve_tier_execution_target,
+    resolve_tier_execution_target,
 )
 from insetu.core.llm.llm_catalog import _model_provider_prefix
 
@@ -53,7 +53,7 @@ class TestLlmPoolPrecedence(unittest.TestCase):
     def test_fresh_install_uses_the_schema_default_pool(self):
         state = get_compute_pool_and_profiles(self.ctx)
         self.assertEqual([ep["id"] for ep in state["endpoints"]], ["anthropic_main", "web_chat"])
-        fast = _resolve_tier_execution_target(self.ctx, "fast")
+        fast = resolve_tier_execution_target(self.ctx, "fast")
         self.assertEqual(fast["endpoint_id"], "anthropic_main")
         self.assertEqual(fast["model"], "claude-3-5-haiku-latest")
 
@@ -76,11 +76,11 @@ class TestLlmPoolPrecedence(unittest.TestCase):
                 },
             }],
         })
-        thinking = _resolve_tier_execution_target(self.ctx, "thinking")
+        thinking = resolve_tier_execution_target(self.ctx, "thinking")
         self.assertEqual(thinking["endpoint_id"], "local_box")
         self.assertEqual(thinking["model"], "llama-thinking")
-        self.assertEqual(_resolve_tier_execution_target(self.ctx, "standard")["model"], "llama-standard")
-        self.assertEqual(_resolve_tier_execution_target(self.ctx, "fast")["model"], "llama-standard", "Blank fast tier falls back to the standard model")
+        self.assertEqual(resolve_tier_execution_target(self.ctx, "standard")["model"], "llama-standard")
+        self.assertEqual(resolve_tier_execution_target(self.ctx, "fast")["model"], "llama-standard", "Blank fast tier falls back to the standard model")
 
     def test_active_profile_selection_routes_tiers_to_selected_profile(self):
         self._save({
@@ -108,7 +108,7 @@ class TestLlmPoolPrecedence(unittest.TestCase):
             ],
             "active_profile_id": "cloud_prof",
         })
-        thinking = _resolve_tier_execution_target(self.ctx, "thinking")
+        thinking = resolve_tier_execution_target(self.ctx, "thinking")
         self.assertEqual(thinking["endpoint_id"], "cloud_box")
         self.assertEqual(thinking["model"], "claude-3-7-sonnet-latest")
 

@@ -1,6 +1,7 @@
 ---
 id: plan
 title: Living Architectural Plan Builder
+default_epistemic_mode: plan
 domain: Core Agent
 description: Drafts or refines a persistent Markdown architectural plan using Yomama patches and verifies all referenced file targets via Cartographer.
 slash_command: /plan
@@ -21,7 +22,8 @@ nodes:
     order: 10
   - id: draft_plan
     type: llm
-    tier: high
+    tier: thinking
+    carries_step_mode: true
     parents:
       - ensure_plan
       - load_overview

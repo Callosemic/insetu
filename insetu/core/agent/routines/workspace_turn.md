@@ -35,12 +35,13 @@ nodes:
   - id: classify_intent
     type: llm
     tier: decision
+    carries_step_mode: false
     parents: []
     order: 10
     when: "{{ global.has_raw_patches }} == False"
     output_schema: intent_classification
     max_retries: 1
-    system: "Classify the user's workspace intent. Return JSON {'intent': 'EDIT_CODE' | 'EDIT_PLAN' | 'CHAT_ONLY'}."
+    system: "Classify the user's workspace intent. Return JSON {'intent': 'EDIT_CODE' | 'EDIT_PLAN' | 'CHAT_ONLY', 'epistemic_mode': 'explore' | 'plan' | 'edit' | 'verify' | 'audit' | 'explain', 'scope_mode': 'step' | 'plan' | 'turn' | 'dirty' | 'backlog'}."
     sets_global:
       effective_intent: "{{ nodes.classify_intent.intent }}"
   - id: dispatch_routine
@@ -69,4 +70,4 @@ Determine if the user wishes to:
 1. EDIT_CODE (modify existing source code files)
 2. EDIT_PLAN (create or update a markdown blueprint/design doc)
 3. CHAT_ONLY (answer a question without modifying files)
-Respond with JSON: {"intent": "EDIT_CODE" | "EDIT_PLAN" | "CHAT_ONLY"}
+Respond with JSON: {"intent": "EDIT_CODE" | "EDIT_PLAN" | "CHAT_ONLY", "epistemic_mode": "explore" | "plan" | "edit" | "verify" | "audit" | "explain", "scope_mode": "step" | "plan" | "turn" | "dirty" | "backlog"}

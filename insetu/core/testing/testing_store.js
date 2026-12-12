@@ -228,6 +228,25 @@ export const TestingStore = createExtensionStore('Testing', (() => {
             return text;
         },
 
+        fetchFullLog: async (runId) => {
+            const parts = [];
+            let offset = 0;
+            for (;;) {
+                const chunk = await TestingStore.getState().readLogChunk(runId, offset, 262144);
+                if (chunk.failed) throw new Error('Could not read the test log.');
+                parts.push(chunk.text);
+                if (chunk.next_offset <= offset || chunk.next_offset >= chunk.total_size) break;
+                offset = chunk.next_offset;
+            }
+            return parts.join('');
+        },
+
+        copyRunLog: async (runId) => {
+            const text = await window.inSetu.utils.copyTextFromPromise(() => TestingStore.getState().fetchFullLog(runId));
+            window.inSetu?.ui?.setGlobalStatus?.('Copied full test log!', 2000);
+            return text;
+        },
+
         readLogChunk: async (runId, offset = 0, maxBytes = 65536) => {
             try {
                 const body = await window.inSetu.api.getJson(

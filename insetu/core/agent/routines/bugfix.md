@@ -1,6 +1,7 @@
 ---
 id: bugfix
 title: Root-Cause Bugfix Pipeline
+default_epistemic_mode: edit
 domain: Core Agent
 description: Performs root-cause analysis on a bug report or stack trace and applies a minimal, non-regressive Yomama fix.
 slash_command: /bugfix
@@ -13,13 +14,15 @@ nodes:
     order: 10
   - id: diagnose_root_cause
     type: llm
-    tier: medium
+    tier: standard
+    carries_step_mode: false
     parents:
       - load_overview
     order: 20
   - id: synthesize_fix
     type: llm
-    tier: high
+    tier: thinking
+    carries_step_mode: true
     parents:
       - diagnose_root_cause
     order: 30

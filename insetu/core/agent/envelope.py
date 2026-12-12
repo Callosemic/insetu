@@ -2,14 +2,16 @@
 import copy
 from dataclasses import dataclass, field, fields
 import hashlib
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
 from insetu.core.utils_core import InSetuURI
 from insetu.core.agent.routine_loader import RESERVED_ROUTINE_NODE_IDS, is_prose_document_uri
 from insetu.core.agent.schemas.plan import format_active_plan_meta_projection
+from insetu.core.agent.schemas.rag import ContextSliceReference
 
 BucketName = Literal["governance", "hierarchy", "meta", "data", "telemetry", "prompt"]
 LensName = Literal["full", "diff", "slice", "outline", "genesis"]
+LENS_RANK: Dict[str, int] = {"outline": 1, "slice": 2, "diff": 3, "genesis": 3, "full": 4}
 
 BUCKET_VOLATILITY_ORDER: Tuple[BucketName, ...] = (
     "governance",
@@ -21,12 +23,6 @@ BUCKET_VOLATILITY_ORDER: Tuple[BucketName, ...] = (
 )
 
 RESERVED_ENVELOPE_KEYS: Set[str] = set(RESERVED_ROUTINE_NODE_IDS)
-
-
-def _hash_projection(lens: str, content: str) -> str:
-    """Computes a stable content-addressed signature for a projected (lens, content) pair."""
-    digest = hashlib.sha256((content or "").encode("utf-8")).hexdigest()[:16]
-    return f"{lens}:{digest}"
 
 
 @dataclass
@@ -68,6 +64,10 @@ class RoutineEnvelope:
     routine_id: str = "workspace_turn"
     user_prompt: str = ""
     mode: str = "auto"
+    epistemic_mode: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = "edit"
+    scope_mode: Literal["step", "plan", "turn", "dirty", "backlog"] = "step"
+    piggybacked_epistemic_mode: str = ""
+    piggybacked_scope_mode: str = ""
     effective_intent: str = "EDIT_CODE"
     profile_id: str = "default"
     pinned_repos: List[str] = field(default_factory=list)
@@ -77,9 +77,13 @@ class RoutineEnvelope:
 
     # 2. 6-Bucket Working Set & Scout Buffers
     artifacts: Dict[str, ContextArtifact] = field(default_factory=dict)
+    reference_targets: List[ContextSliceReference] = field(default_factory=list)
+    run_pinned_files: List[str] = field(default_factory=list)
+    query_context_requested_uris: List[str] = field(default_factory=list)
     file_token_map: Dict[str, int] = field(default_factory=dict)
     attached_docs_content: str = ""
     recalled_messages_text: str = ""
+    transient_feedback: str = ""
     scouted_global_files: List[str] = field(default_factory=list)
     scouted_candidate_files: List[str] = field(default_factory=list)
     scouted_tasks: List[Dict[str, Any]] = field(default_factory=list)
@@ -169,6 +173,8 @@ class RoutineEnvelope:
             "user_prompt": self.user_prompt,
             "user_message": self.user_prompt,
             "mode": self.mode,
+            "epistemic_mode": self.epistemic_mode,
+            "scope_mode": self.scope_mode,
             "effective_intent": self.effective_intent,
             "has_raw_patches": self.has_raw_patches,
             "has_attached_files": bool(cur_all),
@@ -196,8 +202,40 @@ class RoutineEnvelope:
             "active_plan_prompt_block": self.render_active_plan_block(),
             "staged_task_actions": list(self.staged_task_actions),
             "scouted_global_files": list(self.scouted_global_files),
+            "run_pinned_files": list(self.run_pinned_files),
         }
         return out
+
+    def add_reference_target(
+        self,
+        uri: str,
+        *,
+        symbols: Optional[List[str]] = None,
+        reason: Optional[str] = None,
+        lens: LensName = "full",
+        source: str = "step_read",
+    ) -> None:
+        """Mounts a read-only reference file backed by ContextSliceReference at the requested lens (D4: read wins over pin while preserving user_pinned/constitution source)."""
+        if not uri or not self.is_repo_allowed(uri):
+            return
+        existing_ref = next((r for r in self.reference_targets if r.filepath == uri), None)
+        if existing_ref is None:
+            self.reference_targets.append(ContextSliceReference(filepath=uri, symbols=list(symbols or []), reason=reason))
+        else:
+            if symbols:
+                existing_ref.symbols = list(dict.fromkeys(existing_ref.symbols + list(symbols)))
+            if reason:
+                existing_ref.reason = reason
+        cur = self.artifacts.get(uri)
+        if cur is None:
+            self.artifacts[uri] = ContextArtifact(uri=uri, bucket="data", lens=lens, source=source, symbols=list(symbols or []))
+        else:
+            if LENS_RANK.get(lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("step_read", "probe"):
+                cur.lens = lens
+            if symbols:
+                cur.symbols = list(dict.fromkeys(cur.symbols + list(symbols)))
+            if source in ("step_read", "probe") and cur.source not in ("user_pinned", "constitution"):
+                cur.source = source
 
     def to_scope_dict(self, ctx=None) -> Dict[str, Any]:
         """Returns the read-only Mustache and condition evaluation scope projected from `RoutineEnvelope`."""
@@ -243,6 +281,7 @@ class RoutineEnvelope:
             if existing.source == "user_pinned" and source in ("scout_hop1", "scout_hop2"):
                 continue
             del self.artifacts[d_uri]
+            self.reference_targets = [r for r in self.reference_targets if r.filepath != d_uri]
             dropped_out.append(d_uri)
 
         def _upsert(uris: Optional[List[str]], target_lens: LensName, target_bucket: BucketName) -> None:
@@ -264,8 +303,7 @@ class RoutineEnvelope:
                     )
                     added_out.append(u)
                 else:
-                    lens_rank = {"outline": 1, "slice": 2, "diff": 3, "genesis": 3, "full": 4}
-                    if lens_rank.get(target_lens, 1) >= lens_rank.get(cur.lens, 1) or source in ("user_pinned", "probe"):
+                    if LENS_RANK.get(target_lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("user_pinned", "probe"):
                         cur.lens = target_lens
                         cur.bucket = effective_bucket
                     if req_syms:
@@ -305,6 +343,8 @@ class RoutineEnvelope:
             val = getattr(self, f.name)
             if f.name == "artifacts":
                 out["artifacts"] = {u: a.to_dict() for u, a in (val or {}).items()}
+            elif f.name == "reference_targets":
+                out["reference_targets"] = [r.to_dict() if hasattr(r, "to_dict") else dict(r) for r in (val or [])]
             else:
                 out[f.name] = copy.deepcopy(val)
         return out
@@ -334,6 +374,20 @@ class RoutineEnvelope:
                                 symbols=list(spec.get("symbols") or []),
                             )
                 kwargs["artifacts"] = arts
+                continue
+            if f.name == "reference_targets":
+                raw_refs = data.get("reference_targets") or []
+                refs_out: List[ContextSliceReference] = []
+                for item in raw_refs:
+                    if isinstance(item, ContextSliceReference):
+                        refs_out.append(ContextSliceReference(filepath=item.filepath, symbols=list(item.symbols), reason=item.reason))
+                    elif isinstance(item, dict) and item.get("filepath"):
+                        refs_out.append(ContextSliceReference(
+                            filepath=str(item["filepath"]),
+                            symbols=list(item.get("symbols") or []),
+                            reason=item.get("reason"),
+                        ))
+                kwargs["reference_targets"] = refs_out
                 continue
             raw_val = data.get(f.name)
             if raw_val is not None:
@@ -372,6 +426,13 @@ class RoutineEnvelope:
     ) -> None:
         """Merges working-set artifacts, active_plan, staged_task_actions, file_token_map, hashes, and execution_trace from a completed child RoutineEnvelope into this parent envelope."""
         self.artifacts = {k: ContextArtifact(**v.to_dict()) for k, v in child_env.artifacts.items()}
+        self.reference_targets = [ContextSliceReference(**r.to_dict()) for r in (child_env.reference_targets or [])]
+        if child_env.run_pinned_files:
+            self.run_pinned_files = list(dict.fromkeys(self.run_pinned_files + child_env.run_pinned_files))
+        if child_env.query_context_requested_uris:
+            self.query_context_requested_uris = list(dict.fromkeys(self.query_context_requested_uris + child_env.query_context_requested_uris))
+        self.epistemic_mode = child_env.epistemic_mode
+        self.scope_mode = child_env.scope_mode
         if child_env.effective_intent and child_env.effective_intent != "EDIT_CODE":
             self.effective_intent = child_env.effective_intent
         if child_env.global_vars:
@@ -401,18 +462,22 @@ class RoutineEnvelope:
                 self.execution_trace.append(copy.deepcopy(tr_item))
 
     def editable_uris(self) -> List[str]:
-        """Returns all full/diff/genesis-lens data/meta target URIs (excluding constitution files)."""
+        """Returns all full/diff/genesis-lens data/meta target URIs (excluding constitution and read-only reference files)."""
+        ref_set = {r.filepath for r in (self.reference_targets or []) if r.filepath}
         return [
             a.uri for a in self.artifacts.values()
-            if a.bucket in ("data", "meta") and a.lens in ("full", "diff", "genesis")
+            if a.bucket in ("data", "meta") and a.lens in ("full", "diff", "genesis") and a.uri not in ref_set
         ]
 
     def reference_uris(self) -> List[str]:
-        """Returns all slice-lens reference URIs."""
-        return [
-            a.uri for a in self.artifacts.values()
-            if a.bucket == "data" and a.lens == "slice"
-        ]
+        """Returns all read-only reference URIs (ContextSliceReference entries and slice-lens data artifacts)."""
+        ref_set = {r.filepath for r in (self.reference_targets or []) if r.filepath}
+        out: List[str] = []
+        for a in self.artifacts.values():
+            if a.bucket != "governance" and (a.uri in ref_set or (a.bucket == "data" and a.lens == "slice")):
+                if a.uri not in out:
+                    out.append(a.uri)
+        return out
 
     def constitution_uris(self) -> List[str]:
         """Returns all Tier 0 governance constitution URIs."""
@@ -432,16 +497,14 @@ class RoutineEnvelope:
 
     def partition_full_vs_delta_blocks(
         self,
-        rendered_blocks: List[Tuple[str, str, str]],
+        rendered_blocks: List[Union[Tuple[str, str, str], Tuple[str, str, str, str]]],
+        *,
+        force_resend_uris: Optional[Set[str]] = None,
     ) -> Tuple[str, str, Dict[str, str], Dict[str, Any]]:
         """
-        Given a list of `(artifact_uri, lens, block_text)` tuples in bucket volatility order,
-        computes:
-        1. `full_text`: Complete context payload (for 'new_window' mode and API calls).
-        2. `delta_text`: Incremental context payload containing only artifacts that were added,
-           promoted in lens, or modified on disk since the last paste into the same external chat window.
-        3. `next_hashes`: Updated `{uri: "lens:sha256"}` dictionary.
-        4. `delta_meta`: `{changed_uris, unchanged_uris, full_tokens, delta_tokens}`.
+        Given `(uri, lens, block_text[, source_sha256])` tuples in bucket volatility order,
+        partitions full vs. same-window delta payloads keyed on source content and highest lens already sent.
+        Files in `force_resend_uris` (or `self.query_context_requested_uris`) are always re-sent.
         """
         full_parts: List[str] = []
         delta_parts: List[str] = []
@@ -449,19 +512,37 @@ class RoutineEnvelope:
         changed_uris: List[str] = []
         baseline_hashes = {} if self.web_chat_window_mode == "new_window" else self.sent_hashes
         next_hashes: Dict[str, str] = dict(baseline_hashes)
+        forced = set(force_resend_uris or set()) | set(self.query_context_requested_uris or [])
 
-        for uri, lens, text_block in rendered_blocks:
+        for blk in rendered_blocks:
+            uri, lens, text_block = blk[0], blk[1], blk[2]
+            raw_src_hash = blk[3] if len(blk) >= 4 and blk[3] else ""
             if not text_block:
                 continue
             full_parts.append(text_block)
-            sig = _hash_projection(lens, text_block)
-            prev_sig = baseline_hashes.get(uri)
-            next_hashes[uri] = sig
-            if prev_sig == sig:
+            src_hash = (
+                str(raw_src_hash)[:16]
+                if raw_src_hash
+                else hashlib.sha256((text_block or "").encode("utf-8")).hexdigest()[:16]
+            )
+            prev_sig = str(baseline_hashes.get(uri) or "")
+            prev_lens, prev_hash = prev_sig.split(":", 1) if ":" in prev_sig else ("", "")
+            cur_rank = LENS_RANK.get(lens, 1)
+            prev_rank = LENS_RANK.get(prev_lens, 0)
+            is_unchanged = (
+                uri not in forced
+                and bool(prev_hash)
+                and prev_hash == src_hash
+                and prev_rank >= cur_rank
+            )
+            if is_unchanged:
                 unchanged_uris.append(uri)
+                next_hashes[uri] = prev_sig
             else:
                 changed_uris.append(uri)
                 delta_parts.append(text_block)
+                best_lens = prev_lens if (prev_hash == src_hash and prev_rank > cur_rank) else lens
+                next_hashes[uri] = f"{best_lens}:{src_hash}"
 
         self.staged_sent_hashes = next_hashes
 

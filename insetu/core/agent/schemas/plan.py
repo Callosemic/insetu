@@ -10,21 +10,39 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from insetu.core.utils_core import parse_frontmatter, update_frontmatter
+from insetu.core.agent.step_state import EPISTEMIC_MODES, first_open_plan_task
+from insetu.core.utils_core import InSetuURI, parse_frontmatter, update_frontmatter
 
 PLAN_TIERS = ("epic", "sprint")
 
 
+def canonicalize_plan_uris(uris: Any) -> List[str]:
+    """Canonicalizes and deduplicates a sequence of plan target or read URIs at ingress."""
+    out: List[str] = []
+    for u in (uris or []):
+        raw = str(u or "").strip()
+        if not raw:
+            continue
+        try:
+            canon = InSetuURI.canonicalize(raw)
+        except Exception:
+            canon = raw
+        if canon and canon not in out:
+            out.append(canon)
+    return out
+
+
 @dataclass
 class PlanTask:
-    """Atomic executable task with mandatory targets and test verification contract."""
+    """Atomic executable task with mandatory targets, read-only files, and test verification contract."""
     id: str
     description: str
     completed: bool = False
     transaction_id: Optional[str] = None
     targets: List[str] = field(default_factory=list)
+    reads: List[str] = field(default_factory=list)
     test_contract: Optional[str] = None
-    kind: Literal["explore", "edit", "verify"] = "edit"
+    kind: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = "edit"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -66,12 +84,14 @@ _SPRINT_HEADING_RE = re.compile(
 )
 
 
-def _parse_task_metadata(meta_str: str) -> Tuple[List[str], Optional[str], Optional[str]]:
+def _parse_task_metadata(meta_str: str) -> Tuple[List[str], List[str], Optional[str], Optional[str], Optional[str]]:
     targets: List[str] = []
+    reads: List[str] = []
     test_contract: Optional[str] = None
     tx_id: Optional[str] = None
+    kind_val: Optional[str] = None
     if not meta_str:
-        return targets, test_contract, tx_id
+        return targets, reads, test_contract, tx_id, kind_val
 
     for pair in meta_str.split(","):
         if ":" not in pair:
@@ -81,11 +101,15 @@ def _parse_task_metadata(meta_str: str) -> Tuple[List[str], Optional[str], Optio
         v = val.strip()
         if k == "targets":
             targets = [t.strip() for t in v.split() if t.strip()]
+        elif k == "reads":
+            reads = [r.strip() for r in v.split() if r.strip()]
+        elif k == "kind":
+            kind_val = v.lower()
         elif k in ("test_contract", "test"):
             test_contract = v
         elif k in ("tx", "tx_id", "transaction_id"):
             tx_id = v
-    return targets, test_contract, tx_id
+    return targets, reads, test_contract, tx_id, kind_val
 
 
 def parse_plan_markdown(raw_text: str) -> Tuple[bool, Optional[PlanDocument], str]:
@@ -124,19 +148,26 @@ def parse_plan_markdown(raw_text: str) -> Tuple[bool, Optional[PlanDocument], st
             t_id = task_m.group("id").strip()
             desc = task_m.group("desc").strip()
             meta_tag = task_m.group("meta") or ""
-            targets, test_contract, tx_id = _parse_task_metadata(meta_tag)
+            targets, reads, test_contract, tx_id, parsed_kind = _parse_task_metadata(meta_tag)
+            if parsed_kind is not None and parsed_kind not in EPISTEMIC_MODES:
+                return False, None, f"Task '{t_id}' declared invalid kind {parsed_kind!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
 
             tx_match = re.search(r'\(tx_([a-f0-9]+)\)', desc)
             if tx_match and not tx_id:
                 tx_id = f"tx_{tx_match.group(1)}"
 
+            canon_targets = canonicalize_plan_uris(targets)
+            canon_t_set = set(canon_targets)
+            canon_reads = [r for r in canonicalize_plan_uris(reads) if r not in canon_t_set]
             task = PlanTask(
                 id=t_id,
                 description=desc,
                 completed=checked,
                 transaction_id=tx_id,
-                targets=targets,
+                targets=canon_targets,
+                reads=canon_reads,
                 test_contract=test_contract,
+                kind=(parsed_kind if parsed_kind in EPISTEMIC_MODES else "edit"),  # type: ignore[arg-type]
             )
             if current_sprint is not None and tier_val == "epic":
                 current_sprint.tasks.append(task)
@@ -178,8 +209,12 @@ def serialize_plan_markdown(plan: PlanDocument) -> str:
         box = "x" if t.completed else " "
         tx_str = f" ({t.transaction_id})" if (t.completed and t.transaction_id) else ""
         meta_pairs = []
+        if t.kind and t.kind != "edit":
+            meta_pairs.append(f"kind: {t.kind}")
         if t.targets:
             meta_pairs.append(f"targets: {' '.join(t.targets)}")
+        if t.reads:
+            meta_pairs.append(f"reads: {' '.join(t.reads)}")
         if t.test_contract:
             meta_pairs.append(f"test_contract: {t.test_contract}")
         meta_comment = f" <!-- {', '.join(meta_pairs)} -->" if meta_pairs else ""
@@ -208,9 +243,10 @@ def get_plan_schema_directive() -> str:
         "---\n\n"
         "# Title\n\n"
         "## Sprint 1: Focus Area Title\n"
-        "- [ ] [S1.T1] Task description <!-- targets: vfs://repo/file.py, test_contract: vfs://repo/tests/test_file.py::test_case -->\n"
+        "- [ ] [S1.T1] Task description <!-- kind: edit, targets: vfs://repo/file.py, reads: vfs://repo/ref.py, test_contract: vfs://repo/tests/test_file.py::test_case -->\n"
         "```\n"
-        "Every task MUST declare `targets:` (candidate vfs:// files) and `test_contract:` (unit test to verify the change)."
+        "Valid task kinds are strictly: `explore`, `plan`, `edit`, `verify`, `audit`, `explain`. "
+        "Declare `targets:` (editable vfs:// files), `reads:` (read-only reference vfs:// files), and `test_contract:` (unit test to verify the change)."
     )
 
 
@@ -279,12 +315,15 @@ def normalize_active_plan_dict(
         if t_id in completed_by_id:
             norm_tasks.append(dict(completed_by_id[t_id]))
             continue
-        raw_kind = str(rt.get("kind") or "edit").strip().lower()
-        kind_val: Literal["explore", "edit", "verify"] = (
-            raw_kind if raw_kind in ("explore", "edit", "verify") else "edit"  # type: ignore[assignment]
-        )
+        raw_kind = str(rt["kind"] if "kind" in rt and rt["kind"] is not None else "edit").strip().lower()
+        if raw_kind not in EPISTEMIC_MODES:
+            raise ValueError(f"Task '{t_id}' declared invalid kind {raw_kind!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}.")
+        kind_val: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = raw_kind  # type: ignore[assignment]
         raw_targets = list(rt.get("targets") or rt.get("target_files") or rt.get("files") or [])
         targets = clamp_fn(raw_targets) if callable(clamp_fn) and raw_targets else [str(x) for x in raw_targets if x]
+        raw_reads = list(rt.get("reads") or [])
+        reads = clamp_fn(raw_reads) if callable(clamp_fn) and raw_reads else [str(x) for x in raw_reads if x]
+        reads = [r for r in reads if r not in targets]
         test_c = str(rt.get("test_contract") or "").strip() or None
         norm_tasks.append(
             PlanTask(
@@ -293,6 +332,7 @@ def normalize_active_plan_dict(
                 completed=bool(rt.get("completed", False)),
                 transaction_id=rt.get("transaction_id"),
                 targets=targets,
+                reads=reads,
                 test_contract=test_c,
                 kind=kind_val,
             ).to_dict()
@@ -329,10 +369,9 @@ def format_active_plan_meta_projection(active_plan: Optional[Dict[str, Any]]) ->
     if not isinstance(active_plan, dict) or not active_plan.get("tasks"):
         return ""
     tasks = active_plan["tasks"]
-    if len(tasks) <= 1 and tasks[0].get("kind") != "explore":
+    if len(tasks) <= 1 and tasks[0].get("kind", "edit") == "edit" and not tasks[0].get("reads"):
         return ""
-    active_id = active_plan.get("active_task_id")
-    active_task = next((t for t in tasks if t.get("id") == active_id), None) or next((t for t in tasks if not t.get("completed")), None)
+    active_task = first_open_plan_task(active_plan)
     if not active_task:
         return ""
 
@@ -347,6 +386,8 @@ def format_active_plan_meta_projection(active_plan: Optional[Dict[str, Any]]) ->
     ]
     if active_task.get("targets"):
         lines.append(f"   Target Files (Full Lens): {', '.join(active_task['targets'])}")
+    if active_task.get("reads"):
+        lines.append(f"   Read-Only Files (Full Lens — Do NOT Patch): {', '.join(active_task['reads'])}")
     if active_task.get("test_contract"):
         lines.append(f"   Verification Contract: {active_task['test_contract']}")
     if active_task.get("kind") == "explore":
@@ -443,15 +484,20 @@ def extract_task_manage_directives(
                 if not parts:
                     continue
                 new_id = parts[0].strip("[]")
+                has_kind_seg = False
                 kind_v: Optional[str] = None
                 targets_v: Optional[List[str]] = None
+                reads_v: Optional[List[str]] = None
                 test_v: Optional[str] = None
                 desc_parts: List[str] = []
                 for seg in parts[1:]:
                     if seg.lower().startswith("kind:"):
+                        has_kind_seg = True
                         kind_v = seg.split(":", 1)[1].strip().lower()
                     elif seg.lower().startswith("targets:"):
                         targets_v = [u.strip() for u in re.split(r'[,\s]+', seg.split(":", 1)[1].strip()) if u.strip()]
+                    elif seg.lower().startswith("reads:"):
+                        reads_v = [u.strip() for u in re.split(r'[,\s]+', seg.split(":", 1)[1].strip()) if u.strip()]
                     elif seg.lower().startswith(("test:", "test_contract:")):
                         test_v = seg.split(":", 1)[1].strip()
                     else:
@@ -462,8 +508,11 @@ def extract_task_manage_directives(
                     "task_id": new_id,
                     "file": target_file,
                 }
-                if kind_v in ("explore", "edit", "verify"):
-                    act_entry["kind"] = kind_v
+                if has_kind_seg:
+                    if kind_v in EPISTEMIC_MODES:
+                        act_entry["kind"] = kind_v
+                    else:
+                        act_entry["invalid_kind"] = kind_v if kind_v is not None else ""
                 elif op_name == "add":
                     act_entry["kind"] = "edit"
                 if desc_v:
@@ -472,6 +521,10 @@ def extract_task_manage_directives(
                     act_entry["targets"] = targets_v
                 elif op_name == "add":
                     act_entry["targets"] = []
+                if reads_v is not None:
+                    act_entry["reads"] = reads_v
+                elif op_name == "add":
+                    act_entry["reads"] = []
                 if test_v is not None or op_name == "add":
                     act_entry["test_contract"] = test_v
                 actions.append(act_entry)
@@ -483,16 +536,23 @@ def extract_task_manage_directives(
                     if is_done:
                         actions.append({"op": "complete", "task_id": tid, "file": target_file})
                     else:
-                        targets, test_c, _ = _parse_task_metadata(m_chk.group("meta") or "")
-                        actions.append({
+                        targets, reads, test_c, _, parsed_kind = _parse_task_metadata(m_chk.group("meta") or "")
+                        chk_entry: Dict[str, Any] = {
                             "op": "add",
                             "task_id": tid,
-                            "kind": "edit",
                             "description": m_chk.group("desc").strip(),
                             "targets": targets,
+                            "reads": [r for r in reads if r not in targets],
                             "test_contract": test_c,
                             "file": target_file,
-                        })
+                        }
+                        if parsed_kind is None:
+                            chk_entry["kind"] = "edit"
+                        elif parsed_kind in EPISTEMIC_MODES:
+                            chk_entry["kind"] = parsed_kind
+                        else:
+                            chk_entry["invalid_kind"] = parsed_kind
+                        actions.append(chk_entry)
 
     cleaned = _TASK_MANAGE_BLOCK_RE.sub(
         lambda m: (_parse_task_manage_body(m.group("body"), (m.group("file") or "").strip()) or ""),
@@ -540,6 +600,7 @@ def build_promoted_plan_markdown(plan_obj: Dict[str, Any], session_id: str) -> s
                 completed=bool(t.get("completed", False)),
                 transaction_id=t.get("transaction_id"),
                 targets=list(t.get("targets") or []),
+                reads=list(t.get("reads") or []),
                 test_contract=t.get("test_contract"),
                 kind=t.get("kind") or "edit",
             )
@@ -626,24 +687,45 @@ def reduce_plan_actions(
         elif op == "set_active" and tid:
             explicit_active_id = tid
         elif op in ("add", "update") and tid:
+            if act.get("invalid_kind") is not None:
+                raise ValueError(
+                    f"Task '{tid}' declared invalid kind {act['invalid_kind']!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
+                )
+            if "kind" in act and act["kind"] is not None:
+                raw_k = str(act["kind"]).strip().lower()
+                if raw_k not in EPISTEMIC_MODES:
+                    raise ValueError(
+                        f"Task '{tid}' declared invalid kind {act['kind']!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
+                    )
             existing_t = next((t for t in tasks if t.get("id") == tid), None)
             if existing_t is not None:
                 if act.get("description"):
                     existing_t["description"] = str(act["description"])
                 if act.get("targets") is not None:
-                    existing_t["targets"] = list(act["targets"])
+                    new_targets = canonicalize_plan_uris(act["targets"])
+                    existing_t["targets"] = new_targets
+                    target_set = set(new_targets)
+                    if existing_t.get("reads"):
+                        existing_t["reads"] = [r for r in canonicalize_plan_uris(existing_t["reads"]) if r not in target_set]
+                if act.get("reads") is not None:
+                    cur_t = set(canonicalize_plan_uris(existing_t.get("targets")))
+                    existing_t["reads"] = [r for r in canonicalize_plan_uris(act["reads"]) if r not in cur_t]
                 if act.get("test_contract") is not None:
                     existing_t["test_contract"] = act["test_contract"]
-                if act.get("kind") in ("explore", "edit", "verify"):
+                if act.get("kind") in EPISTEMIC_MODES:
                     existing_t["kind"] = act["kind"]
             else:
+                new_t_list = canonicalize_plan_uris(act.get("targets"))
+                new_t_set = set(new_t_list)
+                new_r_list = [r for r in canonicalize_plan_uris(act.get("reads")) if r not in new_t_set]
                 new_task_dict = PlanTask(
                     id=tid,
                     description=str(act.get("description") or tid),
                     completed=False,
-                    targets=list(act.get("targets") or []),
+                    targets=new_t_list,
+                    reads=new_r_list,
                     test_contract=act.get("test_contract"),
-                    kind=act.get("kind") or "edit",
+                    kind=act.get("kind") if act.get("kind") in EPISTEMIC_MODES else "edit",
                 ).to_dict()
                 cur_act_id = explicit_active_id or state.get("active_task_id")
                 act_idx = next((i for i, t in enumerate(tasks) if t.get("id") == cur_act_id), -1)

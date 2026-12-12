@@ -1344,10 +1344,10 @@ def test_handoff_includes_finished_session_runs_with_watermark_on_send(testing_w
     import threading as _threading
     from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
     from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
-    from insetu.core.agent.llm_contract import build_web_chat_handoff_branch as _build_branch
+    from insetu.core.agent.handoff_contract import build_web_chat_handoff_branch as _build_branch
+    from insetu.core.agent.session_housekeeping import settle_create_session as _settle_create
     from insetu.core.agent.turn_settlement import (
         settle_completed_turn as _settle_completed,
-        settle_create_session as _settle_create,
         settle_forward_rewind as _settle_rewind,
         settle_paused_turn as _settle_paused,
     )
@@ -1412,14 +1412,37 @@ def test_handoff_includes_finished_session_runs_with_watermark_on_send(testing_w
     assert "r_h1" in (b4.get("prompt_text") or ""), "Rewind past handoff must restore watermark so r_h1 appears again"
 
 
-def test_render_run_text_35_failure_cap_guard():
-    """Guard (Row 3.13): render_run_text caps at 35 failures with omitted count and log path."""
+def test_render_run_text_lists_every_failure():
+    """The copy text lists every failure with its message (a 1b red run can have 70+), never 'omitted', and keeps the log path."""
     from insetu.core.testing.runner import render_run_text as _render_run_text
 
-    failures = [{"test_id": f"tests/test_x.py::test_{i}", "message": f"err {i}"} for i in range(40)]
-    txt = _render_run_text({"run_id": "r_40", "repo": "alpha", "status": "failed", "log_path": "/tmp/out.log", "result": {"failures": failures, "failed_count": 40}})
-    assert "... and 5 more failure(s) omitted." in txt
+    failures = [{"test_id": f"tests/test_x.py::test_{i}", "message": f"err {i}"} for i in range(71)]
+    txt = _render_run_text({"run_id": "r_71", "repo": "alpha", "status": "failed", "log_path": "/tmp/out.log", "result": {"failures": failures, "failed_count": 71}})
+    for i in range(71):
+        assert f"- tests/test_x.py::test_{i}: err {i}" in txt, f"failure {i} missing from the copy text"
+    assert "omitted" not in txt
     assert "Log: /tmp/out.log" in txt
+
+
+def test_render_run_text_trims_long_messages_not_failures():
+    """A long failure message is trimmed (first lines kept, the trim marked); a short multi-line message is kept whole."""
+    from insetu.core.testing.runner import render_run_text as _render_run_text
+
+    long_msg = "\n".join(f"line {n}" for n in range(50))
+    huge_line = "x" * 10000
+    short_msg = "assert 'edit' == 'plan'\n  - plan\n  + edit"
+    failures = [
+        {"test_id": "t::long", "message": long_msg},
+        {"test_id": "t::huge", "message": huge_line},
+        {"test_id": "t::short", "message": short_msg},
+    ]
+    txt = _render_run_text({"run_id": "r_trim", "repo": "alpha", "status": "failed", "result": {"failures": failures, "failed_count": 3}})
+    assert "- t::long: line 0" in txt and "line 11" in txt
+    assert "line 12" not in txt and "line 49" not in txt
+    assert "[message trimmed: 38 more lines in the log]" in txt
+    assert "x" * 2000 in txt and "x" * 2001 not in txt
+    assert "[message trimmed: full text in the log]" in txt
+    assert f"- t::short: {short_msg}" in txt
 
 
 def test_no_private_akasa_worker_schema_import():
@@ -1441,9 +1464,9 @@ def test_web_chat_state_merge_preserves_unknown_keys_and_corrupt_json(testing_wo
     """Condition 1 (#2, #14): unknown keys survive completed turn, paused turn (with/without runs), checkpoint, and rewind; 'null'/corrupt reads as {}."""
     from insetu.core.agent import session_ledger as _sl
     from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
+    from insetu.core.agent.session_housekeeping import settle_create_session as _settle_create
     from insetu.core.agent.turn_settlement import (
         settle_completed_turn as _settle_completed,
-        settle_create_session as _settle_create,
         settle_forward_rewind as _settle_rewind,
         settle_paused_turn as _settle_paused,
         settle_prompt_submission as _settle_prompt,
@@ -1477,8 +1500,9 @@ def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace):
     import threading as _threading
     from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
     from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
-    from insetu.core.agent.llm_contract import build_web_chat_handoff_branch as _build_branch
-    from insetu.core.agent.turn_settlement import settle_create_session as _settle_create, settle_paused_turn as _settle_paused
+    from insetu.core.agent.handoff_contract import build_web_chat_handoff_branch as _build_branch
+    from insetu.core.agent.session_housekeeping import settle_create_session as _settle_create
+    from insetu.core.agent.turn_settlement import settle_paused_turn as _settle_paused
 
     apply_declarative_schema("agent", _AGENT_SCHEMA, "default")
     agent_ctx = _agent_bp.get_context("default")

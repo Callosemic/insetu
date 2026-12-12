@@ -1,6 +1,7 @@
 ---
 id: symbol_refactor
 title: Surgical AST Refactor
+default_epistemic_mode: edit
 domain: Core Agent
 description: Packs target context, generates a Yomama v4 patch or AST RELOCATE/RENAME directive, and verifies syntax via the Bridge.
 slash_command: /symbol_refactor
@@ -15,6 +16,7 @@ nodes:
   - id: generate_patch
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - fetch_context
     order: 20

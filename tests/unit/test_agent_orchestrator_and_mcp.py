@@ -48,10 +48,10 @@ from insetu.core.cartographer.cartographer import CARTOGRAPHER_SCHEMA, cartograp
 from insetu.core.fs.engine_fs import fs_bp
 from insetu.core.gather.engine_gather import VFS_INDEX_SCHEMA, gather_bp
 from insetu.core.llm.engine_llm import (
-    _resolve_tier_execution_target,
     llm_bp,
     validate_output_schema,
 )
+from insetu.core.llm.llm_pool import resolve_tier_execution_target
 from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
 from insetu.core.prompts.engine_prompts import prompts_bp
 from insetu.core.system.engine_system import system_bp
@@ -136,13 +136,14 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
                 },
             }],
         })
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "fast")["model"], "claude-3-5-haiku-latest")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "low")["model"], "claude-3-5-haiku-latest")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "thinking")["model"], "claude-3-7-sonnet-thinking")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "high")["model"], "claude-3-7-sonnet-thinking")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "standard")["model"], "claude-3-5-sonnet-latest")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "medium")["model"], "claude-3-5-sonnet-latest")
-        self.assertEqual(_resolve_tier_execution_target(llm_ctx, "frontier")["model"], "claude-3-7-sonnet-thinking")
+        self.assertEqual(resolve_tier_execution_target(llm_ctx, "decision")["model"], "claude-3-5-haiku-latest")
+        self.assertEqual(resolve_tier_execution_target(llm_ctx, "fast")["model"], "claude-3-5-haiku-latest")
+        self.assertEqual(resolve_tier_execution_target(llm_ctx, "standard")["model"], "claude-3-5-sonnet-latest")
+        self.assertEqual(resolve_tier_execution_target(llm_ctx, "thinking")["model"], "claude-3-7-sonnet-thinking")
+        self.assertEqual(resolve_tier_execution_target(llm_ctx, "frontier")["model"], "claude-3-7-sonnet-thinking")
+        for legacy_alias in ("low", "medium", "high"):
+            with self.assertRaises(ValueError):
+                resolve_tier_execution_target(llm_ctx, legacy_alias)
 
         # Validate output_schema bouncer directly
         ok_intent, parsed_intent, _ = validate_output_schema('```json\n{"intent": "EDIT_CODE"}\n```', "intent_classification")
@@ -2123,11 +2124,12 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         art_p = paused_turn["artifact"]
         self.assertEqual(art_p["status"], "paused_for_user")
         # Pattern A check:
-        # - Editable full/genesis files on Turn 1 must contain app.py, brief.md, and the deduplicated genesis test_new_parity.py
+        # - Editable full/genesis files on Turn 1 must contain app.py (targets); test_new_parity.py (test_contract) lands in read_only_files (reads)
         # - step2_only.py (deferred to T2) and engine.py (code file in global_files) must NOT be in attached_files (editable full lens)!
-        # - engine.py (from global_files) is mounted in read_only_files (slice lens).
+        # - engine.py (from global_files) and test_new_parity.py (from test_contract) are mounted in read_only_files.
         self.assertIn("vfs://alpha/alpha/app.py", art_p["attached_files"])
-        self.assertIn("vfs://alpha/tests/unit/test_new_parity.py", art_p["attached_files"])
+        self.assertNotIn("vfs://alpha/tests/unit/test_new_parity.py", art_p["attached_files"])
+        self.assertIn("vfs://alpha/tests/unit/test_new_parity.py", art_p["read_only_files"])
         self.assertNotIn("vfs://alpha/alpha/core/step2_only.py", art_p["attached_files"])
         self.assertNotIn("vfs://alpha/alpha/core/engine.py", art_p["attached_files"])
         self.assertIn("vfs://alpha/alpha/core/engine.py", art_p["read_only_files"])

@@ -506,6 +506,49 @@ console.log('ROW_3_13_OK');
     assert "ROW_3_13_OK" in out
 
 
+def test_copy_full_log_action_reads_every_page():
+    """'Copy full log' sits in the send set beside 'Copy for chat', reads the log page by page to its end, and copies all of it."""
+    out = _run_node("""
+await import('/static/extensions/fs/fs.js');
+const { TestingStore, TEST_RUN_SURFACE_FILTERS } = await import('/static/extensions/testing/testing.js');
+
+const fin = window.ExtensionRegistry.getEntityActions('test_run', {
+    run_id: 'r_full', status: 'failed', target_kind: 'working_tree', finished_at: 100, ...TEST_RUN_SURFACE_FILTERS.tests_list
+});
+const sendSet = fin.find(a => a.kind === 'variant-set' && a.setId === 'send');
+assert.ok(sendSet.variants.some(v => v.id === 'test-run-copy-log' && v.section === 'Raw' && v.label === 'Copy full log'),
+    'Copy full log must join the send variant set');
+const running = window.ExtensionRegistry.getEntityActions('test_run', {
+    run_id: 'r_live', status: 'running', target_kind: 'working_tree', finished_at: 0, ...TEST_RUN_SURFACE_FILTERS.tests_list
+});
+assert.ok(!JSON.stringify(running).includes('test-run-copy-log'), 'Copy full log waits for the run to finish');
+
+let copied = null;
+window.inSetu.utils.copyTextFromPromise = async (fn) => { copied = await fn(); return copied; };
+const pages = { 0: 'page1-', 6: 'page2-', 12: 'page3' };
+const seen = [];
+mockApi({
+    get: async (url) => {
+        assert.ok(url.startsWith('testing/run/r_full/log?'), url);
+        const offset = Number(new URL('http://x/' + url).searchParams.get('offset'));
+        seen.push(offset);
+        const text = pages[offset] ?? '';
+        return new Response(JSON.stringify({ text, next_offset: offset + text.length, total_size: 17 }), { status: 200 });
+    }
+});
+await TestingStore.getState().copyRunLog('r_full');
+assert.equal(copied, 'page1-page2-page3');
+assert.deepEqual(seen, [0, 6, 12]);
+
+copied = null;
+mockApi({ get: async () => new Response('', { status: 500 }) });
+await assert.rejects(() => TestingStore.getState().copyRunLog('r_broken'), /log/i);
+assert.equal(copied, null, 'A log that cannot be read is not copied in part');
+console.log('COPY_FULL_LOG_OK');
+""")
+    assert "COPY_FULL_LOG_OK" in out
+
+
 def test_untrusted_failure_markup_renders_as_text():
     """Row 3.14: untrusted markup renders strictly as plain text values (never innerHTML/unsafeHTML or directive)."""
     out = _run_node("""

@@ -30,20 +30,22 @@ from insetu.core.agent.session_ledger import (
     session_transaction,
 )
 from insetu.core.agent.session_views import compact_session_history
-from insetu.core.agent.turn_settlement import (
-    load_session_state,
+from insetu.core.agent.session_housekeeping import (
     settle_bind_active_job,
     settle_budget_ratchet,
+    settle_delete_session,
+    settle_worker_error,
+)
+from insetu.core.agent.turn_settlement import (
+    load_session_state,
     settle_committed_transaction,
     settle_completed_turn,
-    settle_delete_session,
     settle_forward_rewind,
     settle_ingested_reply,
     settle_paused_turn,
     settle_plan_task_action,
     settle_prompt_submission,
     settle_undo,
-    settle_worker_error,
 )
 from insetu.core.gather.context_assemble import project_resource_lens
 from insetu.core.sdk import reset_kernel_state
@@ -1075,6 +1077,7 @@ class TestTurnSettlement(unittest.TestCase):
             "insetu/core/agent/engine_agent.py",
             "insetu/core/agent/plan_ledger.py",
             "insetu/core/agent/turn_settlement.py",
+            "insetu/core/agent/session_housekeeping.py",
             "insetu/core/agent/session_views.py",
             "insetu/core/agent/session_ledger.py",
         ):

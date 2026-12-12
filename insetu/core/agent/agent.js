@@ -1,7 +1,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, preWarmHandoffContext } from '/static/extensions/agent/agent_store.js';
+import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, getFirstOpenPlanTask, preWarmHandoffContext } from '/static/extensions/agent/agent_store.js';
 import { InSetuAgentRoutineProjection, InSetuCoreAgentRoutines } from '/static/extensions/agent/agent_routine_studio.js';
 import {
     InSetuAgentContextHud, InSetuAgentExecutionTrace, InSetuAgentHandoffPanel, InSetuAgentPlanStepper,
@@ -138,12 +138,7 @@ export class InSetuCoreAgent extends InSetuElement {
         const currentRaw = (remainingPrompt !== null
             ? remainingPrompt
             : (this.promptInput || '')).replace(/^\/(?:user:[a-zA-Z0-9_:-]*|[a-zA-Z0-9_:-]*)\s*/, '');
-        AgentStore.setState({
-            agentMode: opt.mode,
-            agentRoutineId: opt.routineId || 'workspace_turn',
-            agentScope: opt.scope || '',
-            promptInput: currentRaw
-        });
+        AgentStore.getState().setComposerCommand({ mode: opt.mode, routineId: opt.routineId || 'workspace_turn', scope: opt.scope || '', promptInput: currentRaw });
         this._clearComposerDomValue(compEl, currentRaw);
     }
 
@@ -260,6 +255,7 @@ export class InSetuCoreAgent extends InSetuElement {
         let effectiveMode = liveState.agentMode || this.agentMode || 'auto';
         let effectiveRoutineId = liveState.agentRoutineId || this.agentRoutineId || 'workspace_turn';
         let effectiveScope = liveState.agentScope || this.agentScope || '';
+        let effectiveDraftMode = liveState.draftEpistemicMode || '';
         let cleanedInput = rawInput;
 
         const leadingSlash = rawInput.match(/^(\/(?:user:[a-zA-Z0-9_:-]+|[a-zA-Z0-9_:-]+))(?:\s+([\s\S]*))?$/);
@@ -272,6 +268,7 @@ export class InSetuCoreAgent extends InSetuElement {
                 effectiveMode = matchedOpt.mode;
                 effectiveRoutineId = matchedOpt.routineId || 'workspace_turn';
                 effectiveScope = matchedOpt.scope || '';
+                effectiveDraftMode = '';
                 cleanedInput = (leadingSlash[2] || '').trim();
             }
         }
@@ -314,6 +311,7 @@ export class InSetuCoreAgent extends InSetuElement {
         const isOneShot = ONE_SHOT_ROUTINES.has(effectiveRoutineId) || ONE_SHOT_ROUTINES.has(effectiveMode);
         AgentStore.setState(s => ({
             promptInput: '',
+            draftEpistemicMode: '',
             agentMode: isOneShot ? 'auto' : effectiveMode,
             agentRoutineId: isOneShot ? 'workspace_turn' : effectiveRoutineId,
             agentScope: isOneShot ? '' : effectiveScope,
@@ -336,6 +334,7 @@ export class InSetuCoreAgent extends InSetuElement {
                 session_id: sesId,
                 prompt: userText,
                 mode: effectiveMode,
+                epistemic_mode: effectiveDraftMode || undefined,
                 scope: effectiveScope || undefined,
                 profile_id: this.activeProfileId,
                 routine_id: effectiveRoutineId,
@@ -476,17 +475,9 @@ export class InSetuCoreAgent extends InSetuElement {
         if (this.activeSessionId) {
             await AgentStore.getState().selectSession(this.activeSessionId);
         }
-        AgentStore.setState({
-            agentMode: nextMode,
-            agentRoutineId: nextRoutineId,
-            agentScope: nextScope,
-            promptInput: restoredPrompt,
-            executionTrace: [],
-            stagedTaskActions: [],
-            pendingHandoff: null,
-            pendingCheckpoint: null,
-            handoffBranchIdx: 0,
-            handoffBranchResponses: {}
+        AgentStore.getState().setComposerCommand({
+            mode: nextMode, routineId: nextRoutineId, scope: nextScope, promptInput: restoredPrompt,
+            executionTrace: [], stagedTaskActions: [], pendingHandoff: null, pendingCheckpoint: null, handoffBranchIdx: 0, handoffBranchResponses: {}
         });
         this._clearComposerDomValue(null, restoredPrompt);
         this.setStatus("⏪ Rewound conversation to prompt.", 2500);
@@ -582,11 +573,11 @@ export class InSetuCoreAgent extends InSetuElement {
                     </insetu-agent-execution-trace>
                     ${(() => {
                         const traceVisible = Boolean((this.executionTrace && this.executionTrace.length > 0) || this.activeJobMessage);
-                        const activeTaskObj = (this.activePlan?.tasks || []).find(t => t.id === this.activePlan?.active_task_id);
+                        const activeTaskObj = getFirstOpenPlanTask(this.activePlan);
                         const needsStandaloneStepper = Boolean(
                             this.activePlan?.pending_commit_tx
                             || (this.stagedTaskActions && this.stagedTaskActions.length > 0)
-                            || (!traceVisible && (this.activePlanPath || this.activePlan?.recommend_file_upgrade || ['explore', 'verify'].includes(activeTaskObj?.kind)))
+                            || (!traceVisible && (this.activePlanPath || this.activePlan?.recommend_file_upgrade || (activeTaskObj?.kind && activeTaskObj.kind !== 'edit')))
                         );
                         return needsStandaloneStepper ? html`
                             <insetu-agent-plan-stepper
@@ -594,7 +585,7 @@ export class InSetuCoreAgent extends InSetuElement {
                                 .activePlanPath=${this.activePlanPath}
                                 .sessionId=${this.activeSessionId}
                                 .stagedTaskActions=${this.stagedTaskActions || []}
-                                @insetu-clear-task-actions=${() => AgentStore.setState({ stagedTaskActions: [] })}>
+                                @insetu-clear-task-actions=${e => AgentStore.setState(s => ({ stagedTaskActions: Array.isArray(e.detail?.appliedActions) ? (s.stagedTaskActions || []).filter(a => !e.detail.appliedActions.includes(a)) : [] }))}>
                             </insetu-agent-plan-stepper>
                         ` : '';
                     })()}

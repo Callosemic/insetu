@@ -1,6 +1,7 @@
 ---
 id: scout_context
 title: Fast-Tier Context Scout
+default_epistemic_mode: explore
 domain: Core Agent
 description: Scores candidate workspace files in parallel using the fast model tier to prune irrelevant context before synthesis.
 slash_command: /scout
@@ -9,6 +10,7 @@ nodes:
   - id: score_candidates
     type: llm
     tier: decision
+    carries_step_mode: true
     parents: []
     order: 10
     map_over: "{{ inputs.candidate_files }}"

@@ -1,6 +1,7 @@
 ---
 id: implement
 title: Plan-to-Code Executor
+default_epistemic_mode: edit
 domain: Core Agent
 description: Executes an architectural plan or ticket into concrete Yomama code patches and runs the Debt Ratchet audit.
 slash_command: /implement
@@ -15,7 +16,8 @@ nodes:
       plan_text: "{{ inputs.context_block }} {{ inputs.user_message }}"
   - id: generate_implementation
     type: llm
-    tier: high
+    tier: thinking
+    carries_step_mode: true
     parents:
       - verify_plan
     order: 20

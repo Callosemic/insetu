@@ -1,6 +1,7 @@
 ---
 id: close_session
 title: Session Closeout & Changelog
+default_epistemic_mode: explain
 domain: Version Control
 description: Refreshes workspace diffs, drafts a session changelog and Conventional Commit message, and prepares the repository for push.
 slash_command: /closeout
@@ -27,6 +28,7 @@ nodes:
   - id: draft_closeout
     type: llm
     tier: thinking
+    carries_step_mode: true
     parents:
       - list_buckets
       - ledger_commit_msg

@@ -1,6 +1,7 @@
 ---
 id: refactor
 title: AST-First Structural Refactor
+default_epistemic_mode: edit
 domain: Core Agent
 description: Executes behavior-preserving structural refactorings using Yomama RELOCATE, RENAME, and SEARCH/REPLACE blocks.
 slash_command: /refactor
@@ -13,7 +14,8 @@ nodes:
     order: 10
   - id: synthesize_refactor
     type: llm
-    tier: high
+    tier: thinking
+    carries_step_mode: true
     parents:
       - load_overview
     order: 20
