@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.49.0 (2026-12-12)
+
+### Features
+
+- **agent**: A2.8 Part 1, the step state
+  ([`fccaf50`](https://github.com/Callosemic/insetu/commit/fccaf509137e5efb60904fd0761a7f639d115288))
+
+- **git**: Branch identity, the master/main fix, and visibility hooks
+  ([`051b0a1`](https://github.com/Callosemic/insetu/commit/051b0a1f6d6f5971a5edad2dc3296b5802b90218))
+
+
 ## v0.48.0 (2026-12-08)
 
 ### Documentation
