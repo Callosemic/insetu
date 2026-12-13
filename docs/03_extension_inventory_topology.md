@@ -35,7 +35,7 @@ These are fully built and compliant extensions currently operating within the sy
 * **Dependencies (`__depends__`):** `['gather']`
 * **Data Containment:** Ephemeral (direct `.git/` inspection) with configuration states bound to tenant settings databases and declarative diff caching (`ctx://diffs/`).
 * **Injection Surfaces:**
-    * Polymorphic Cards: Registers `git-push`, `git-sweep`, `git-ctrl-init`, `git-ctrl-remote`, `git-ctrl-pull`, `git-ctrl-branch`, `git-state-continue`, `git-state-abort`, and `git-resolve-conflicts` actions inside the centralized Entity-Action Registry.
+    * Polymorphic Cards: Registers `git-push`, `git-sweep`, `git-ctrl-init`, `git-ctrl-remote`, `git-ctrl-pull`, `git-ctrl-branch`, `git-ctrl-track-default` ("Switch to <default>"), `git-ctrl-delete-stale` ("Clean up <branch>"), `git-state-continue`, `git-state-abort`, and `git-resolve-conflicts` actions inside the centralized Entity-Action Registry.
     * Spatial Projections: Projects commit message drafting into `InSetuGitPushProjection` (`git:push`) and pull dry-run inspection into `sutram-report-projection` (`git:preview`) with integrated runtime reconciliation controls.
     * Compilation Pipeline: Registers the `git_diffs` step (`anchor: "body"`, `order: 30`) via `@git_bp.on('register_compilation_steps')` to compile diff payloads off-thread.
     * Configuration: Declares dynamic repo-level pull strategy selectors (`rebase`, `merge`, `ff_only`), as well as declarative `repoConfigOptions` (`git-repo-exclude`) and `bucketConfigOptions` (`git-exclude`).

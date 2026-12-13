@@ -1,55 +1,21 @@
 from pathlib import Path
-import os
-import inspect
 import subprocess
 import uuid
 import json
 from typing import TypedDict, Optional, List, Dict, Any, Union, Literal
 from insetu.core.sdk import (
-    BoundedCache, BucketAddress, InSetuExtension, InSetuURI, child_env,
-    execute_binary, get_available_contexts, get_repo_path, get_safe_repo_id,
+    BucketAddress, InSetuExtension, InSetuURI, get_available_contexts, get_repo_path, get_safe_repo_id, get_sister_repos,
 )
-from insetu.core.languages import format_interleaved_file_diff
-from insetu.core.topology.engine_topology import (
-    is_file_tracked_by_sieve, resolve_file_bucket, resolve_topology_buffer, topology_bp,
-)
+from insetu.core.topology.engine_topology import resolve_file_bucket, resolve_topology_buffer, topology_bp
 from insetu.core.cartographer.cartographer import map_repositories
-def get_headless_git_env():
-    """Returns a secure OS environment block pre-configured for non-interactive SSH connections."""
-    env = child_env("tool")
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-    return env
-def execute_git(*args_tuple, **kwargs):
-    """Universal Git command wrapper supporting both logical volumes and physical paths."""
-    env = get_headless_git_env()
-
-    # Handle overloaded signatures: (ctx, repo, args) vs (repo_path, args)
-    if hasattr(args_tuple[0], 'exec'):
-        ctx, target, args = args_tuple[0], args_tuple[1], args_tuple[2]
-    else:
-        target, args = args_tuple[0], args_tuple[1]
-        ctx = None
-        # Attempt to dynamically resolve ctx from caller to prevent refactoring 60+ calls
-        frame = inspect.currentframe().f_back
-        while frame:
-            if 'ctx' in frame.f_locals:
-                ctx = frame.f_locals['ctx']
-                break
-            frame = frame.f_back
-    check = kwargs.pop('check', True)
-    cmd = ['git', '--no-optional-locks'] + args
-
-    target_str = str(target)
-    if ctx:
-        if target_str.startswith('/') or target_str[1:3] == ':\\' or Path(target_str).is_absolute():
-            return ctx.exec.run(cmd, cwd=target_str, check=check, env=env, **kwargs)
-        else:
-            return ctx.exec.run(cmd, volume=target_str, check=check, env=env, **kwargs)
-    else:
-        # Fallback for purely decoupled physical executions
-        kwargs.setdefault('capture_output', True)
-        kwargs.setdefault('text', True)
-        return execute_binary(cmd, cwd=target_str, check=check, env=env, **kwargs)
+from insetu.extensions.git.diff_compile import compile_diff_context
+from insetu.extensions.git.git_exec import execute_git, explain_git_failure, get_headless_git_env, git_runner
+from insetu.extensions.git.remote_sync import preview_incoming, pull_target
+from insetu.extensions.git.repo_status import pending_operation, read_repo_status
+from insetu.extensions.git.branch_identity import (
+    UnmergedWork, delete_stale_branch, publish_to_remote,
+    push_current_branch, refresh_if_stale, track_remote_default,
+)
 GIT_SETTINGS_SCHEMA = [
     {
         "id": "pull_strategy",
@@ -82,53 +48,6 @@ git_bp = InSetuExtension(
     },
 )
 __depends__ = ['gather']
-def _batch_read_git_head_blobs(git_root: Path, lookup_paths: List[str]) -> Dict[str, str]:
-    """Reads multiple `HEAD:<path>` file contents in a single `git cat-file --batch` subprocess."""
-    unique_paths = list(dict.fromkeys(p for p in lookup_paths if p))
-    if not unique_paths:
-        return {}
-    stdin_payload = "".join(f"HEAD:{p}\n" for p in unique_paths).encode("utf-8")
-    try:
-        proc = execute_binary(
-            ["git", "--no-optional-locks", "cat-file", "--batch"],
-            cwd=str(git_root),
-            input=stdin_payload,
-            capture_output=True,
-            text=False,
-            check=False,
-            env=get_headless_git_env(),
-            timeout=15,
-        )
-        raw_out = proc.stdout or b""
-        raw = raw_out.encode("utf-8", errors="replace") if isinstance(raw_out, str) else raw_out
-        out_map: Dict[str, str] = {}
-        pos = 0
-        raw_len = len(raw)
-        for req_path in unique_paths:
-            nl_idx = raw.find(b"\n", pos)
-            if nl_idx == -1:
-                break
-            header = raw[pos:nl_idx].decode("utf-8", errors="replace")
-            pos = nl_idx + 1
-            if header.endswith(" missing"):
-                continue
-            parts = header.rsplit(" ", 2)
-            if len(parts) < 3:
-                break
-            try:
-                blob_size = int(parts[-1])
-            except ValueError:
-                break
-            blob_bytes = raw[pos : pos + blob_size]
-            pos += blob_size
-            if pos < raw_len and raw[pos : pos + 1] == b"\n":
-                pos += 1
-            out_map[req_path] = blob_bytes.decode("utf-8", errors="replace")
-        return out_map
-    except Exception:
-        return {}
-
-
 @git_bp.on('register_compilation_steps')
 def _register_git_compilation_step(workspace_id=None, **kwargs):
     return [{
@@ -139,7 +58,6 @@ def _register_git_compilation_step(workspace_id=None, **kwargs):
         "ext_name": "git",
         "worker_name": "compile_diffs_task"
     }]
-_DIFF_FILE_CACHE = BoundedCache("git_diff_files", max_entries=256, copy_mode="none")
 @git_bp.worker("compile_diffs_task")
 def _background_compile_diffs(
     ctx,
@@ -172,255 +90,10 @@ def _background_compile_diffs(
             "state_deltas": {"touched_diffs": list(truly_modified_diffs) if touched_buckets is not None else None}
         }
     }
-def diffable_changes(changed_files: List[tuple], config: Dict[str, Any], live_cfg: Dict[str, Any]) -> List[tuple]:
-    """
-    Keeps the (repo-relative path, status, git path) entries the topology sieve tracks.
-    Diffs follow the sieve exactly (ignore rules, exceptions, force-includes, extensions); a changed file the
-    sieve rejects belongs to the Sweepable State tray, never to a diff bucket.
-    """
-    return [
-        entry for entry in changed_files
-        if is_file_tracked_by_sieve(entry[0], config, live_cfg, repo_dir=config.get("repo_dir"))
-    ]
-
-
 def generate_diff_context(workspace_id=None, target_repos=None, manifest_ref=None, touched_buckets=None):
-    ctx = git_bp.get_context(workspace_id)
-    paths = ctx.paths
-    live_cfg = ctx.config
-    safe_targets = [get_safe_repo_id(r) for r in target_repos] if target_repos else []
-    diffs_dir_path = Path(paths["diffs_dir"])
-    is_standalone = manifest_ref is None
-    working_manifest = manifest_ref if not is_standalone else ctx.manifest.get("ctx", {})
-    diff_manifest = []
-    manifest_deltas = {}
-    truly_modified_diffs = set()
-
-    def process_repo(config):
-        local_diff_manifest = []
-        local_manifest_deltas = {}
-        local_modified_diffs = set()
-
-        if target_repos and config.get("repo_dir") not in target_repos: return None
-        if config.get("exclude_from_diffs"): return None
-        if config.get("archive_type", "repo") == "media-vault": return None
-        safe_r_dir = get_safe_repo_id(config.get("repo_dir"))
-        repo_path = Path(get_repo_path(config.get("repo_dir"), ctx.workspace_id))
-
-        if not repo_path.exists(): return None
-        try:
-            # OPTIMIZATION 1: --no-optional-locks avoids heavy background index refreshes
-            result = execute_git(str(repo_path), ['status', '--porcelain', '-uall'], check=False)
-            lines = result.stdout.splitlines()
-            if not lines: return None
-            git_root_res = execute_git(str(repo_path), ['rev-parse', '--show-toplevel'], check=False)
-            git_root = Path(git_root_res.stdout.strip()).resolve() if git_root_res.returncode == 0 else repo_path.resolve()
-            changed_files = []
-            rename_head_map: Dict[str, str] = {}
-            for line in lines:
-                if len(line) < 3: continue
-                status = line[:2]
-                raw_fp = line[3:].strip()
-                if '->' in raw_fp:
-                    old_fp, new_fp = raw_fp.split('->', 1)
-                    filepath = new_fp.strip().strip('"')
-                    rename_head_map[filepath] = old_fp.strip().strip('"')
-                else:
-                    filepath = raw_fp.strip('"')
-                if filepath.endswith('_diffs.txt'): continue
-
-                abs_filepath = git_root / filepath
-                try:
-                    rel_to_repo = abs_filepath.relative_to(repo_path.resolve()).as_posix()
-                except ValueError:
-                    continue
-                if abs_filepath.is_file() or 'D' in status:
-                    changed_files.append((rel_to_repo, status, filepath))
-
-            changed_files = diffable_changes(changed_files, config, live_cfg)
-            if not changed_files: return None
-            sub_buckets = config.get("sub_buckets", [])
-            bucketed_files = {}
-            bucket_meta = {}
-            if sub_buckets:
-                for rel_to_repo, status, orig_filepath in changed_files:
-                    b, module = resolve_file_bucket(rel_to_repo, sub_buckets, repo_dir=config.get('repo_dir'))
-                    if b and b.get("exclude_from_diffs"): continue
-                    parent_domain = (config.get("domain") or "").strip() or "Workspaces"
-                    if b and module:
-                        b_id = f"ctx://diffs/{safe_r_dir}_{module}_diffs.txt"
-                        meta_entry = b.get("meta_map", {}).get(module, {})
-                        b_title = (meta_entry.get("title") or "").strip() or module.replace('_', ' ').title()
-                        b_domain = (meta_entry.get("domain") or "").strip() or (b.get("domain") or "").strip() or parent_domain
-                        b_bucket_id = module
-                    elif b:
-                        b_id = f"ctx://diffs/{safe_r_dir}_{b.get('id', 'bucket')}_diffs.txt"
-                        b_title = (b.get("title") or "").strip() or b.get("id", "bucket").replace('_', ' ').title()
-                        b_domain = (b.get("domain") or "").strip() or parent_domain
-                        b_bucket_id = b.get('id', 'bucket')
-                    else:
-                        b_id = f"ctx://diffs/{safe_r_dir}_diffs.txt"
-                        b_title = (config.get("title") or "").strip() or safe_r_dir.replace('_', ' ').title()
-                        b_domain = parent_domain
-                        b_bucket_id = "main"
-
-                    if b_id not in bucketed_files: 
-                        bucketed_files[b_id] = []
-                        bucket_meta[b_id] = {"title": b_title, "domain": b_domain, "bucket_id": b_bucket_id}
-                    bucketed_files[b_id].append((rel_to_repo, status, orig_filepath))
-            else:
-                out_filename = f"ctx://diffs/{safe_r_dir}_diffs.txt"
-                bucketed_files[out_filename] = list(changed_files)
-                bucket_meta[out_filename] = {
-                    "title": config.get("title", safe_r_dir.replace('_', ' ').title()),
-                    "domain": config.get("domain", "Workspaces")
-                }
-            # Pre-fetch all modified files' HEAD blobs in one `git cat-file --batch` call per repo
-            head_lookup_candidates = [
-                rename_head_map.get(orig_fp, orig_fp)
-                for _, f_stat, orig_fp in changed_files
-                if f_stat.strip() not in ("??", "A") and "D" not in f_stat
-            ]
-            head_content_cache: Dict[str, str] = _batch_read_git_head_blobs(git_root, head_lookup_candidates)
-            for out_filename, files_in_bucket in bucketed_files.items():
-                header_lines = []
-                header_lines.append(f"============================================================")
-                header_lines.append(f">>> DIFF SUMMARY :: {len(files_in_bucket)} FILE(S) CHANGED")
-                header_lines.append(f"============================================================")
-                for rel_path, f_status, _ in files_in_bucket:
-                    header_lines.append(f"[{f_status.ljust(2)}] vfs://{config['repo_dir']}/{rel_path}")
-                header_lines.append(
-                    "\n# FORMAT LEGEND: Modified files use AST-Enclosing Interleaved Diffs.\n"
-                    "#   '  ' = unchanged line on disk | '+ ' = added line on disk | '- ' = removed line (no longer on disk)\n"
-                    "#   When writing Yomama <<<<<<< SEARCH blocks, include ONLY '  ' and '+ ' lines (strip the 2-char prefix).\n\n"
-                )
-                header_str = "\n".join(header_lines)
-
-                # Shadow Cache: Filter out unchanged files based on mtime and size
-                stale_files = []
-                cached_blocks = {}
-                for rel_path, status, orig_filepath in files_in_bucket:
-                    abs_filepath = git_root / orig_filepath
-                    try:
-                        stat = os.stat(abs_filepath)
-                        mtime, size = stat.st_mtime, stat.st_size
-                    except FileNotFoundError:
-                        mtime, size = 0, 0
-                    cache_key = (workspace_id, str(abs_filepath))
-                    cached_block = _DIFF_FILE_CACHE.get(cache_key, revision=(mtime, size, status))
-                    if cached_block is not None:
-                        cached_blocks[orig_filepath] = cached_block
-                    else:
-                        stale_files.append((rel_path, status, orig_filepath, mtime, size))
-
-                text_blocks = []
-                for rel_path, status, orig_filepath in files_in_bucket:
-                    if orig_filepath in cached_blocks:
-                        text_blocks.append(cached_blocks[orig_filepath])
-                        continue
-
-                    stale_entry = next((item for item in stale_files if item[2] == orig_filepath), None)
-                    if not stale_entry:
-                        continue
-                    _, _, _, mtime, size = stale_entry
-
-                    block_lines = []
-                    abs_filepath = git_root / orig_filepath
-                    canon_vfs_uri = f"vfs://{config['repo_dir']}/{rel_path}"
-                    clean_status = status.strip()
-
-                    if 'D' in status:
-                        block_lines.append("============================================================")
-                        block_lines.append(f">>>DELETED FILE :: {canon_vfs_uri}")
-                        block_lines.append("============================================================\n\n")
-                    elif clean_status in ("??", "A"):
-                        block_lines.append("============================================================")
-                        block_lines.append(f">>>NEW FILE :: {canon_vfs_uri} | ADDED FILE")
-                        block_lines.append("============================================================")
-                        content = ctx.vfs.read(canon_vfs_uri)
-                        block_lines.append(content if content is not None else "[Binary or empty file]")
-                        block_lines.append("\n\n")
-                    else:
-                        content = ctx.vfs.read(canon_vfs_uri)
-                        head_lookup_path = rename_head_map.get(orig_filepath, orig_filepath)
-                        if head_lookup_path not in head_content_cache:
-                            head_res = execute_git(str(git_root), ['show', f'HEAD:{head_lookup_path}'], check=False)
-                            head_content_cache[head_lookup_path] = head_res.stdout if head_res.returncode == 0 else ""
-                        base_content = head_content_cache[head_lookup_path]
-
-                        if content is not None and base_content:
-                            interleaved = format_interleaved_file_diff(canon_vfs_uri, base_content, content)
-                            block_lines.append("============================================================")
-                            block_lines.append(f">>>MODIFIED FILE (INTERLEAVED AST DIFF) :: {canon_vfs_uri}")
-                            block_lines.append("============================================================")
-                            block_lines.append(interleaved or content)
-                            block_lines.append("\n\n")
-                        else:
-                            block_lines.append("============================================================")
-                            block_lines.append(f">>>NEW FILE :: {canon_vfs_uri} | CURRENT CONTENTS")
-                            block_lines.append("============================================================")
-                            block_lines.append(content if content is not None else "[Binary or unreadable file]")
-                            block_lines.append("\n\n")
-                    block_text = "\n".join(block_lines)
-                    text_blocks.append(block_text)
-
-                    cache_key = (workspace_id, str(abs_filepath))
-                    _DIFF_FILE_CACHE.put(cache_key, block_text, revision=(mtime, size, status))
-                if text_blocks:
-                    new_content_full = header_str + "".join(text_blocks)
-                    existing_content = ""
-                    try:
-                        existing_content = ctx.read_compiled_context(out_filename, manifest=working_manifest)
-                    except Exception:
-                        pass
-                    if (
-                        existing_content == new_content_full
-                        and out_filename in working_manifest
-                        and ctx.is_context_on_disk(out_filename, working_manifest[out_filename])
-                    ):
-                        local_diff_manifest.append({"filename": out_filename, "repo": config['repo_dir']})
-                        local_manifest_deltas[out_filename] = working_manifest[out_filename]
-                        continue
-                    local_modified_diffs.add(out_filename)
-                    b_meta = bucket_meta.get(out_filename, {})
-                    meta = {
-                        "type": "diff",
-                        "title": b_meta.get("title", InSetuURI(out_filename).basename.replace('_diffs.txt', '').replace('_', ' ').title()),
-                        "domain": b_meta.get("domain", "Git Diffs"),
-                        "desc": "Just-In-Time generated diff payload.",
-                        "repo": config['repo_dir'],
-                        "bucket_id": b_meta.get("bucket_id", "main")
-                    }
-                    manifest_entry = ctx.compile_context(
-                        out_filename, 
-                        header_str, 
-                        text_blocks, 
-                        [f"vfs://{config['repo_dir']}/{f}" for f, s, _ in files_in_bucket if 'D' not in s], 
-                        meta
-                    )
-                    local_manifest_deltas[out_filename] = manifest_entry
-                    local_diff_manifest.append({"filename": out_filename, "repo": config['repo_dir']})
-        except Exception as e:
-            print(f"Skipping diff generation for {config.get('repo_dir', 'Unknown')}: {e}")
-
-        return (local_diff_manifest, local_manifest_deltas, local_modified_diffs)
-
-    # OPTIMIZATION 2: Shared Kernel I/O Pool processes independent repositories in parallel
-    for res in ctx.jobs.map_parallel(process_repo, live_cfg.get("target_repos", [])):
-        if res:
-            lm_diff, lm_delta, l_mod = res
-            diff_manifest.extend(lm_diff)
-            manifest_deltas.update(lm_delta)
-            working_manifest.update(lm_delta)
-            truly_modified_diffs.update(l_mod)
-    ctx.reconcile_domain(
-        domain_uri_prefix="ctx://diffs/",
-        manifest_deltas=manifest_deltas,
-        domain_dir="ctx://diffs",
-        filename_suffix="_diffs.txt",
-        target_repos=target_repos
-    )
-    return diff_manifest, manifest_deltas, truly_modified_diffs
+    """Compiles the workspace's diff buckets (diff_compile.py) under this extension's context."""
+    return compile_diff_context(git_bp.get_context(workspace_id), target_repos=target_repos,
+                                manifest_ref=manifest_ref, touched_buckets=touched_buckets)
 @git_bp.worker("sweep_status_task")
 def _background_sweep_status(ctx):
     cfg = ctx.config
@@ -508,27 +181,22 @@ def _background_sweep_push(ctx, selections: Dict[str, List[str]], message: str):
             if staged_res.stdout.strip():
                 execute_git(repo_path, ['commit', '-m', message])
             try:
-                execute_git(repo_path, ['push'])
-            except subprocess.CalledProcessError as e:
-                err_out = e.stderr or e.stdout
-                err_str = err_out.decode('utf-8', errors='replace') if isinstance(err_out, bytes) else str(err_out)
-
+                push_current_branch(git_runner(repo_path), repo)
+            except RuntimeError as e:  # a gone upstream, a detached HEAD or no remote: report it, push the rest
+                output_log += f"⚠️ {e}\n"
+                has_errors = True
+                continue
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:  # refresh or push: log it, push the rest
+                err_str = explain_git_failure(e)
                 if "non-fast-forward" in err_str or "fetch first" in err_str or "Updates were rejected" in err_str:
                     output_log += f"⚠️ {repo}: Push rejected (remote changes pending). Please pull first.\n"
-                    has_errors = True
-                    continue
-                elif "has no upstream branch" in err_str or "set-upstream" in err_str or "setUpstream" in err_str:
-                    curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip()
-                    if curr_branch:
-                        execute_git(repo_path, ['push', '-u', 'origin', curr_branch])
-                    else:
-                        raise RuntimeError(f"Cannot set upstream: detached HEAD state.")
                 else:
-                    raise e
+                    output_log += f"❌ {repo} Error: {err_str}\n"
+                has_errors = True
+                continue
             output_log += f"✅ {repo}: Pushed {len(files)} files.\n"
         except subprocess.CalledProcessError as e:
-            err = e.stderr.decode('utf-8', errors='replace') if hasattr(e, 'stderr') and isinstance(e.stderr, bytes) else (getattr(e, 'stderr', None) or str(e))
-            output_log += f"❌ {repo} Error: {err}\n"
+            output_log += f"❌ {repo} Error: {explain_git_failure(e)}\n"
             has_errors = True
 
     if has_errors:
@@ -705,31 +373,20 @@ def _background_git_push(
                 execute_git(repo_path, ['commit', '-m', message])
                 committed = True
             try:
-                push_res = execute_git(repo_path, ['push'])
+                push_res = push_current_branch(git_runner(repo_path), curr_repo)
                 out = push_res.stdout + ("\n" + push_res.stderr if push_res.stderr else "")
-            except subprocess.CalledProcessError as e:
-                err_out = e.stderr or e.stdout
-                err_str = err_out.decode('utf-8', errors='replace') if isinstance(err_out, bytes) else (err_out or str(e))
-
+            except RuntimeError as e:  # a gone upstream, a detached HEAD or a branch tracking a local one
+                prefix = f"Local commit succeeded in '{curr_repo}', but the push was refused.\n\n" if committed else ""
+                raise RuntimeError(f"{prefix}{e}")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:  # the refresh or the push failed
+                err_str = explain_git_failure(e)
+                committed_note = f"Local commit succeeded in '{curr_repo}', but " if committed else ""
                 if "non-fast-forward" in err_str or "fetch first" in err_str or "Updates were rejected" in err_str:
-                    raise RuntimeError(f"Push rejected in '{curr_repo}': The remote branch has changes you don't have locally. Please pull first.")
-                elif "has no upstream branch" in err_str or "set-upstream" in err_str or "setUpstream" in err_str:
-                    curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip()
-                    if curr_branch:
-                        push_res = execute_git(repo_path, ['push', '-u', 'origin', curr_branch])
-                        out = push_res.stdout + ("\n" + push_res.stderr if push_res.stderr else "")
-                    else:
-                        raise RuntimeError(f"Cannot set upstream in '{curr_repo}': repository is in detached HEAD state.")
-                else:
-                    raise e
+                    raise RuntimeError(f"{committed_note}the push was rejected in '{curr_repo}': the remote branch has changes you don't have locally. Please pull first.")
+                raise RuntimeError(f"{committed_note}pushing to remote failed.\n\nError: {err_str}" if committed else err_str)
             outputs.append(f"[{curr_repo}] {out.strip()}")
-        except subprocess.CalledProcessError as e:
-            err_out = e.stderr or e.stdout
-            err_out = err_out.decode('utf-8', errors='replace') if isinstance(err_out, bytes) else (err_out or str(e))
-            if 'committed' in locals() and committed and hasattr(e, 'cmd') and 'push' in e.cmd:
-                raise RuntimeError(f"Local commit succeeded in '{curr_repo}', but pushing to remote failed.\n\nError: {err_out}")
-            else:
-                raise RuntimeError(err_out)
+        except subprocess.CalledProcessError as e:  # staging or committing failed; the push reports its own
+            raise RuntimeError(explain_git_failure(e))
 
     if not outputs:
         raise ValueError("No files found to commit across selected diff buckets. Working tree is clean.")
@@ -778,6 +435,9 @@ def provide_available_diffs(ctx, workspace_id=None, **kwargs):
             expected_diffs.add(key)
 
     return list(expected_diffs)
+def repo_git_status(repo_path) -> Dict[str, Any]:
+    """One repository's working-tree status and branch identity, read from local state only (no network)."""
+    return read_repo_status(git_runner(repo_path))
 @git_bp.route('status', methods=['GET'], docstring="Retrieves the Git working tree status, active branches, and conflict state for all tracked repositories.")
 def api_git_status(ctx):
     """Retrieves the Git working tree status, active branches, and conflict state for all tracked repositories."""
@@ -788,81 +448,14 @@ def api_git_status(ctx):
 
         repo_path = Path(get_repo_path(repo_dir, ctx.workspace_id))
         if not repo_path.exists(): continue
-        try:
-            check_git = execute_git(repo_path, ['rev-parse', '--is-inside-work-tree'], check=False)
-            if check_git.returncode == 0 and 'true' in check_git.stdout.lower():
-                curr_res = execute_git(repo_path, ['branch', '--show-current'], check=False)
-                current_branch = curr_res.stdout.strip()
-                git_dir = repo_path / '.git'
-                pending_operation = None
-                if not current_branch:
-                    if (git_dir / 'rebase-merge').exists() or (git_dir / 'rebase-apply').exists():
-                        try:
-                            head_name = (git_dir / 'rebase-merge' / 'head-name').read_text().strip()
-                            current_branch = f"REBASING {head_name.replace('refs/heads/', '')}"
-                        except Exception:
-                            current_branch = "REBASING"
-                    elif (git_dir / 'MERGE_HEAD').exists():
-                        current_branch = "MERGING"
-                    else:
-                        current_branch = "DETACHED HEAD"
-
-                if 'REBASING' in current_branch or (git_dir / 'rebase-merge').exists() or (git_dir / 'rebase-apply').exists():
-                    pending_operation = "rebase"
-                elif 'MERGING' in current_branch or (git_dir / 'MERGE_HEAD').exists():
-                    pending_operation = "merge"
-
-                br_res = execute_git(repo_path, ['branch', '--format=%(refname:short)'], check=False)
-                branches = [b.strip() for b in br_res.stdout.splitlines() if b.strip()]
-                ahead_behind = ""
-                try:
-                    remote_res = execute_git(repo_path, ['remote', '-v'], check=False)
-                    remotes_out = remote_res.stdout.lower()
-
-                    # 1. Verify a remote exists and has an online network protocol
-                    has_remote = bool(remotes_out.strip())
-                    is_online = any(proto in remotes_out for proto in ['http://', 'https://', 'git@', 'ssh://', 'github.com', 'gitlab.com'])
-
-                    if not has_remote or not is_online:
-                        ahead_behind = "☁️ Local Only"
-                    else:
-                        try:
-                            # 2. Compare HEAD against its configured upstream tracking branch
-                            ab_res = execute_git(repo_path, ['rev-list', '--left-right', '--count', 'HEAD...@{u}'])
-                            parts = ab_res.stdout.strip().split()
-                            if len(parts) == 2:
-                                ahead, behind = int(parts[0]), int(parts[1])
-                                if ahead > 0 or behind > 0:
-                                    ahead_behind = f"{f'⬆️ {ahead}' if ahead > 0 else ''} {f'⬇️ {behind}' if behind > 0 else ''}".strip()
-                                else:
-                                    ahead_behind = "✔️ Sync"
-                            else:
-                                ahead_behind = "☁️ Local Only"
-                        except Exception:
-                            ahead_behind = "☁️ Local Only" # No upstream configured or no commits yet
-                except Exception:
-                    has_remote = False
-                    ahead_behind = "☁️ Local Only"
-
-                try:
-                    status_res = execute_git(repo_path, ['status', '--porcelain'], check=False)
-                    # Detect unmerged states: DD, AU, UD, UA, DU, AA, UU
-                    conflicts = [line[3:] for line in status_res.stdout.splitlines() if len(line) >= 2 and line[:2] in ('DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU')]
-                except Exception:
-                    conflicts = []
-                repos_status[repo_dir] = {"is_git": True, "current": current_branch, "branches": branches, "sync_status": ahead_behind, "conflicts": conflicts, "has_remote": has_remote, "pending_operation": pending_operation}
-            else:
-                repos_status[repo_dir] = {"is_git": False}
-        except Exception:
-            repos_status[repo_dir] = {"is_git": False}
+        repos_status[repo_dir] = repo_git_status(repo_path)
     return {"status": "success", "repos": repos_status}
 @git_bp.worker("resolve_state_task")
 def _background_resolve_state(ctx, repo: str, action: str):
     ctx.jobs.update_progress(f"Executing {action} for {repo}...")
     repo_path = get_repo_path(repo, ctx.workspace_id)
-    git_dir = Path(repo_path) / '.git'
-    is_rebase = (git_dir / 'rebase-merge').exists() or (git_dir / 'rebase-apply').exists()
-    is_merge = (git_dir / 'MERGE_HEAD').exists()
+    operation = pending_operation(git_runner(repo_path))  # the real git dir, so worktrees and submodules count
+    is_rebase, is_merge = operation == "rebase", operation == "merge"
 
     try:
         if action == "abort":
@@ -886,10 +479,7 @@ def _background_resolve_state(ctx, repo: str, action: str):
                 raise RuntimeError("No active rebase or merge detected to continue.")
             return {"message": "Operation continued successfully.", "artifact": {"git_state_mutated": True}}
     except subprocess.CalledProcessError as e:
-        err_str = e.stderr.decode('utf-8', errors='replace') if hasattr(e, 'stderr') and isinstance(e.stderr, bytes) else (getattr(e, 'stderr', None) or str(e))
-        if not err_str and hasattr(e, 'stdout') and e.stdout:
-            err_str = e.stdout.decode('utf-8', errors='replace') if isinstance(e.stdout, bytes) else str(e.stdout)
-        raise RuntimeError(f"Git Error: {err_str}")
+        raise RuntimeError(f"Git Error: {explain_git_failure(e)}")
 
 class GitResolveStatePayload(TypedDict):
     repo: str
@@ -912,9 +502,7 @@ def _background_git_init(ctx, repo: str, branch: str = "main"):
         execute_git(repo_path, ['init', '-b', branch])
         return {"message": f"Initialized Git repository on branch '{branch}'.", "artifact": {"git_state_mutated": True}}
     except subprocess.CalledProcessError as e:
-        err = e.stderr or e.stdout
-        err_str = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else str(err)
-        raise RuntimeError(err_str)
+        raise RuntimeError(explain_git_failure(e))
 class GitInitPayload(TypedDict, total=False):
     repo: str
     branch: Optional[str]
@@ -933,58 +521,9 @@ def _background_git_fetch_preview(ctx, repo: str):
     ctx.jobs.update_progress(f"Fetching remote for {repo}...")
     repo_path = get_repo_path(repo, ctx.workspace_id)
     try:
-        # Pre-flight check: intercept active rebase indicators
-        git_dir = Path(repo_path) / '.git'
-        if (git_dir / 'rebase-merge').exists() or (git_dir / 'rebase-apply').exists():
-            raise RuntimeError(f"Active rebase in progress for '{repo}'. Please resolve conflicts and run 'git rebase --continue' or 'git rebase --abort' in the terminal before pulling.")
-        # Pre-flight check: verify a remote actually exists
-        remote_check = execute_git(repo_path, ['remote'], check=False)
-        if not remote_check.stdout.strip():
-            raise RuntimeError(f"No remote configured for '{repo}'. Please add a remote (e.g., 'git remote add origin <url>') via the terminal first.")
-
-        # Fetch and prune dead tracking branches to prevent ghost upstream checks
-        execute_git(repo_path, ['fetch', '--prune'], timeout=30)
-        # Check if an upstream branch is actually configured
-        up_res = execute_git(repo_path, ['rev-parse', '--verify', '@{u}'], check=False)
-        if up_res.returncode != 0:
-            curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip()
-            if curr_branch:
-                err_msg = f"No upstream tracking branch configured for '{curr_branch}'.\nPlease run this in your terminal:\n\ngit branch --set-upstream-to=origin/{curr_branch} {curr_branch}"
-            else:
-                err_msg = "You are in a detached HEAD state. Cannot pull."
-            raise RuntimeError(err_msg)
-
-        # Gather the incoming commits and file statistics using the robust branch reference name
-        curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip()
-        remote_target = f"origin/{curr_branch}" if curr_branch else "@{u}"
-
-        log_res = execute_git(repo_path, ['log', f'HEAD..{remote_target}', '--oneline'], check=False)
-        stat_res = execute_git(repo_path, ['diff', '--stat', f'HEAD..{remote_target}'], check=False)
-
-        incoming_log = log_res.stdout.strip()
-        if not incoming_log:
-            # Fallback to an outright verification if git tracking is desynced but upstream reports commits
-            ab_res = execute_git(repo_path, ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], check=False)
-            parts = ab_res.stdout.strip().split()
-            behind_count = int(parts[1]) if len(parts) == 2 else 0
-
-            if behind_count > 0:
-                incoming_log = f"[{behind_count} Incoming commits detected via tracking ref mismatch]"
-                stat_res_text = "[Run pull to reconcile divergence]"
-            else:
-                stat_res_text = ""
-
-        if not incoming_log:
-            return {"message": "Already up to date.", "artifact": {"has_changes": False}}
-        else:
-            stat_out = stat_res.stdout.strip() if 'stat_res_text' not in locals() else stat_res_text
-            msg = f"Incoming Commits:\n{incoming_log}\n\nFiles Changed:\n{stat_out}"
-            return {"message": msg, "artifact": {"has_changes": True}}
-    except subprocess.CalledProcessError as e:
-        err = e.stderr or e.stdout
-        err_str = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else str(err)
-        if "could not read Username" in err_str or "No such device" in err_str:
-            raise RuntimeError("Authentication failed. Headless Git requires SSH URLs (git@github.com:...) instead of HTTPS, or a cached credential helper.")
+        return preview_incoming(git_runner(repo_path), repo)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        err_str = explain_git_failure(e)
         if "non-fast-forward" in err_str or "fetch first" in err_str or "Updates were rejected" in err_str:
             raise RuntimeError("Push rejected (non-fast-forward): The remote branch contains work you do not have locally. Please pull and merge.")
         raise RuntimeError(err_str)
@@ -1015,34 +554,21 @@ def _background_git_pull(ctx, repo: str, strategy: Optional[str] = None):
     if strategy not in ["rebase", "merge", "ff_only"]:
         strategy = "rebase"
 
-    # Pre-flight check: intercept active rebase indicators
-    git_dir = Path(repo_path) / '.git'
-    if (git_dir / 'rebase-merge').exists() or (git_dir / 'rebase-apply').exists():
-        raise RuntimeError(f"Active rebase in progress for '{repo}'. Please resolve conflicts and run 'git rebase --continue' or 'git rebase --abort' in the terminal before pulling.")
-
-    curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip()
-    remote = execute_git(repo_path, ['config', f'branch.{curr_branch}.remote'], check=False).stdout.strip() or 'origin'
-    merge = execute_git(repo_path, ['config', f'branch.{curr_branch}.merge'], check=False).stdout.strip()
-    remote_branch = merge.replace('refs/heads/', '') if merge.startswith('refs/heads/') else curr_branch
     args = ['pull', '--autostash']
     if strategy == "rebase": args.append('--rebase')
     elif strategy == "merge": args.append('--no-rebase')
     elif strategy == "ff_only": args.append('--ff-only')
-
-    # Explicitly target the remote and branch to prevent ambiguous configuration failures
-    if remote and remote_branch:
-        args.extend([remote, remote_branch])
-
     try:
+        # The refresh in pull_target reaches the network too, so its failures are explained like the pull's.
+        # Explicitly target the remote and branch to prevent ambiguous configuration failures
+        args.extend(pull_target(git_runner(repo_path), repo))
         # Enforce a strict 30-second circuit breaker to prevent zombie network deadlocks
         res = execute_git(repo_path, args, timeout=30)
         # Combine stdout and stderr to capture fetch logs and rebase outputs
         output = res.stdout.strip() + "\n" + res.stderr.strip()
         return {"message": output.strip(), "artifact": {"git_state_mutated": True}}
-    except subprocess.CalledProcessError as e:
-        err = e.stderr or e.stdout
-        err_str = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else str(err)
-        raise RuntimeError(err_str)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(explain_git_failure(e))
 class GitPullPayload(TypedDict, total=False):
     repo: str
     strategy: Optional[str]
@@ -1056,51 +582,20 @@ def api_git_pull(ctx):
     job_id = ctx.jobs.submit("pull_task", repo=repo, strategy=strategy, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
 @git_bp.worker("add_remote_task")
-def _background_git_add_remote(ctx, repo: str, remote_url: str, resolution: Optional[str] = None):
-    ctx.jobs.update_progress(f"Adding remote origin for {repo}...")
+def _background_git_add_remote(ctx, repo: str, remote_url: str, resolution: Optional[str] = None, publish_as: Optional[str] = None):
+    ctx.jobs.update_progress(f"Connecting {repo} to its remote...")
     repo_path = get_repo_path(repo, ctx.workspace_id)
     try:
-        # Ensure HEAD exists by creating an empty initial commit if the repo is completely empty
-        head_check = execute_git(repo_path, ['rev-parse', 'HEAD'], check=False)
-        if head_check.returncode != 0:
-            ctx.jobs.update_progress("Creating initial commit to establish HEAD...")
-            execute_git(repo_path, ['commit', '--allow-empty', '-m', 'chore: initial commit'])
-        # Check if origin already exists to handle retries gracefully
-        check_remote = execute_git(repo_path, ['remote'], check=False)
-        if 'origin' in check_remote.stdout.split():
-            execute_git(repo_path, ['remote', 'set-url', 'origin', remote_url])
-        else:
-            execute_git(repo_path, ['remote', 'add', 'origin', remote_url])
-        curr_branch = execute_git(repo_path, ['branch', '--show-current'], check=False).stdout.strip() or 'main'
-
-        if resolution == "force":
-            ctx.jobs.update_progress("Force pushing to overwrite remote...")
-            push_res = execute_git(repo_path, ['push', '-u', 'origin', curr_branch, '--force'])
-            return push_res.stdout + push_res.stderr
-        elif resolution == "pull":
-            ctx.jobs.update_progress("Pulling and merging unrelated histories...")
-            # Fetch first, then merge allowing unrelated histories
-            execute_git(repo_path, ['pull', 'origin', curr_branch, '--allow-unrelated-histories', '--no-edit', '--no-rebase'], timeout=30)
-
-            ctx.jobs.update_progress("Pushing merged history to remote...")
-            push_res = execute_git(repo_path, ['push', '-u', 'origin', curr_branch])
-            return push_res.stdout + push_res.stderr
-        else:
-            # Standard push
-            ctx.jobs.update_progress("Pushing initial commit to remote...")
-            push_res = execute_git(repo_path, ['push', '-u', 'origin', curr_branch])
-            return push_res.stdout + push_res.stderr
-
-    except subprocess.CalledProcessError as e:
-        err = e.stderr or e.stdout
-        err_str = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else str(err)
-        if "could not read Username" in err_str or "No such device" in err_str:
-            raise RuntimeError("Authentication failed. Headless Git requires SSH URLs (git@github.com:...) instead of HTTPS, or a cached credential helper.")
-        raise RuntimeError(err_str)
+        # One branch name on both sides: the one asked for, else the remote's default, else main for master
+        push_res = publish_to_remote(git_runner(repo_path), remote_url, resolution=resolution, requested=publish_as)
+        return push_res.stdout + push_res.stderr
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(explain_git_failure(e))
 class GitRemoteAddPayload(TypedDict, total=False):
     repo: str
     url: str
     resolution: Optional[str]
+    publish_as: Optional[str]
 @git_bp.route('remote/add', methods=['POST'], risk="exec", request_schema=GitRemoteAddPayload, docstring="Connects a local repository to a remote Git URL and pushes.")
 def api_git_remote_add(ctx):
     """Connects a local repository to a remote Git URL and pushes."""
@@ -1108,9 +603,10 @@ def api_git_remote_add(ctx):
     repo = data.get('repo')
     url = data.get('url')
     resolution = data.get('resolution')
+    ok, publish_as = _payload_str(data, 'publish_as')
     if not repo or not url: return {"error": "Repo and URL required"}, 400
-
-    job_id = ctx.jobs.submit("add_remote_task", repo=repo, remote_url=url, resolution=resolution, job_category="ui_blocking")
+    if not ok: return {"error": "publish_as must be a branch name"}, 400
+    job_id = ctx.jobs.submit("add_remote_task", repo=repo, remote_url=url, resolution=resolution, publish_as=publish_as, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
 @git_bp.worker("checkout_task")
 def _background_git_checkout(ctx, repo: str, branch: str, create_new: bool = False):
@@ -1121,9 +617,7 @@ def _background_git_checkout(ctx, repo: str, branch: str, create_new: bool = Fal
         res = execute_git(repo_path, args)
         return {"message": (res.stdout + res.stderr).strip(), "artifact": {"git_state_mutated": True}}
     except subprocess.CalledProcessError as e:
-        err = e.stderr or e.stdout
-        err_str = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else str(err)
-        raise RuntimeError(err_str)
+        raise RuntimeError(explain_git_failure(e))
 class GitCheckoutPayload(TypedDict, total=False):
     repo: str
     branch: str
@@ -1138,4 +632,92 @@ def api_git_checkout(ctx):
     if not repo or not branch: return {"error": "Repo and branch required"}, 400
 
     job_id = ctx.jobs.submit("checkout_task", repo=repo, branch=branch, create_new=create_new, job_category="ui_blocking")
+    return {"status": "accepted", "job_id": job_id}, 202
+def _configured_repo(ctx, repo) -> Optional[str]:
+    """`repo` when it names one of the workspace's configured repositories, else None."""
+    return repo if isinstance(repo, str) and repo in get_sister_repos(ctx.workspace_id) else None
+def _payload_str(data: Dict[str, Any], key: str):
+    """(ok, value): an absent or blank field is (True, None); a non-string one is (False, None)."""
+    value = data.get(key)
+    if value is None: return True, None
+    if not isinstance(value, str): return False, None
+    return True, value.strip() or None
+@git_bp.worker("track_default_task")
+def _background_git_track_default(ctx, repo: str, branch: Optional[str] = None):
+    ctx.jobs.update_progress(f"Switching {repo} to the remote's default branch...")
+    repo_path = get_repo_path(repo, ctx.workspace_id)
+    try:
+        identity = track_remote_default(git_runner(repo_path), branch)
+        up = identity["upstream"]
+        return {"message": f"'{repo}' is now on '{identity['branch']}', tracking {up['remote']}/{up['branch']}.", "artifact": {"git_state_mutated": True}}
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(explain_git_failure(e))
+class GitTrackDefaultPayload(TypedDict, total=False):
+    repo: str
+    branch: Optional[str]
+@git_bp.route('branch/track_default', methods=['POST'], risk="exec", request_schema=GitTrackDefaultPayload, docstring="Renames the current branch to the remote's default branch (or a named one) and tracks it, keeping local commits.")
+def api_git_track_default(ctx):
+    """Renames the current branch to the remote's default branch (or a named one) and tracks it, keeping local commits."""
+    data = ctx.payload or {}
+    repo = _configured_repo(ctx, data.get('repo'))
+    ok, branch = _payload_str(data, 'branch')
+    if not repo: return {"error": "A configured repo is required"}, 400
+    if not ok: return {"error": "branch must be a branch name"}, 400
+    job_id = ctx.jobs.submit("track_default_task", repo=repo, branch=branch, job_category="ui_blocking")
+    return {"status": "accepted", "job_id": job_id}, 202
+@git_bp.worker("delete_stale_task")
+def _background_git_delete_stale(ctx, repo: str, branch: str, confirm_unmerged: Optional[List[str]] = None):
+    repo_path = get_repo_path(repo, ctx.workspace_id)
+    try:
+        return {"message": delete_stale_branch(git_runner(repo_path), branch, confirm_unmerged), "artifact": {"git_state_mutated": True}}
+    except UnmergedWork as e:
+        return {"message": str(e), "artifact": {"needs_confirmation": True, "branch": e.branch, "unmerged": e.unmerged}}
+    except subprocess.CalledProcessError as e:  # e.g. the branch is checked out in another worktree
+        raise RuntimeError(f"Could not delete '{branch}': {explain_git_failure(e)}")
+class GitDeleteStalePayload(TypedDict, total=False):
+    repo: str
+    branch: str
+    confirm_unmerged: Optional[List[str]]
+@git_bp.route('branch/delete_stale', methods=['POST'], risk="exec", request_schema=GitDeleteStalePayload, docstring="Deletes a local branch whose upstream is gone; one with commits of its own needs confirm_unmerged.")
+def api_git_delete_stale(ctx):
+    """Deletes a local branch whose upstream is gone; one with commits of its own needs confirm_unmerged."""
+    data = ctx.payload or {}
+    repo, (ok, branch) = _configured_repo(ctx, data.get('repo')), _payload_str(data, 'branch')
+    confirm = data.get('confirm_unmerged')
+    confirm = [] if confirm is None else confirm
+    if not repo or not ok or not branch: return {"error": "A configured repo and a branch are required"}, 400
+    if not isinstance(confirm, list) or not all(isinstance(c, str) for c in confirm):
+        return {"error": "confirm_unmerged must be the list of commits the warning showed"}, 400
+    job_id = ctx.jobs.submit("delete_stale_task", repo=repo, branch=branch, confirm_unmerged=confirm, job_category="ui_blocking")
+    return {"status": "accepted", "job_id": job_id}, 202
+@git_bp.worker("refresh_remotes_task")
+def _background_git_refresh_remotes(ctx, repos: List[str], min_age_seconds: int = 300):
+    """Refreshes the named repositories' remote branches that were not fetched within the interval."""
+    results = {}
+    configured = set(get_sister_repos(ctx.workspace_id))
+    for repo in [r for r in dict.fromkeys(repos) if r in configured]:  # configured repositories only, once each
+        repo_path = get_repo_path(repo, ctx.workspace_id) if repo else None
+        if not repo_path or not Path(repo_path).exists(): continue
+        try:
+            results[repo] = refresh_if_stale(git_runner(repo_path), min_age_seconds)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            lines = [l for l in explain_git_failure(e).splitlines() if l.strip()]
+            results[repo] = "error: " + (lines[-1].strip() if lines else "fetch failed")
+    return {"message": "Remote branches refreshed.", "artifact": {"repos": results}}
+class GitRefreshRemotesPayload(TypedDict, total=False):
+    repos: List[str]
+    force: bool
+@git_bp.route('remotes/refresh', methods=['POST'], risk="exec", request_schema=GitRefreshRemotesPayload, docstring="Refreshes remote branches (fetch --prune) for the named repositories not fetched in the last few minutes; runs when the Git tab comes on screen.")
+def api_git_refresh_remotes(ctx):
+    """Refreshes remote branches (fetch --prune) for the named repositories not fetched in the last few minutes; runs when the Git tab comes on screen."""
+    named = (ctx.payload or {}).get('repos')
+    named = [] if named is None else named
+    if not isinstance(named, list) or not all(isinstance(r, str) for r in named):
+        return {"error": "repos must be a list of repository names"}, 400
+    repos = [r for r in dict.fromkeys(named) if _configured_repo(ctx, r)]  # configured repositories only, once each
+    force = (ctx.payload or {}).get('force', False)
+    if not isinstance(force, bool): return {"error": "force must be true or false"}, 400
+    if not repos: return {"status": "success", "message": "No configured repositories named."}
+    # force (the tab's Force Refresh) skips the five-minute window
+    job_id = ctx.jobs.submit("refresh_remotes_task", repos=repos, min_age_seconds=0 if force else 300, job_category="system_background")
     return {"status": "accepted", "job_id": job_id}, 202

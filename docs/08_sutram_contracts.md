@@ -11,6 +11,7 @@ All UI components extending the platform must inherit from `SutramElement`. This
 *   **`this.registerGlobalListener(eventType: String, targetNode: Element|Window, callback: Function)`**: Safely binds listeners onto external targets (`window`, `document`, `BroadcastChannel`) whose lifetime outlives the component, removing them automatically on `disconnectedCallback`. For custom events dispatched on `this` itself, bind `this.addEventListener(...)` once in `constructor()` so DOM reparenting never duplicates the listener.
 *   **`this.registerInterval(callback: Function, delayMs: Number)`**: Registers a safe metronome loop executing every `delayMs` (milliseconds). Automatically cleared on unmount.
 *   **`this.dispatch(eventName: String, detail: Object)`**: Ergonomic wrapper for dispatching composed, bubbling `CustomEvent` payloads.
+*   **`onProjectionShown()` / `onProjectionHidden()`** (optional, sutram ADR-0037): The shell calls these on a mounted surface when it comes on screen or leaves it, on transitions only. Code that is not a surface listens for the `sutram:projection-visibility-changed` window event (`{ shown, hidden, visible }`) or reads the shell's `visibleProjections`; `visibleColumns(layoutState)` says which columns are on screen.
 
 ## II. The Extension Registry Configuration
 

@@ -180,8 +180,8 @@ export class InSetuExtSkills extends InSetuElement {
     disconnectedCallback() {
         super.disconnectedCallback();
     }
-    onViewActivated() {
-        this._reloadAll();
+    onProjectionShown() {
+        this._reloadAll(true); // silent: no spinner on every switch
     }
     onForceRefresh() {
         super.onForceRefresh();

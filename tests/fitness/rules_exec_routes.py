@@ -7,7 +7,7 @@ and bans it in routines in one place (`InSetuExtension.route`). A route that rea
 entry whose route no longer reaches a command, or no longer exists, is reported so it is removed.
 
 What counts as reaching a command, within one module: a call to `ctx.exec.run` or `ctx.exec.popen` (any `.exec.run`
-or `.exec.popen`), `execute_binary`, `execute_git`, `subprocess.run`/`Popen`/`call`/`check_call`/`check_output`, or
+or `.exec.popen`), `execute_binary`, `execute_git`, `git_runner`, `compile_diff_context`, `subprocess.run`/`Popen`/`call`/`check_call`/`check_output`, or
 `os.system`/`os.popen`; directly, through a module-level function the route calls, or through a worker it submits by
 name (`ctx.jobs.submit("task", ...)` and `@bp.worker("task")`). Helpers in other modules are not followed, so the rule
 can miss a route; it does not invent one.
@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 RULE = "EXEC_ROUTE_RISK_MANDATE"
-SINK_FUNCTION_NAMES = frozenset({"execute_binary", "execute_git"})
+# Helpers in other modules that run git, named because the rule follows helpers only within one module (#129):
+# git_runner binds execute_git to a repository (git_exec.py); compile_diff_context runs git diff (diff_compile.py).
+SINK_FUNCTION_NAMES = frozenset({"execute_binary", "execute_git", "git_runner", "compile_diff_context"})
 SINK_EXEC_METHODS = frozenset({"run", "popen"})
 SINK_MODULE_CALLS = {
     "subprocess": frozenset({"run", "Popen", "call", "check_call", "check_output"}),

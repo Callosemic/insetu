@@ -97,7 +97,7 @@ export class InSetuExtHooks extends InSetuElement {
         this.registerGlobalListener('insetu:hooks:delete', window, (e) => this.deleteRule(e.detail.id));
     }
 
-    onViewActivated() {
+    onProjectionShown() {
         HooksStore.getState().fetchRules();
         HooksStore.getState().fetchLogs();
     }

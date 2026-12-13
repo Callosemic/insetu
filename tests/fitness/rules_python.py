@@ -326,8 +326,8 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/system/system.js": 1439,  # Nov 17 (was 1467): Migrated to AkasaBackendAdapter
     "insetu/core/gather/engine_gather.py": 1398,  # Nov 15 (was 1430): Extracted heal_missing_ephemeral_quickpack into context_assemble.py
     "insetu/core/bridge/bridge.js": 1237,  # Nov 15 (was 1275)
-    "insetu/extensions/git/ext_git.js": 1270,  # Nov 19: git-push keeps the selection for its window
-    "insetu/extensions/git/engine_git.py": 1149,
+    "insetu/extensions/git/ext_git.js": 1085,  # Dec 12 (was 1270): branch and remote modals and branch card actions to git_branch_ui.js, the Commit & Push window to git_push_view.js
+    "insetu/extensions/git/engine_git.py": 723,  # Dec 12 (was 1149): status to repo_status.py, reaching the remote before a pull to remote_sync.py, running git to git_exec.py, diff compilation to diff_compile.py
     "insetu/core/config/config.js": 1110,
     "insetu/extensions/update/ext_update.js": 1120,
     "insetu/extensions/update/engine_update.py": 957,
@@ -339,7 +339,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     # Ring 1 (akasa) and Ring 2 (sutram) modules currently above 800 lines (shrinking in Wave 2):
     "sutram/sutram/js/primitives.js": 3151,  # U1+U3: SutramVariantBtn, computeFitActionCount, post-render clamping, SutramSubtabMenu 4-part quick bar, SutramSelectionTray confirmation settle; R1 reshoot: the deck header, numbered typed items and test handles
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer
-    "sutram/sutram/js/app_shell.js": 1549,  # U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
+    "sutram/sutram/js/app_shell.js": 1476,  # Dec 12 (was 1549): pin identity moved to projection_engine.js (ADR-0037 work). U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
     "akasa/akasa/vfs.py": 1157,  # Dec 8 (was 1128): +29, the configuration gate on every vfs write (by path), baggage on queued writes, mutations emitted in order, a bulk write checked whole before staging; Dec 7 (was 1119): +9, queued writes carry their origin to their hooks; Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
     "akasa/akasa/extension.py": 985,  # Dec 8 (was 945): +1, a refusal raised inside a handler is 403 over HTTP; +4, each method keeps its own request schema; +12, a machine's write fields are refused rather than dropped on a read, and each method keeps its own path parameters; +23, the audience check fails closed (HEAD, unknown methods), audience declarations are validated, ctx.call runs the method it checked, and a machine's arguments go to the method it may call; Dec 7 (was 922): +23, per-method audience and the one machine-callable check (the security extension moved to akasa/security.py)
     "akasa/akasa/workers/__init__.py": 1222,  # Dec 8 (was 1216): +6, job arguments must be an object, public coalesces apart; Dec 7 (was 1200): +16, deferred jobs run as 'scheduled', coalescing keeps origin classes apart, chains keep their origin
@@ -1208,7 +1208,8 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr == 'endswith':
             if len(node.args) > 0 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 if node.args[0].value in ('_diffs.txt', '_context.txt'):
-                    if self.filename not in ("utils_core.py", "engine_git.py"):
+                    # diff_compile.py holds the diff compilation split from engine_git.py (Dec 12), with its exemption.
+                    if self.filename not in ("utils_core.py", "engine_git.py", "diff_compile.py"):
                         report_violation("URI_EXTENSION_MATCHING_BAN", self.filepath, node.lineno, f"Manual suffix matching ('{node.args[0].value}') detected. Rely on InSetuURI(path) domain resolution instead.")
         if isinstance(node.func, ast.Attribute) and node.func.attr == 'parse_uri':
             report_violation("PARSE_URI_DEPRECATION", self.filepath, node.lineno, "ctx.parse_uri() is deprecated. Instantiate InSetuURI(uri) to access .repo and .path natively.")

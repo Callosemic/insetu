@@ -463,6 +463,15 @@ def check_javascript_files():
                     line_num,
                     f"Direct access to private ExtensionRegistry property '{m.group(0)}' in '{file}'. Use public ExtensionRegistry methods (e.g. getManifestEntries, collectManifestField, getExtensionNames, getExtension, getLayoutSlots, getEntityActions)."
                 )
+        view_activated_code = strip_js_comments(full_content)  # a comment may name the old hook it replaced
+        for m in re.finditer(r'\bonViewActivated\b', view_activated_code):
+            line_num = view_activated_code[:m.start()].count('\n') + 1
+            report_violation(
+                "LEGACY_VIEW_ACTIVATED_BAN",
+                filepath,
+                line_num,
+                "'onViewActivated' was never called by the shell. Use sutram's onProjectionShown() (and onProjectionHidden()), which the shell calls when the surface comes on screen or leaves it (sutram ADR-0037)."
+            )
         for m in re.finditer(r'\b(?:top-utility-row|mobile-dots-wrapper|desktop-dots-wrapper)\b', full_content):
             line_num = full_content[:m.start()].count('\n') + 1
             report_violation(

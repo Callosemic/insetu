@@ -20,7 +20,7 @@ from insetu.extensions.dev.engine_dev import (
     log_system_error,
     record_dev_enabled_at_boot,
 )
-from insetu.extensions.git import engine_git as _engine_git
+from insetu.extensions.git import diff_compile as _diff_compile
 from insetu.extensions.notes import engine_notes as _engine_notes
 from tests.unit.person_entry import as_person
 
@@ -124,12 +124,12 @@ class TestDevTelemetryAndScrubbing(unittest.TestCase):
             self.assertNotIn(secret_val, s_err["payload"])
 
     def test_extension_bounded_caches_purge_on_kernel_reset(self):
-        """_DIFF_FILE_CACHE in engine_git and _SYNCED_NOTES_WORKSPACES in engine_notes are BoundedCache instances cleared by reset_kernel_state()."""
-        _engine_git._DIFF_FILE_CACHE.put(("default", "/tmp/a.py"), "diff-block", revision=(1.0, 10, "M"))
+        """_DIFF_FILE_CACHE in diff_compile (split from engine_git) and _SYNCED_NOTES_WORKSPACES in engine_notes are BoundedCache instances cleared by reset_kernel_state()."""
+        _diff_compile._DIFF_FILE_CACHE.put(("default", "/tmp/a.py"), "diff-block", revision=(1.0, 10, "M"))
         _engine_notes._SYNCED_NOTES_WORKSPACES.put("default", True)
 
         self.assertEqual(
-            _engine_git._DIFF_FILE_CACHE.get(("default", "/tmp/a.py"), revision=(1.0, 10, "M")),
+            _diff_compile._DIFF_FILE_CACHE.get(("default", "/tmp/a.py"), revision=(1.0, 10, "M")),
             "diff-block",
         )
         self.assertTrue(_engine_notes._SYNCED_NOTES_WORKSPACES.get("default"))
@@ -137,7 +137,7 @@ class TestDevTelemetryAndScrubbing(unittest.TestCase):
         reset_kernel_state()
 
         self.assertIsNone(
-            _engine_git._DIFF_FILE_CACHE.get(("default", "/tmp/a.py"), revision=(1.0, 10, "M"))
+            _diff_compile._DIFF_FILE_CACHE.get(("default", "/tmp/a.py"), revision=(1.0, 10, "M"))
         )
         self.assertIsNone(_engine_notes._SYNCED_NOTES_WORKSPACES.get("default"))
 

@@ -91,7 +91,7 @@ export class InSetuExtCronic extends InSetuElement {
             }
         }, 10000);
     }
-    onViewActivated() {
+    onProjectionShown() {
         CronicStore.getState().fetchStatus();
         CronicStore.getState().fetchJobs();
     }

@@ -83,7 +83,13 @@ Built and released ahead of Sprint 1, for insetu's background test runner, whose
 - [ ] Fold in whatever Axoneme needed that akasa did not.
 
 ### Sprint 3: v0.4, sutram
-- [ ] sutram's fitness rules and consumer linter on the engine.
+Where sutram stands (12-12, pre-existing issue #116): `tests/run_unit_tests.py` runs unittest discovery and ignores the `{tests}` and `--junitxml` that its `.insetu-data/settings/testing.md` passes, so insetu's Tests tab records the whole suite as one result and cannot run a subset. pytest already collects every case unchanged (36 test cases in the JUnit file, 12-12).
+- [ ] The kit's plugin and `[tool.kiemma]` in sutram's `pyproject.toml`; `tests/run_unit_tests.py` as a thin pytest wrapper, as akasa's and insetu's are, writing per-test JUnit XML and honouring `{tests}`.
+- [ ] `testing.md`'s template runs that wrapper (or pytest) so the Tests tab sees each test and can run a subset; a changed template needs a fresh approval.
+- [ ] sutram's fitness rules and consumer linter on the engine, the fitness suite reporting as pytest items.
+- [ ] sutram's existing `TestCase` files move to pytest functions, fixtures and `parametrize` (the user's decision, 2026-12-04); the Node cases keep one process per case.
+- [ ] Decide the JavaScript side (the OPEN question below), once the move shows what is shared.
+- Done when: sutram's suite passes under pytest with the kit at the old runner's test count, a Tests tab run of sutram lists every test, and a subset run runs only the subset.
 
 ### Sprint 4: v0.5, inSetu
 - [ ] inSetu's runner, fitness rules (whitelists converted to exemptions), parity fixtures as fixture suites, coverage floors and mutation on the pure reducers (the 11-11 test plan's Sprints 3 and 4).

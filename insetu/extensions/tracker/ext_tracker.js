@@ -509,12 +509,6 @@ export class InSetuExtTracker extends InSetuElement {
             KanbanStore.getState().fetchTasks();
             KanbanStore.getState().fetchSettings();
         }
-        this.registerGlobalListener('sutram-route-changed', window, (e) => {
-            if (e.detail.tab === 'tasks') {
-                KanbanStore.getState().fetchTasks();
-                KanbanStore.getState().fetchSettings();
-            }
-        });
         this.registerGlobalListener('sutram-sync-complete', window, () => {
             KanbanStore.getState().fetchTasks();
         });
@@ -523,7 +517,7 @@ export class InSetuExtTracker extends InSetuElement {
             KanbanStore.getState().fetchTasks();
         });
     }
-    onViewActivated() {
+    onProjectionShown() {
         KanbanStore.getState().fetchTasks();
         KanbanStore.getState().fetchSettings();
     }

@@ -438,7 +438,7 @@ export class InSetuExtNotes extends InSetuElement {
             e.inSetuResponses.push(['ctx://notes/']);
         });
     }
-    onViewActivated() {
+    onProjectionShown() {
         NotesStore.getState().fetchNotes();
     }
 

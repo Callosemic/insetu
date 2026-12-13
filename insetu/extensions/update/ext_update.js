@@ -643,7 +643,7 @@ export class InSetuExtUpdate extends InSetuElement {
         super.onWorkspaceLoad(workspaceId);
     }
 
-    onViewActivated() {
+    onProjectionShown() {
         const repos = AppStore.getState()?.allRepos || this.ecosystem?.allRepos || [];
         if (repos.length > 0 && this.allRepos.length === 0) {
             this.allRepos = repos;

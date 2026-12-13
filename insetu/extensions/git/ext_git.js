@@ -1,5 +1,7 @@
 import { html } from 'lit';
 import { createExtensionStore, InSetuElement, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
+import { branchEntityActions, deleteStale, refreshRemotes, renderBranchModal, renderRemoteModal, trackDefault } from '/static/extensions/git/git_branch_ui.js';
+import '/static/extensions/git/git_push_view.js';  // defines <insetu-git-push-projection>
 
 const AppStore = window.inSetu.stores.App;
 export const GitStore = createExtensionStore('Git', {
@@ -16,6 +18,7 @@ export const GitStore = createExtensionStore('Git', {
     repoStrategies: {},
     activeRemoteRepo: '',
     remoteUrlInput: '',
+    publishAsInput: '',
     remoteConflict: false,
     remoteModalOpen: false,
     activeSweepJobId: null,
@@ -213,14 +216,16 @@ export class InSetuExtGitDiffs extends InSetuElement {
 disconnectedCallback() {
         super.disconnectedCallback();
 }
-    onViewActivated() {
+    onProjectionShown() {
         this._fetchSweepStatusSilent();
         GitStore.getState().fetchStatus();
     }
     onWorkspaceLoad(workspaceId) {
+        this._resetSweepSelection();  // another workspace's choices do not carry over
         this._fetchSweepStatusSilent();
         GitStore.getState().fetchStatus();
     }
+    _resetSweepSelection() { this.sweepFiles = {}; this.selectedSweepFiles = {}; }
     onForceRefresh() {
         generateDiffs(true);
     }
@@ -303,13 +308,11 @@ disconnectedCallback() {
             window.inSetu.utils.pollJob(data.job_id, {
                 onProgress: () => {},
                 onComplete: (statusData) => {
+                    // Keep the person's choices across refreshes (this runs each time the tab is shown); new files start selected.
+                    const seen = this.sweepFiles || {}, chosen = this.selectedSweepFiles || {};
                     this.sweepFiles = statusData.artifact.repos || {};
-                    // Auto-select all discovered files by default
-                    const selections = {};
-                    Object.entries(this.sweepFiles).forEach(([r, files]) => {
-                        selections[r] = files.map(f => f.path);
-                    });
-                    this.selectedSweepFiles = selections;
+                    this.selectedSweepFiles = Object.fromEntries(Object.entries(this.sweepFiles).map(([r, files]) => [r, files.map(f => f.path)
+                        .filter(p => (chosen[r] || []).includes(p) || !(seen[r] || []).some(f => f.path === p))]));
                     this.sweepLoading = false;
                 },
                 onError: (err) => {
@@ -542,109 +545,6 @@ disconnectedCallback() {
     }
 }
 customElements.define('insetu-ext-git-diffs', InSetuExtGitDiffs);
-export class InSetuGitPushProjection extends InSetuElement {
-    static get extensionName() { return 'git'; }
-    static properties = {
-        currentPushRepo: { type: String },
-        currentPushDiffFile: { type: String },
-        currentPushTargets: { type: Array },
-        pushChangelogs: { type: Array },
-        gitPushMessage: { type: String }
-    };
-    static styles = [sharedStyles];
-    constructor() {
-        super();
-        const st = GitStore.getState();
-        this.currentPushRepo = st.currentPushRepo || '';
-        this.currentPushDiffFile = st.currentPushDiffFile || '';
-        this.currentPushTargets = st.currentPushTargets || [];
-        this.pushChangelogs = st.pushChangelogs || [];
-        this.gitPushMessage = st.gitPushMessage || '';
-    }
-    connectedCallback() {
-        super.connectedCallback();
-        this.subscribe(
-            GitStore,
-            state => ({
-                currentPushRepo: state.currentPushRepo || '',
-                currentPushDiffFile: state.currentPushDiffFile || '',
-                currentPushTargets: state.currentPushTargets || [],
-                pushChangelogs: state.pushChangelogs || [],
-                gitPushMessage: state.gitPushMessage || ''
-            }),
-            (slice) => {
-                this.currentPushRepo = slice.currentPushRepo;
-                this.currentPushDiffFile = slice.currentPushDiffFile;
-                this.currentPushTargets = slice.currentPushTargets;
-                this.pushChangelogs = slice.pushChangelogs;
-                this.gitPushMessage = slice.gitPushMessage;
-            }
-        );
-    }
-    _getPushAction() {
-        let pushedLabel = '';
-        return this.api.bindJobAction('git/push', () => {
-            const msg = (this.gitPushMessage || '').trim();
-            const repo = (this.currentPushRepo || '').trim();
-            const diffFile = this.currentPushDiffFile || '';
-            const targets = Array.isArray(this.currentPushTargets) && this.currentPushTargets.length > 0
-                ? this.currentPushTargets
-                : (repo ? [{ repo, diff_file: diffFile }] : []);
-            if (!msg) throw new Error("Please enter a commit message.");
-            if (targets.length === 0) throw new Error("Repository context missing.");
-            pushedLabel = Array.from(new Set(targets.map(t => t.repo))).join(', ');
-            if (window.Sutram?.stores?.Layout) window.Sutram.stores.Layout.getState().closeWindow('git:push');
-            if (window.inSetu?.stores?.Selection) {
-                window.inSetu.stores.Selection.getState().clearSelection();
-            }
-            return { repo: targets[0].repo, message: msg, diff_file: targets[0].diff_file, targets };
-        }, {
-            onProgress: (progressMsg) => {
-                if (this.ui && this.ui.setGlobalStatus) this.ui.setGlobalStatus(`${progressMsg || "Pushing to remote..."}`, null);
-            },
-            onComplete: async (statusData) => {
-                alert(`Successfully pushed ${pushedLabel}!\n\n${statusData.message}`, 'success');
-            },
-            onError: (err) => alert(`Push failed:\n\n${err.message}`, 'danger')
-        });
-    }
-    render() {
-        const selectValue = this.pushChangelogs.some(cl => cl.title === this.gitPushMessage) ? this.gitPushMessage : '';
-        return html`
-            <sutram-view>
-                <sutram-stack direction="col" gap="md">
-                    ${this.currentPushTargets && this.currentPushTargets.length > 1 ? html`
-                        <sutram-surface variant="panel" padding="sm" gap="xs">
-                            <strong>Selected Diff Buckets (${this.currentPushTargets.length}):</strong>
-                            <sutram-stack direction="row" gap="xs" ?wrap=${true}>
-                                ${this.currentPushTargets.map(t => html`
-                                    <sutram-tag text="[${t.repo}] ${new this.utils.InSetuURI(t.diff_file || '').basename}" intent="highlight"></sutram-tag>
-                                `)}
-                            </sutram-stack>
-                        </sutram-surface>
-                    ` : ''}
-                    <sutram-select 
-                        label="Recent Changelogs"
-                        .value=${selectValue}
-                        .options=${[{ value: '', label: '-- Type a custom message below --' }, ...this.pushChangelogs.map(cl => ({ value: cl.title, label: cl.title }))]}
-                        @sutram-input-changed=${(e) => GitStore.setState({ gitPushMessage: e.detail.value })}>
-                    </sutram-select>
-                    <sutram-textarea  
-                        label="Commit Message"
-                        placeholder="Enter commit message..."
-                        .value=${this.gitPushMessage}
-                        @sutram-input-changed=${(e) => GitStore.setState({ gitPushMessage: e.detail.value })}>
-                    </sutram-textarea>
-                </sutram-stack>
-                <sutram-btn slot="footer" intent="neutral" icon="x" label="Cancel" @click=${() => {
-                    if (window.Sutram?.stores?.Layout) window.Sutram.stores.Layout.getState().closeWindow('git:push');
-                }}></sutram-btn>
-                <sutram-async-btn slot="footer" icon="send" label="Execute Push" intent="primary" .onClick=${this._getPushAction()}></sutram-async-btn>
-            </sutram-view>
-        `;
-    }
-}
-customElements.define('insetu-git-push-projection', InSetuGitPushProjection);
 export class InSetuExtGitCtrl extends InSetuElement {
     static get extensionName() { return 'git'; }
     static properties = {
@@ -655,6 +555,7 @@ export class InSetuExtGitCtrl extends InSetuElement {
         newBranchName: { type: String },
         activeRemoteRepo: { type: String },
         remoteUrlInput: { type: String },
+        publishAsInput: { type: String },
         remoteConflict: { type: Boolean },
         activePullJobId: { type: String },
         pullMessage: { type: String }
@@ -669,6 +570,7 @@ export class InSetuExtGitCtrl extends InSetuElement {
         this.newBranchName = '';
         this.activeRemoteRepo = '';
         this.remoteUrlInput = '';
+        this.publishAsInput = '';
         this.remoteConflict = false;
         this.activePullJobId = null;
         this.pullMessage = '';
@@ -685,6 +587,7 @@ export class InSetuExtGitCtrl extends InSetuElement {
                 newBranchName: state.newBranchName || '',
                 activeRemoteRepo: state.activeRemoteRepo || '',
                 remoteUrlInput: state.remoteUrlInput || '',
+                publishAsInput: state.publishAsInput || '',
                 remoteConflict: !!state.remoteConflict
             }),
             (slice) => {
@@ -695,6 +598,7 @@ export class InSetuExtGitCtrl extends InSetuElement {
                 this.newBranchName = slice.newBranchName;
                 this.activeRemoteRepo = slice.activeRemoteRepo;
                 this.remoteUrlInput = slice.remoteUrlInput;
+                this.publishAsInput = slice.publishAsInput;
                 this.remoteConflict = slice.remoteConflict;
             }
         );
@@ -706,10 +610,13 @@ export class InSetuExtGitCtrl extends InSetuElement {
             GitStore.setState({
                 activeRemoteRepo: e.detail.repoDir,
                 remoteUrlInput: '',
+                publishAsInput: '',
                 remoteConflict: false,
                 remoteModalOpen: true
             });
         });
+        this.registerGlobalListener('insetu:git:ctrl-track-default', window, (e) => trackDefault(this, e.detail.repoDir));
+        this.registerGlobalListener('insetu:git:ctrl-delete-stale', window, (e) => deleteStale(this, e.detail.repoDir, e.detail.branch));
         this.registerGlobalListener('insetu:git:ctrl-pull', window, (e) => {
             this._previewPull(e.detail.repoDir);
         });
@@ -724,21 +631,16 @@ export class InSetuExtGitCtrl extends InSetuElement {
             this._loadSettings();
         });
         this.reposStatus = GitStore.getState().reposStatus || {};
-        GitStore.getState().fetchStatus();
+        this._reload();
+    }
+    // Status, settings and the remote branches behind them (the server skips remotes fetched in the last few minutes).
+    _reload({ force = false } = {}) {
+        GitStore.getState().fetchStatus().then(() => refreshRemotes(this, { force }));
         this._loadSettings();
     }
-    onWorkspaceLoad(workspaceId) {
-        GitStore.getState().fetchStatus();
-        this._loadSettings();
-    }
-    onViewActivated() {
-        GitStore.getState().fetchStatus();
-        this._loadSettings();
-    }
-    onForceRefresh() {
-        GitStore.getState().fetchStatus();
-        this._loadSettings();
-    }
+    onWorkspaceLoad(workspaceId) { this._reload(); }
+    onProjectionShown() { this._reload(); }
+    onForceRefresh() { this._reload({ force: true }); }  // skips the server's five-minute window
     async _loadSettings() {
         try {
             const repos = this.ecosystem?.allRepos || AppStore.getState()?.allRepos || [];
@@ -824,39 +726,9 @@ export class InSetuExtGitCtrl extends InSetuElement {
             },
             onError: (err) => {
                 this.activePullJobId = null;
+                // The fetch may have pruned a gone upstream: refresh so the card offers the switch.
+                GitStore.getState().fetchStatus();
                 alert(`❌ Fetch failed for ${repo}\n\n${err.message}`);
-            }
-        });
-    }
-    async _checkoutBranch(repo, branch, createNew = false) {
-        const action = this.api.bindJobAction('git/checkout', { repo, branch, create_new: createNew }, {
-            onComplete: (statusData) => {
-                alert(`✅ Checkout successful for ${repo}\n\n${statusData.message}`);
-                GitStore.setState({ branchModalOpen: false });
-                GitStore.getState().fetchStatus();
-            },
-            onError: (err) => alert(`❌ Checkout failed for ${repo}\n\n${err.message}`)
-        });
-        try { await action(); } catch(e) {}
-    }
-    _getConnectRemoteAction(resolution = null) {
-        return this.api.bindJobAction('git/remote/add', () => {
-            const repo = this.activeRemoteRepo;
-            const url = (this.remoteUrlInput || '').trim();
-            if (!url) throw new Error("Please enter a valid Git URL.");
-            return { repo, url, resolution };
-        }, {
-            onComplete: (statusData) => {
-                GitStore.setState({ remoteModalOpen: false, remoteConflict: false });
-                alert(`✅ Remote connected and pushed successfully!\n\n${statusData.message}`);
-                GitStore.getState().fetchStatus();
-            },
-            onError: (err) => {
-                if (err.message.includes('fetch first') || err.message.includes('contains work that you do not have locally') || err.message.includes('non-fast-forward') || err.message.includes('branch tip is behind') || err.message.includes('Updates were rejected')) {
-                    GitStore.setState({ remoteConflict: true });
-                } else {
-                    alert(`❌ Failed to connect remote for ${this.activeRemoteRepo}\n\n${err.message}`);
-                }
             }
         });
     }
@@ -926,66 +798,8 @@ export class InSetuExtGitCtrl extends InSetuElement {
                     })}
                 </sutram-stack>
 
-                ${this.branchModalOpen ? html`
-                    <sutram-modal ?open=${true} titleText="Branch Management: ${this.activeRepo}" @sutram-modal-closed=${() => GitStore.setState({ branchModalOpen: false })}>
-                        <sutram-stack slot="body" direction="col" gap="md">
-                            <sutram-select 
-                                label="Switch to Existing Branch"
-                                .value=""
-                                .options=${[{ value: '', label: '-- Select Branch --' }, ...(this.reposStatus[this.activeRepo]?.branches || []).map(b => ({ value: b, label: b }))]}
-                                @sutram-input-changed=${(e) => {
-                                    if (e.detail.value) this._checkoutBranch(this.activeRepo, e.detail.value, false);
-                                }}>
-                            </sutram-select>
-                            <sutram-stack direction="row" align="end" gap="sm">
-                                <sutram-input label="Create New Branch" placeholder="new-feature-branch" .value=${this.newBranchName} @sutram-input-changed=${e => GitStore.setState({ newBranchName: e.detail.value })} ?flush=${true} ?grow=${true}></sutram-input>
-                                <sutram-btn intent="success" icon="plus" label="Create & Switch" @click=${() => {
-                                    if (this.newBranchName) this._checkoutBranch(this.activeRepo, this.newBranchName, true);
-                                }}></sutram-btn>
-                            </sutram-stack>
-                        </sutram-stack>
-                    </sutram-modal>
-                ` : ''}
-
-                ${this.remoteModalOpen ? html`
-                    <sutram-modal ?open=${true} titleText="Connect Remote: ${this.activeRemoteRepo}" @sutram-modal-closed=${() => GitStore.setState({ remoteModalOpen: false })}>
-                        <sutram-stack slot="body" direction="col" gap="sm">
-                            ${this.remoteConflict ? html`
-                                <sutram-surface variant="tinted" intent="danger" padding="md" gap="sm">
-                                    <sutram-stack direction="row" align="center" gap="xs">
-                                        <sutram-icon name="alert-triangle" size="md" intent="danger"></sutram-icon>
-                                        <h4>Remote Contains Unmerged Work</h4>
-                                    </sutram-stack>
-                                    <sutram-label text="The repository you created on GitHub likely has an initial README or License file. Git rejected the push to prevent overwriting it."></sutram-label>
-                                    <sutram-label text="Option 1 (Recommended): Pull those remote files down and merge them with your local code. Option 2: Force push your local code, completely overwriting whatever is currently on the remote."></sutram-label>
-                                </sutram-surface>
-                            ` : html`
-                                <sutram-stack direction="col" gap="sm">
-                                    <sutram-input label="Remote Git URL" placeholder="git@github.com:user/repo.git" .value=${this.remoteUrlInput} @sutram-input-changed=${e => GitStore.setState({ remoteUrlInput: e.detail.value })}></sutram-input>
-                                    <sutram-btn ?compact=${true} intent="neutral" icon="refresh-cw" label="Convert to SSH" @click=${() => {
-                                        const url = (this.remoteUrlInput || '').trim();
-                                        const match = url.match(/^https:\/\/(github\.com|gitlab\.com|bitbucket\.org)\/(.+?)(?:\.git)?\/?$/);
-                                        if (match) {
-                                            GitStore.setState({ remoteUrlInput: 'git@' + match[1] + ':' + match[2] + '.git' });
-                                        } else if (url.startsWith('https://')) {
-                                            alert("Could not auto-convert. Ensure it is a standard GitHub, GitLab, or Bitbucket HTTPS URL.");
-                                        }
-                                    }}></sutram-btn>
-                                    <sutram-label text="We will set this as the 'origin' remote and push the current branch to establish upstream tracking. Use an SSH URL to avoid headless authentication errors."></sutram-label>
-                                </sutram-stack>
-                            `}
-                        </sutram-stack>
-                        <sutram-stack slot="footer" direction="row" gap="sm">
-                            ${this.remoteConflict ? html`
-                                <sutram-async-btn icon="alert-triangle" label="Force Push (Overwrite)" intent="danger" ?grow=${true} .onClick=${this._getConnectRemoteAction('force')}></sutram-async-btn>
-                                <sutram-async-btn icon="download" label="Pull & Merge" intent="success" ?grow=${true} .onClick=${this._getConnectRemoteAction('pull')}></sutram-async-btn>
-                            ` : html`
-                                <sutram-btn intent="neutral" icon="x" label="Cancel" ?grow=${true} @click=${() => GitStore.setState({ remoteModalOpen: false })}></sutram-btn>
-                                <sutram-async-btn icon="cloud" label="Connect & Push" intent="success" ?grow=${true} .onClick=${this._getConnectRemoteAction()}></sutram-async-btn>
-                            `}
-                        </sutram-stack>
-                    </sutram-modal>
-                ` : ''}
+                ${renderBranchModal(this)}
+                ${renderRemoteModal(this)}
             </sutram-view>
         `;
     }
@@ -1085,10 +899,11 @@ window.ExtensionRegistry.registerExtension('git', {
             match: (data) => {
                 if (!data?.isGitCtrl) return false;
                 const status = window.inSetu?.stores?.Git?.getState?.()?.reposStatus?.[data.repoDir];
-                return status && status.is_git !== false && status.has_remote !== false && status.sync_status !== '☁️ Local Only';
+                return status && status.is_git !== false && status.has_remote !== false && status.sync_status !== '☁️ Local Only' && status.upstream_state !== 'gone';
             },
             emitEvent: (data) => ({ name: 'insetu:git:ctrl-pull', detail: { repoDir: data.repoDir } })
         },
+        ...branchEntityActions,
         {
             targetEntity: 'repo',
             id: 'git-ctrl-branch',

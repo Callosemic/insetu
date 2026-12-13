@@ -157,14 +157,14 @@ export class InSetuExtTerm extends InSetuElement {
             this._resizeObserver.observe(container);
         }
     }
-    onViewActivated() {
-        setTimeout(() => {
+    onProjectionShown() {
+        // No focus here: the shell calls this on every swipe into view, and focusing would raise a phone's keyboard.
+        this.registerTimeout(() => {
             if (!this.isConnected) return;
             if (!this._term) {
                 this._initTerminal();
             } else {
                 this._handleResize();
-                if (this._term) this._term.focus();
                 if (!this._ws || this._ws.readyState === WebSocket.CLOSED) {
                     this._connectWebSocket();
                 }
@@ -253,7 +253,7 @@ export class InSetuExtTerm extends InSetuElement {
                 if (container) {
                     while (container.firstChild) container.removeChild(container.firstChild);
                 }
-                this._initTerminal();
+                this._initTerminal({ focus: true });
             });
         }, 300);
     }
@@ -283,7 +283,8 @@ export class InSetuExtTerm extends InSetuElement {
             console.warn("[Terminal] Resize logic swallowed an internal Xterm exception:", e);
         }
     };
-    _initTerminal() {
+    // Focus only when the person asked for a terminal (a restart); never on showing or resizing, which on a phone raises the keyboard.
+    _initTerminal({ focus = false } = {}) {
         if (!this.isConnected || !this.isExtensionActive()) return;
         if (this._term) return; // Prevent double-initialization on load
 
@@ -304,7 +305,7 @@ export class InSetuExtTerm extends InSetuElement {
 
         // Provide immediate visual feedback so the screen is never blank
         this._term.writeln('\x1b[36mInitializing terminal session...\x1b[0m');
-        this._term.focus();
+        if (focus) this._term.focus();
 
         // Wait slightly for DOM to settle before fitting
         const currentSeq = this._initSequence || 0;

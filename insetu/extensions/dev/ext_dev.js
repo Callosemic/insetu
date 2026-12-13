@@ -182,11 +182,6 @@ export class InSetuExtDevDash extends InSetuElement {
                 }
             }
         );
-        this.registerGlobalListener('sutram-route-changed', window, (e) => {
-            if (e.detail.tab === 'dev' && (!e.detail.subTabs['dev'] || e.detail.subTabs['dev'] === 'dash')) {
-                DevStore.setState({ forceRefreshTick: Date.now() });
-            }
-        });
         this.registerGlobalListener('insetu:vfs-mutated', window, this.utils.debounce((e) => {
             const payload = e.detail;
             if (!payload || !payload.mutations) return;
@@ -197,7 +192,7 @@ export class InSetuExtDevDash extends InSetuElement {
             }
         }, 2000));
     }
-    onViewActivated() {
+    onProjectionShown() {
         this.fetchMetrics();
     }
     _prettyJson(text) {
@@ -414,9 +409,10 @@ export class InSetuExtDevLogs extends InSetuElement {
         this.registerGlobalListener('unhandledrejection', window, _handleUnhandledRejection);
     }
 
-    onViewActivated() { this.fetchLogs(); }
-    async fetchLogs() {
-        this.loading = true;
+    // Coming back on screen refreshes quietly; the Refresh button shows the spinner (07_sdk_v2_contracts.md).
+    onProjectionShown() { return this.fetchLogs({ silent: true }); }
+    async fetchLogs({ silent = false } = {}) {
+        if (!silent) this.loading = true;
         try {
             const res = await this.api.get('dev/logs');
             if (res.ok) {

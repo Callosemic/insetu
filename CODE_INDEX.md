@@ -183,6 +183,7 @@ insetu/
 │       ├── 2026-12-06-frontend-event-bus-decoupling.md # Plan for browser modules that call another domain's store directly to reach it through events and declared reads instead, with a fitness rul...
 │       ├── 2026-12-07-what-machines-may-do.md # Plan: What machines may do (origins, capabilities, configuration, secrets), with Phase 1 implemented and Phases 2 and 3 to come.
 │       ├── 2026-12-08-what-machines-may-do-deferred-abstractions.md # The plan for what Phase 1 of What machines may do fixed only at the level its bug needed.
+│       ├── 2026-12-11-branch-identity.md # Plan for branch identity: why a repository moved from master to main gets stuck in the Git tab, the proto model for git in core, the clean-u...
 │       ├── agent-briefs/           # Cross-model review briefs and implementation handoff notes.
 │       │   ├── .gitkeep            # Git folder retention.
 │       │   ├── gemini_agent_harness_and_rag_lane.md # Parallel Lane Brief: Agent Harness, 6-Bucket RAG Funnel & Dogfooding Observability
@@ -883,7 +884,7 @@ insetu/
 │   │   │   │   └── def api_prompts_resolve(ctx) # Fetches a canonical prompt URI or live POST buffer and recursively resolves {{include_prompt: ...}} and optional {{include_prompt?: ...}} macros.
 │   │   │   └── prompts.js          # Core Prompt Library UI, virtual module .templates browser, and macro embedding.
 │   │   │       ├── function getRegisteredCorePrompts() # Collects deduplicated canonical corePrompts URIs declared across active extension manifests.
-│   │   │       ├── class InSetuExtPrompts # Prompt Library UI component for browsing virtual prompt modules, managing templates, and handling context metadata.
+│   │   │       ├── class InSetuExtPrompts # [stale?] Prompt Library UI component for browsing virtual prompt modules, managing templates, and handling context metadata.
 │   │   │       └── function isPromptPath(filepath) # Returns true when a URI belongs to ctx://prompts/ or .insetu-data/prompts/.
 │   │   ├── protected_changes.py    # Pending protected changes (S8): a change to a protected file waits here until a person confirms or discards it.
 │   │   │   ├── def install()       # Makes this module the kernel's policy for protected writes.
@@ -1266,7 +1267,7 @@ insetu/
 │   │   │   │   ├── def delete_citation(ctx, csl_id) # Permanently removes a citation record from the database and flushes the library update.
 │   │   │   │   └── def inject_citation_middleware(text, workspace_id, **kwargs) # Parses text for [@id] macros and injects bibliography metadata into the document compiler.
 │   │   │   └── ext_citations.js    # [Citations Manager UI & Store]
-│   │   │       ├── class InSetuExtCitations # Manages a UI and state store for a citation library, supporting searching, importing, and filtering.
+│   │   │       ├── class InSetuExtCitations # [stale?] Manages a UI and state store for a citation library, supporting searching, importing, and filtering.
 │   │   │       └── class InSetuExtCitationsModals # Provides modal interfaces for editing citation metadata, attaching files to citations, and importing entries.
 │   │   ├── cronic/                 # Scheduled cron task management extension.
 │   │   │   ├── __init__.py         # Module initialization.
@@ -1288,13 +1289,13 @@ insetu/
 │   │   │   │   ├── def kill_job(ctx) # Terminates any currently running processes executing the specified cronic job script.
 │   │   │   │   └── def cronic_workspace_boot(workspace_id, **kwargs) # Synchronizes the system crontab with the workspace's internal database during workspace startup.
 │   │   │   ├── ext_cronic.js       # Cronic UI component and task store.
-│   │   │   │   └── class InSetuExtCronic # Provides a UI to manage, view, and execute cron jobs with real-time log polling.
+│   │   │   │   └── class InSetuExtCronic # [stale?] Provides a UI to manage, view, and execute cron jobs with real-time log polling.
 │   │   │   └── vendor.json         # Map of core third-party UI dependencies (Lit, CodeMirror).
 │   │   ├── dev/                    # Developer Dashboard for bridge telemetry and thrashing.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── dev_sql_and_memory.js # Extract `InSetuExtDevSql` and `InSetuExtDevMemory` into `dev_sql_and_memory.js` so `ext_dev.js` and `dev_sql_and_memory.js` both stay well u...
-│   │   │   │   ├── class InSetuExtDevSql # Provides an interface to execute read-only SQL queries against workspace SQLite databases.
-│   │   │   │   └── class InSetuExtDevMemory # Displays memory telemetry and provides manual tools to perform garbage collection and memory trimming.
+│   │   │   │   ├── class InSetuExtDevSql # [stale?] Provides an interface to execute read-only SQL queries against workspace SQLite databases.
+│   │   │   │   └── class InSetuExtDevMemory # [stale?] Displays memory telemetry and provides manual tools to perform garbage collection and memory trimming.
 │   │   │   ├── engine_dev.py       # Bridges and VFS performance logging.
 │   │   │   │   ├── def record_dev_enabled_at_boot(ctx, workspace_id, **kwargs) # Runs only where dev is enabled at boot: the event bus skips extensions a workspace has not enabled.
 │   │   │   │   ├── def log_vfs_telemetry(ctx, mutations, workspace_id, **kwargs) # Records VFS file operations into a telemetry database for monitoring performance and thrashing.
@@ -1316,8 +1317,8 @@ insetu/
 │   │   │   │   ├── def sweep_telemetry_worker(ctx) # Periodically prunes old file telemetry and system error logs to maintain database efficiency.
 │   │   │   │   └── def init_dev_workers(ctx, workspace_id, **kwargs) # Registers and initializes background workers for maintenance tasks like telemetry sweeping.
 │   │   │   └── ext_dev.js          # Dashboard UI for metrics display.
-│   │   │       ├── class InSetuExtDevDash # Displays real-time development metrics, including file thrashing, bridge errors, and system errors.
-│   │   │       └── class InSetuExtDevLogs # Provides an interface for viewing, filtering, and exporting backend and frontend logs.
+│   │   │       ├── class InSetuExtDevDash # [stale?] Displays real-time development metrics, including file thrashing, bridge errors, and system errors.
+│   │   │       └── class InSetuExtDevLogs # [stale?] Provides an interface for viewing, filtering, and exporting backend and frontend logs.
 │   │   ├── favorites/              # Pinned file and folder quick-access tray.
 │   │   │   ├── engine_favorites.py # SQLite store for quick-access items.
 │   │   │   │   ├── def list_favorites(ctx) # Lists all favorited files, folders, and resources.
@@ -1328,7 +1329,7 @@ insetu/
 │   │   │   └── ext_favorites.js    # UI tray and management for favorites.
 │   │   │       ├── class InSetuFavLabel # UI component displaying the pin status of a target path as a label.
 │   │   │       ├── class InSetuFavBtn # Button component that toggles pinning status of files or folders in the favorites store.
-│   │   │       └── class InSetuExtFavorites # Management view for browsing, inspecting, and navigating to favorited file and folder nodes.
+│   │   │       └── class InSetuExtFavorites # [stale?] Management view for browsing, inspecting, and navigating to favorited file and folder nodes.
 │   │   ├── format/                 # Pandoc document publishing and jsbeautifier formatting.
 │   │   │   ├── engine_format.py    # [Document Compilation and formatting logic]
 │   │   │   │   ├── class FormatCodePayload(TypedDict) # Payload containing the file path for triggering code formatting.
@@ -1351,11 +1352,26 @@ insetu/
 │   │   │   └── ext_freshdesk.js    # Ticket viewing and response UI.
 │   │   │       └── class InSetuExtFreshdesk # A declarative UI component for managing Freshdesk tickets, including status filtering and replies.
 │   │   ├── git/                    # Version control, branch management, and workspace sweeping.
-│   │   │   ├── engine_git.py       # [Git Operations & Diff Generator]
-│   │   │   │   ├── def get_headless_git_env() # Returns the 'tool' child environment with non-interactive SSH settings for git (S3).
-│   │   │   │   ├── def execute_git(**kwargs) # Universal Git command wrapper supporting both logical volumes and physical paths.
+│   │   │   ├── branch_identity.py  # Branch identity helpers for the git extension (current branch, upstream state, remote default; push, switch and publish rules), written to l...
+│   │   │   │   ├── class UpstreamGone(RuntimeError) # The current branch tracks a remote branch that no longer exists.
+│   │   │   │   ├── def git_dir(run) # The repository's git directory, also right in worktrees and submodules, where `.git` is a file.
+│   │   │   │   ├── def read_branch_identity(run) # Reads the identity from local refs and config only.
+│   │   │   │   ├── def refresh_remote(run, remote, timeout) # Brings remote-tracking refs up to date: drops deleted branches and re-reads the remote's default.
+│   │   │   │   ├── def refresh_if_stale(run, min_age_seconds, now) # [stale?] Refreshes the remote's branches unless they were fetched within `min_age_seconds` (by anything that fetches).
+│   │   │   │   ├── def offers_track_default(identity) # Whether "Switch to <default>" fits: the upstream is gone and the remote's default is another branch, or the branch is master with no upstrea...
+│   │   │   │   ├── def describe_missing_upstream(identity, repo_label) # [stale?] What to tell the person when the branch has no usable upstream.
+│   │   │   │   ├── def push_current_branch(run, repo_label) # [stale?] Pushes HEAD to its upstream, or publishes the branch under its own name when it has none.
+│   │   │   │   ├── def track_remote_default(run, target) # [stale?] Renames the current branch to the remote's default (or `target`) and tracks it.
+│   │   │   │   ├── class UnmergedWork(RuntimeError) # A stale branch holds commits the current branch does not have; deleting it needs a second yes.
+│   │   │   │   ├── def stale_branches(run) # [stale?] Local branches, other than the current one, whose upstream is gone (read offline, like status).
+│   │   │   │   ├── def delete_stale_branch(run, branch, confirm_unmerged) # [stale?] Deletes a local branch whose upstream is gone.
+│   │   │   │   ├── def publish_branch_name(local_branch, remote_default, requested) # The one name a branch is published under.
+│   │   │   │   └── def publish_to_remote(run, remote_url, resolution, requested, ...) # [stale?] Connects `remote` to `remote_url` and publishes the current branch under one name on both sides.
+│   │   │   ├── diff_compile.py     # Compiling diffs for the git extension: changed files read through the topology sieve, written as ctx://diffs/ buckets and reconciled into th...
 │   │   │   │   ├── def diffable_changes(changed_files, config, live_cfg) # Keeps the (repo-relative path, status, git path) entries the topology sieve tracks.
-│   │   │   │   ├── def generate_diff_context(workspace_id, target_repos, manifest_ref, touched_buckets) # Generates git diffs for tracked repositories and reconciles them into the VFS context.
+│   │   │   │   └── def compile_diff_context(ctx, target_repos, manifest_ref, touched_buckets) # Generates git diffs for the tracked repositories and reconciles them into ctx://diffs/ under `ctx`.
+│   │   │   ├── engine_git.py       # [Git Operations & Diff Generator]
+│   │   │   │   ├── def generate_diff_context(workspace_id, target_repos, manifest_ref, touched_buckets) # [stale?] Generates git diffs for tracked repositories and reconciles them into the VFS context.
 │   │   │   │   ├── def pre_warm_git_sweep(ctx, workspace_id, **kwargs) # Pre-warms the Git sweepable state silently in the background after the topology settles.
 │   │   │   │   ├── class GitSweepStatusPayload(TypedDict) # Payload for retrieving the current sweep status of Git repositories.
 │   │   │   │   ├── def api_git_sweep_status(ctx) # Scans workspaces for untracked files or metadata ready to be swept into VCS.
@@ -1369,7 +1385,8 @@ insetu/
 │   │   │   │   ├── class GitPushPayload(TypedDict) # Payload for initiating a Git push command for a repository with a message and diff context.
 │   │   │   │   ├── def api_git_push(ctx) # Commits and pushes staged changes to the remote repository.
 │   │   │   │   ├── def provide_available_diffs(ctx, workspace_id, **kwargs) # Soft-dependency provider: Supplies expected diffs to the Gather/Flow UI dropdowns.
-│   │   │   │   ├── def api_git_status(ctx) # Retrieves the Git working tree status, active branches, and conflict state for all tracked repositories.
+│   │   │   │   ├── def repo_git_status(repo_path) # [stale?] One repository's working-tree status and branch identity, read from local state only (no network).
+│   │   │   │   ├── def api_git_status(ctx) # [stale?] Retrieves the Git working tree status, active branches, and conflict state for all tracked repositories.
 │   │   │   │   ├── class GitResolveStatePayload(TypedDict) # Payload defining a resolution action for a specific Git repository state.
 │   │   │   │   ├── def api_git_resolve_state(ctx) # Continues or aborts an active rebase/merge state.
 │   │   │   │   ├── class GitInitPayload(TypedDict) # Payload for initializing a Git repository at a specific path and branch.
@@ -1377,18 +1394,48 @@ insetu/
 │   │   │   │   ├── def api_git_fetch_preview(ctx) # Fetches the remote repository and previews incoming commits and changes without pulling.
 │   │   │   │   ├── class GitPullPayload(TypedDict) # Payload defining the repository and strategy for performing a Git pull operation.
 │   │   │   │   ├── def api_git_pull(ctx) # Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only).
-│   │   │   │   ├── class GitRemoteAddPayload(TypedDict) # Payload for adding a remote URL to a Git repository with optional resolution settings.
-│   │   │   │   ├── def api_git_remote_add(ctx) # Connects a local repository to a remote Git URL and pushes.
+│   │   │   │   ├── class GitRemoteAddPayload(TypedDict) # [stale?] Payload for adding a remote URL to a Git repository with optional resolution settings.
+│   │   │   │   ├── def api_git_remote_add(ctx) # [stale?] Connects a local repository to a remote Git URL and pushes.
 │   │   │   │   ├── class GitCheckoutPayload(TypedDict) # Payload for checking out a specific branch in a Git repository.
-│   │   │   │   └── def api_git_checkout(ctx) # Checks out an existing branch or creates a new one.
+│   │   │   │   ├── def api_git_checkout(ctx) # Checks out an existing branch or creates a new one.
+│   │   │   │   ├── class GitTrackDefaultPayload(TypedDict) # [comment required]
+│   │   │   │   ├── def api_git_track_default(ctx) # [stale?] Renames the current branch to the remote's default branch (or a named one) and tracks it, keeping local commits.
+│   │   │   │   ├── class GitDeleteStalePayload(TypedDict) # [comment required]
+│   │   │   │   ├── def api_git_delete_stale(ctx) # [stale?] Deletes a local branch whose upstream is gone; one with commits of its own needs confirm_unmerged.
+│   │   │   │   ├── class GitRefreshRemotesPayload(TypedDict) # [comment required]
+│   │   │   │   └── def api_git_refresh_remotes(ctx) # [stale?] Refreshes remote branches (fetch --prune) for the named repositories not fetched in the last few minutes; runs when the Git tab comes on scr...
 │   │   │   ├── ext_git.js          # [Git Push & Sweep UI]
 │   │   │   │   ├── function generateDiffs(force = false) # Coordinates diff generation across repositories based on manifest state and dirty markers.
-│   │   │   │   ├── class InSetuExtGitDiffs # Main UI view for visualizing git diff job status and managing sweep operations.
-│   │   │   │   ├── class InSetuGitPushProjection # UI component for configuring and submitting git commit messages and push operations.
-│   │   │   │   └── class InSetuExtGitCtrl # Controller component for managing git repository state, including branches, remotes, and pulls.
+│   │   │   │   ├── class InSetuExtGitDiffs # [stale?] Main UI view for visualizing git diff job status and managing sweep operations.
+│   │   │   │   └── class InSetuExtGitCtrl # [stale?] Controller component for managing git repository state, including branches, remotes, and pulls.
+│   │   │   ├── git_branch_ui.js    # Branch and remote UI for the Git tab (switch branch with remote branches listed, switch to the remote's default, connect a remote with a pub...
+│   │   │   │   ├── function Git()  # [comment required]
+│   │   │   │   ├── function checkoutBranch(host, repo, branch, createNew =...) # [comment required]
+│   │   │   │   ├── function connectRemoteAction(host, resolution = null) # [comment required]
+│   │   │   │   ├── function trackDefault(host, repo) # [comment required]
+│   │   │   │   ├── function staleBranchWarning(status, branch) # The warning names what deleting loses, so the person checks before saying yes (your call, 2026-12-11).
+│   │   │   │   ├── function deleteStale(host, repo, branch) # With no branch named (the card's action), each stale branch is offered in turn, so keeping one never hides the rest.
+│   │   │   │   ├── function refreshRemotes(host, { force = false } = {}) # Refreshes remote branches when the Git tab comes on screen; the server skips any fetched in the last few minutes.
+│   │   │   │   ├── function branchOptions(status) # [comment required]
+│   │   │   │   ├── function renderBranchModal(host) # [comment required]
+│   │   │   │   └── function renderRemoteModal(host) # [comment required]
+│   │   │   ├── git_exec.py         # Running git for the git extension: the headless environment, execute_git, the runner branch_identity takes, and explain_git_failure.
+│   │   │   │   ├── def get_headless_git_env() # Returns the 'tool' child environment with non-interactive SSH settings for git (S3).
+│   │   │   │   ├── def explain_git_failure(e) # What a failed git call said, as text, with the fix for the failures people hit most (auth, a dead remote).
+│   │   │   │   ├── def execute_git(**kwargs) # Universal Git command wrapper supporting both logical volumes and physical paths.
+│   │   │   │   └── def git_runner(repo_path) # Binds execute_git to one repository in the runner shape branch_identity takes.
+│   │   │   ├── git_push_view.js    # The Git extension's Commit & Push window (git:push).
+│   │   │   │   ├── function Git()  # Accessor returning window.inSetu.stores.Git without creating a circular import with ext_git.js.
+│   │   │   │   └── class InSetuGitPushProjection # UI component for configuring and submitting git commit messages and push operations.
 │   │   │   ├── prompts/            # Co-located Git prompt templates for diff auditing and session closeout.
 │   │   │   │   ├── close_session_protocol.md # Protocol for summarizing session changes and drafting Conventional Commits.
 │   │   │   │   └── diff_audit_criteria.md # Pre-commit review criteria for auditing uncommitted diff buckets.
+│   │   │   ├── remote_sync.py      # Fetch & Pull's preview of incoming work (preview_incoming), moved out of engine_git unchanged in behaviour, through a git runner so it lifts...
+│   │   │   │   ├── def preview_incoming(run, repo_label) # [stale?] Fetches (pruning gone branches, re-reading the remote's default) and describes what a pull would bring in.
+│   │   │   │   └── def pull_target(run, repo_label) # [stale?] The remote and branch a pull should take, after refusing a rebase in progress and refreshing the remote, so an upstream deleted on the remot...
+│   │   │   ├── repo_status.py      # One repository's status for the Git tab (working tree, pending operation, sync, conflicts, branch identity, stale branches), read offline th...
+│   │   │   │   ├── def pending_operation(run) # "rebase" or "merge" when one is under way, else None; reads the real git dir, so worktrees count.
+│   │   │   │   └── def read_repo_status(run) # [stale?] One repository's working-tree status and branch identity, read from local state only (no network).
 │   │   │   └── routines/           # Co-located Git declarative DAG routines (/audit and /closeout).
 │   │   │       ├── close_session.md # End-of-session changelog and commit synthesis routine (/closeout).
 │   │   │       └── diff_audit.md   # Parallel per-bucket pre-commit diff audit routine (/audit).
@@ -1407,7 +1454,7 @@ insetu/
 │   │   │   │   ├── def delete_rule(ctx) # Permanently deletes an automation rule and revokes its approval.
 │   │   │   │   └── def get_logs(ctx) # Retrieves logs for executed automation rules.
 │   │   │   └── ext_hooks.js        # UI for creating and managing hooks.
-│   │   │       └── class InSetuExtHooks # UI component for managing hook rules, logs, and triggers with associated global event listeners.
+│   │   │       └── class InSetuExtHooks # [stale?] UI component for managing hook rules, logs, and triggers with associated global event listeners.
 │   │   ├── ingest/                 # URL to Markdown extraction via Jina or BeautifulSoup.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── engine_ingest.py    # URL fetching and parsing logic.
@@ -1431,7 +1478,7 @@ insetu/
 │   │   │   └── ext_notes.js        # Note-taking editor and browser.
 │   │   │       ├── class InSetuExtNotesModals # Provides a modal interface for creating new markdown notes with repository, bucket, and tag metadata.
 │   │   │       ├── class InSetuExtNotesEditor # Provides an editor modal for modifying note content and frontmatter, supporting VFS mutations and file deletion.
-│   │   │       └── class InSetuExtNotes # Main view component for listing, filtering, and managing notes with VFS synchronization and manifest integration.
+│   │   │       └── class InSetuExtNotes # [stale?] Main view component for listing, filtering, and managing notes with VFS synchronization and manifest integration.
 │   │   ├── preview/                # Managed dev server supervisor and live web application previewer.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── engine_preview.py   # Multi-profile dev server process supervisor, port allocator, and log ring buffer. Loopback by default; LAN leases and custom-command approval (S2).
@@ -1488,7 +1535,7 @@ insetu/
 │   │   │   │   └── def inbox_disposition(ctx, inbox_id) # Applies a triage decision (accepted, rejected, force_scrape) to an item in the inbox.
 │   │   │   ├── ext_research.js     # [Research Inbox UI & Triage]
 │   │   │   │   ├── function getJobPresentation(job, formatDateFn) # Computes display metadata and status indicators for a research job UI card.
-│   │   │   │   ├── class InSetuExtResearch # Main UI component for managing and monitoring research jobs and the triage inbox.
+│   │   │   │   ├── class InSetuExtResearch # [stale?] Main UI component for managing and monitoring research jobs and the triage inbox.
 │   │   │   │   └── class InSetuResearchPreviewProjection # UI component for previewing research findings and disposing of inbox items.
 │   │   │   └── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │       └── batch_triage_filter.md # Prompt template for AI-assisted batch triage of scraped research inbox items.
@@ -1506,7 +1553,7 @@ insetu/
 │   │   │   │   ├── class CreateSkillPayload(TypedDict) # Defines the structure for creating a new skill entry with domain and metric configuration.
 │   │   │   │   └── def create_new_skill(ctx) # Generates a physical markdown file structure inside global user space.
 │   │   │   └── ext_skills.js       # Spaced-repetition training UI.
-│   │   │       ├── class InSetuExtSkills # Primary UI component for the skills extension, managing state for skill playlists and repertoire navigation.
+│   │   │       ├── class InSetuExtSkills # [stale?] Primary UI component for the skills extension, managing state for skill playlists and repertoire navigation.
 │   │   │       ├── class InSetuExtSkillsModals # UI component handling modal interactions for creating, editing, and managing skill records.
 │   │   │       └── class InSetuSkillsSessionProjection # UI component for executing practice sessions, updating mastery stages, and tracking part completion.
 │   │   ├── term/                   # Embedded terminal multiplexer and PTY WebSocket stream.
@@ -1514,7 +1561,7 @@ insetu/
 │   │   │   │   ├── def set_winsize(fd, row, col, xpix, ...) # Native IOCTL system call to resize the PTY grid.
 │   │   │   │   └── def term_status(ctx) # Checks if the underlying system supports PTY streams and Websocket connections.
 │   │   │   ├── ext_term.js         # [Terminal Emulator UI]
-│   │   │   │   └── class InSetuExtTerm # Terminal emulator interface component providing interaction, socket connectivity, and touch gesture support.
+│   │   │   │   └── class InSetuExtTerm # [stale?] Terminal emulator interface component providing interaction, socket connectivity, and touch gesture support.
 │   │   │   ├── vendor/             # Vendored third-party runtime assets.
 │   │   │   │   ├── LICENSE         # Open-source software license.
 │   │   │   │   ├── xterm-addon-fit.js # Vendored xterm-addon-fit runtime asset.
@@ -1554,7 +1601,7 @@ insetu/
 │   │   │   │   └── def on_tracker_settings_updated(ctx, workspace_id, **kwargs) # Event Bus hook: Rebuilds context payloads immediately when tracker settings are updated.
 │   │   │   ├── ext_tracker.js      # [Kanban Board UI & Store]
 │   │   │   │   ├── class InSetuTrackerTicket # UI component rendering an individual Kanban ticket card with status, dependencies, and metadata.
-│   │   │   │   ├── class InSetuExtTracker # Main Kanban board controller managing task state, UI tabs, and global extension event listeners.
+│   │   │   │   ├── class InSetuExtTracker # [stale?] Main Kanban board controller managing task state, UI tabs, and global extension event listeners.
 │   │   │   │   ├── class InSetuExtTrackerModals # Handles the state and display logic for various tracker-related modal windows and ticket editors.
 │   │   │   │   ├── class InSetuTrackerEditProjection # Provides an editable view for ticket frontmatter with real-time synchronization and deletion support.
 │   │   │   │   └── class InSetuExtTrackerSettings # Manages configuration for the tracker extension including custom schemas, repo mappings, and migration states.
@@ -1584,7 +1631,7 @@ insetu/
 │   │       │   ├── def api_update_eligible_repos(ctx) # Returns a mapping of repositories eligible for semantic updates based on the presence of a pyproject.toml file.
 │   │       │   └── def api_update_scaffold(ctx) # Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger.
 │   │       ├── ext_update.js       # Release preview and publish UI.
-│   │       │   └── class InSetuExtUpdate # Manages the UI for release previews, package configuration, and repository version publishing status.
+│   │       │   └── class InSetuExtUpdate # [stale?] Manages the UI for release previews, package configuration, and repository version publishing status.
 │   │       └── vendor.json         # Map of core third-party UI dependencies (Lit, CodeMirror).
 │   ├── fallback_bridge.py          # Immutable Recovery OS and Lifeboat UI, behind the same token gate and Host check as the app.
 │   │   ├── def current_token()     # The token this lifeboat accepts: the app's durable session token, or a lifeboat-only one as a last resort.
@@ -1669,7 +1716,7 @@ insetu/
     │   │   ├── def strip_lit_expressions(line) # Replaces every Lit ${...} expression on a line with an empty '${}' (brace-balanced, so arrow functions and object literals inside bindings a...
     │   │   ├── def check_vendor_manifest_paths() # Validates that local vendor manifest assets exist and ensures remote CDN usage is banned.
     │   │   ├── def check_tier0_domain_purity() # Enforces strict domain boundaries by flagging leaks between Tier 0 (Sutram/yenVUI) and Tier 2 source files.
-    │   │   └── def check_javascript_files() # Sweeps JS files for architectural compliance, deprecations, and security violations via AST and regex.
+    │   │   └── def check_javascript_files() # [stale?] Sweeps JS files for architectural compliance, deprecations, and security violations via AST and regex.
     │   ├── rules_python.py         # Python AST linter enforcing async barriers and context accessors.
     │   │   ├── def count_direct_settings_access(source) # [stale?] Number of direct configuration accesses in one file's source (the unit SETTINGS_ACCESS_RATCHET counts).
     │   │   ├── def check_settings_access_ratchet(repo_root, report, ratchet) # [stale?] Compares each file's direct configuration access count with SETTINGS_ACCESS_RATCHET.
@@ -1791,7 +1838,7 @@ insetu/
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
         │   └── class TestDevExecExposure(unittest.TestCase) # MCP neither lists nor calls dev.exec, and routines cannot use it.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...
-        │   ├── class TestDevTelemetryAndScrubbing(unittest.TestCase) # Verifies S9 secret scrubbing on dev.db error tables, client_error ingestion, bounded get_dev_metrics previews, and extension BoundedCache pu...
+        │   ├── class TestDevTelemetryAndScrubbing(unittest.TestCase) # [stale?] Verifies S9 secret scrubbing on dev.db error tables, client_error ingestion, bounded get_dev_metrics previews, and extension BoundedCache pu...
         │   └── class TestDevModeGate(unittest.TestCase) # Dev routes switch on only with a restart: enabling dev in config at runtime does not open them.
         ├── test_directives.py      # New test suite verifying 4-tier directive assembly, acceptance logic, and protected target configuration.
         │   └── class TestDirectivesAndAcceptance(unittest.TestCase) # Verifies 4-tier directive assembly, attestation acceptance, route guards, and S8 VFS protection.
@@ -1799,7 +1846,7 @@ insetu/
         │   └── class TestEditorVendorize(unittest.TestCase) # Bundled and local descriptors resolve; local entries cannot shadow bundled ids; unknown packs are not downloaded; invalid names are refused.
         ├── test_exec_route_exposure.py # Tests that command-running routes are hidden from MCP and banned in routines, that the exec-route fitness rule holds and finds a route throu...
         │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # MCP neither lists nor calls a route that runs a command, and routines cannot use it.
-        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # EXEC_ROUTE_RISK_MANDATE holds on the tree, and finds a route that reaches a command through a worker.
+        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # [stale?] EXEC_ROUTE_RISK_MANDATE holds on the tree, and finds a route that reaches a command through a worker.
         │   ├── class TestCronicCrontab(unittest.TestCase) # No schedule or path can add a crontab line or a command of its own.
         │   ├── class TestCronicApproval(unittest.TestCase) # A job runs only with the script content a person approved, and cron itself refuses a script edited afterwards.
         │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.
@@ -1809,6 +1856,29 @@ insetu/
         │   └── class TestFallbackBridge(unittest.TestCase) # Tests the recovery bridge block parser, genesis patches, and lifeboat-specific endpoints.
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
         │   └── class TestForwardedHeaderMembraneRule(unittest.TestCase) # S1: inSetu never reads client-identity forwarding headers; akasa's classify_peer() is the single source of truth.
+        ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
+        │   ├── def git(cwd)        # [comment required]
+        │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.
+        │   ├── def remote_heads(bare) # [comment required]
+        │   ├── class RepoCase(unittest.TestCase) # [comment required]
+        │   ├── class TestReadBranchIdentity(RepoCase) # [comment required]
+        │   ├── class TestPushNeverRecreatesAGoneUpstream(RepoCase) # [comment required]
+        │   ├── class TestTrackRemoteDefault(RepoCase) # [comment required]
+        │   ├── class TestStaleBranchCleanup(RepoCase) # [stale?] After moving to main, a local master left behind can be deleted, but only after a warning about its own work.
+        │   ├── class TestRefreshWhenShown(RepoCase) # Opening the Git tab refreshes remote branches, at most once per interval, so a gone upstream shows.
+        │   ├── class TestPreviewIncoming(RepoCase) # [stale?] Fetch & Pull's preview, moved out of engine_git unchanged in behaviour.
+        │   ├── class FakeExec      # [comment required]
+        │   ├── def fake_ctx(repo_paths, configured, settings, payload, ...) # A real ExtensionContext subclass, so the SDK's worker wrapper accepts it, with only what git workers touch.
+        │   ├── class TestSecondReviewFixes(RepoCase) # [stale?] Fixes from the insetu blind review of the branch identity work.
+        │   ├── class TestThirdReviewFixes(RepoCase) # Fixes from the second insetu blind review of the branch identity work.
+        │   ├── class TestFourthReviewFixes(RepoCase) # Fixes from the third insetu blind review of the branch identity work.
+        │   ├── class TestFifthReviewFixes(RepoCase) # Fixes from the fourth insetu blind review of the branch identity work.
+        │   ├── class TestBranchRouteValidation(unittest.TestCase) # [stale?] The new branch routes refuse what they cannot use with a 400, before any job is queued.
+        │   ├── class TestGitTabJs(unittest.TestCase) # [stale?] The Git tab's branch UI in Node through insetu's ESM loader, with the store and API stubbed.
+        │   ├── class TestPublishBranchName(unittest.TestCase) # [comment required]
+        │   ├── class TestPublishToRemote(RepoCase) # [comment required]
+        │   ├── class TestMessages(unittest.TestCase) # [comment required]
+        │   └── class TestStatusReportsIdentity(RepoCase) # The status route carries the identity, and a gone upstream is not shown as in sync.
         ├── test_git_diff_sieve.py  # New: the anchored vendor pattern, name rules at any depth, extensions, exceptions and force-includes apply to diffs as they do to topology.
         │   └── class TestDiffsFollowTheSieve(unittest.TestCase) # Anchored ignore patterns, exceptions, force-includes and extensions apply to diffs exactly as to topology.
         ├── test_import_order.py    # Ensures every core entry point imports first in a fresh interpreter (sdk/utils_core cycle).
@@ -2121,6 +2191,8 @@ insetu/
         │   └── class TestVendorLock(unittest.TestCase) # The vendor locks record vendored build provenance and catch drift against committed files.
         ├── test_vfs_three_way_merge.py # Unit tests for 3-way OCC text merging, ancestor ring buffers, and conflict fallback files.
         │   └── class TestVfsThreeWayMerge(unittest.TestCase) # Tests OCC-based three-way text merging, ancestor tracking, and collision conflict resolution.
+        ├── test_view_activated_ban.py # Synthetic tests for LEGACY_VIEW_ACTIVATED_BAN: flags a handler and a call, allows the new hook and mentions in comments.
+        │   └── class TestViewActivatedBan(unittest.TestCase) # [comment required]
         ├── test_wave1_ratchets.py  # Wave 1 line-count ratchets and re-export contract tests for the System & Core Utils decomposition.
         │   └── class TestWave1Ratchets(unittest.TestCase) # Enforces Wave 1 A4 fitness ratchets, including banned imports, membrane boundaries, and module size limits.
         ├── test_workspace_extension_approval.py # Tests that .insetu/extensions/ code loads and is served only while its files match a person's approval, and that only a person can approve.

@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from insetu.extensions.git.engine_git import _batch_read_git_head_blobs, diffable_changes
+from insetu.extensions.git.diff_compile import _batch_read_git_head_blobs, diffable_changes
 
 
 class TestDiffsFollowTheSieve(unittest.TestCase):

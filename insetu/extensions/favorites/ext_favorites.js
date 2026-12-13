@@ -173,7 +173,7 @@ export class InSetuExtFavorites extends InSetuElement {
         });
     }
 
-    onViewActivated() {
+    onProjectionShown() {
         FavoritesStore.getState().fetchFavorites();
     }
 

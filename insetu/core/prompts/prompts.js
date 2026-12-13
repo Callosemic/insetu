@@ -169,7 +169,7 @@ export class InSetuExtPrompts extends InSetuElement {
     onWorkspaceLoad(workspaceId) {
         PromptsStore.getState().fetchPrompts();
     }
-    onViewActivated() {
+    onProjectionShown() {
         syncPromptsState();
     }
     onForceRefresh() {

@@ -226,7 +226,7 @@ export class InSetuExtResearch extends InSetuElement {
             console.error("Failed to fetch research state:", e);
         }
     }
-    onViewActivated() {
+    onProjectionShown() {
         this.fetchState();
     }
     onForceRefresh() {

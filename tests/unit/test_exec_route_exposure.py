@@ -45,7 +45,7 @@ HIDDEN_CAPABILITIES = (
     "update.manual_build", "update.force_version", "update.update_toml_config",
     "update.create_dummy_toml", "update.scaffold",
     "dev.sql.query",
-    "git.push", "git.sweep.push", "git.pull", "git.remote.add", "git.checkout", "git.init",
+    "git.push", "git.sweep.push", "git.pull", "git.remote.add", "git.checkout", "git.init", "git.branch.track_default", "git.branch.delete_stale", "git.remotes.refresh",
     "remote.tailscale.bind", "system.extensions.install_deps",
 )
 
@@ -112,6 +112,26 @@ class TestExecRouteFitnessRule(unittest.TestCase):
         )
         found = {rule: hidden for rule, _line, hidden in scan_module(source)}
         self.assertEqual(found, {"build": False, "safe": True})
+
+    def test_a_route_that_builds_a_git_runner_reaches_a_command(self):
+        # git_runner lives in git_exec.py, so the call to it is the sink the rule sees from engine_git.py.
+        source = (
+            "@bp.route('status', methods=['GET'])\n"
+            "def status(ctx):\n"
+            "    return read_repo_status(git_runner(ctx.payload['path']))\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"status"})
+
+    def test_a_route_that_compiles_diffs_reaches_a_command(self):
+        # compile_diff_context lives in diff_compile.py and runs git diff there.
+        source = (
+            "def generate_diff_context(workspace_id=None):\n"
+            "    return compile_diff_context(bp.get_context(workspace_id))\n"
+            "@bp.route('compile_diffs', methods=['POST'])\n"
+            "def compile_diffs(ctx):\n"
+            "    return generate_diff_context(ctx.workspace_id)\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"compile_diffs"})
 
 
 class _FakeCronicCtx:

@@ -30,7 +30,7 @@ export class InSetuExtDevSql extends InSetuElement {
     }
 
     onWorkspaceLoad() { this._fetchDatabases(); }
-    onViewActivated() { this._fetchDatabases(); }
+    onProjectionShown() { this._fetchDatabases(); }
     onForceRefresh() { this._fetchDatabases(); }
     async _fetchDatabases() {
         try {
@@ -189,7 +189,7 @@ export class InSetuExtDevMemory extends InSetuElement {
         this.fetchMemory();
     }
 
-    onViewActivated() { this.fetchMemory(); }
+    onProjectionShown() { this.fetchMemory(); }
     onForceRefresh() { this.fetchMemory(); }
     async fetchMemory(action = null) {
         this.loading = true;

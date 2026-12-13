@@ -107,7 +107,7 @@ export class InSetuExtCitations extends InSetuElement {
         );
         this.registerGlobalListener('sutram-sync-complete', window, () => CitationStore.getState().fetchLibrary());
     }
-    onViewActivated() {
+    onProjectionShown() {
         CitationStore.getState().fetchLibrary();
     }
     onForceRefresh() {
