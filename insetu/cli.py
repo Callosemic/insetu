@@ -113,7 +113,7 @@ def _as_cli(fn, *args, **kwargs):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth]")
+        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth | audit]")
         sys.exit(1)
 
     command = sys.argv[1]
@@ -121,7 +121,7 @@ def main():
 
     if command in ("-h", "--help", "help"):
         print("inSetu Workbench CLI")
-        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth]")
+        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth | audit]")
         sys.exit(0)
 
     if command == "serve":
@@ -172,6 +172,13 @@ def main():
         from insetu.core.system.cli_commands import rotate_session_token_cli as _rotate_session_token_cli
         _as_cli(_rotate_session_token_cli, cwd)
 
+    elif command == "audit":
+        if sys.argv[2:] != ["verify"]:  # nothing after verify, so a mistyped option is not silently ignored
+            print("Usage: insetu audit verify")
+            sys.exit(1)
+        from insetu.core.system.cli_commands import verify_audit_log_cli as _verify_audit_log_cli
+        sys.exit(_as_cli(_verify_audit_log_cli, cwd))
+
     elif command == "mcp":
         scaffold_profiles(cwd)
         from insetu.core.system.cli_commands import handle_mcp_stdio as _handle_mcp_stdio
@@ -179,7 +186,7 @@ def main():
 
     else:
         print(f"Unknown command: {command}")
-        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth]")
+        print("Usage: insetu [init | serve | gui | service | shortcut | create-extension | mcp | auth | audit]")
         sys.exit(1)
 
 

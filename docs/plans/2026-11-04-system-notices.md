@@ -98,6 +98,7 @@ New modules from the start: `insetu/core/system/notices.py` and `insetu/core/sys
 - [ ] **Directives (V10):** a `waiting` notice per repository whose shared `agent.md` is unaccepted or changed since acceptance, opening Settings → Agent → Directives. Recomputed after bridge commits and file events under `.insetu-data/settings/`.
 - [ ] **Restart (E8):** the bridge returns `restart_required: [paths]` when a live commit changes a loaded `.py` module in insetu or akasa (tests excluded); an `info` notice with a Restart action.
 - [ ] **Exposure (T6):** an `info` notice at startup with the bound addresses and whether remote access or any exec-class capability is on.
+- [ ] **The audit log failed its check (added 2026-12-12):** a core notice when the boot check (`protected_routes.check_audit_log_at_boot`, a background job; boot-state field `audit_log`) found a problem, naming the problem kinds and pointing to `insetu audit verify`. Its tier is open (the user's call): a tampering report is neither `broken` nor `waiting` as defined above. Until this plan lands, the result is in the boot state and the log only.
 - [ ] **Hook rules waiting for approval:** a `waiting` notice from the hooks extension (`@hooks_bp.notice_source("hooks_unapproved")`) with the number of rules that have no approval, opening the Hooks panel. Rules saved before hook attestations existed stop running without saying so (found 2026-11-07). Recomputed when a rule is saved, approved or deleted.
 - [ ] Tests for each source.
 

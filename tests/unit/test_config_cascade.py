@@ -17,9 +17,9 @@ from akasa.settings import SettingsManager, _REGISTERED_SETTINGS_SCHEMAS, MASKED
 from akasa.utils import load_config, load_json_config, save_json_config
 from akasa.workers import _init_worker_schema
 from insetu.core.sdk import reset_kernel_state
+from insetu.core.system.config_cascade import hydrate_and_migrate_cascade_settings
 from insetu.core.system.engine_system import (
     SYSTEM_SETTINGS_SCHEMA,
-    hydrate_and_migrate_cascade_settings,
     save_system_config,
 )
 from insetu.core.topology.engine_topology import is_file_tracked_by_sieve, resolve_file_bucket
@@ -485,6 +485,31 @@ class TestConfigurationCascade(unittest.TestCase):
             else:
                 os.environ.pop("AKASA_CONTROL_DIR", None)
 
+
+
+
+class TestPublicLoadKeepsTheLegacyPort(unittest.TestCase):
+    def test_a_public_load_keeps_the_legacy_port(self):
+        """Fails (pre-existing, kit-4 round x25 F8): under the public origin the move is skipped, and hydration then
+        replaced config.json's own port with 5005."""
+        import insetu.core.system.config_cascade as _config_cascade
+
+        class _Settings:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def _resolve_filepath(self, scope):
+                return f"/nowhere/{scope}.settings.json"
+
+            def get(self, key, default=None):
+                return default
+
+        cfg = {"port": 7070}
+        with patch.object(_config_cascade, "SettingsManager", _Settings), \
+                patch.object(_config_cascade, "load_json_config", return_value={}), \
+                patch.object(_config_cascade, "get_current_origin", return_value="public"):
+            _config_cascade.hydrate_and_migrate_cascade_settings(cfg, workspace_id="w")
+        self.assertEqual(cfg["port"], 7070)
 
 if __name__ == "__main__":
     unittest.main()

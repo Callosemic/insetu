@@ -615,3 +615,36 @@ def handle_mcp_stdio(cwd: str, args: list):
             if resp_obj is not None:
                 sys.stdout.write(json.dumps(resp_obj) + "\n")
                 sys.stdout.flush()
+
+def verify_audit_log_cli(cwd: str) -> int:
+    """
+    `insetu audit verify`: checks the protected-change audit log in <cwd>/.insetu/audit/ and prints what it found.
+    Returns 0 when the log checks out, 1 when it found a problem (the exit status).
+    """
+    from insetu.core.utils_core import set_daemon_cwd as _set_daemon_cwd
+    import insetu.core.protected_audit as _protected_audit
+
+    _set_daemon_cwd(Path(cwd).resolve().as_posix())
+    try:
+        report = _protected_audit.verify_audit_log()
+    except (OSError, RuntimeError) as exc:  # RuntimeError: the write queue is shutting down
+        print(f"❌ The audit log couldn't be read ({exc}).")
+        return 1
+    older = f", {report['unverified']} signed by an earlier install key" if report["unverified"] else ""
+    print(f"Audit log: {report['lines']} lines, {report['verified']} verified{older}.")
+    if "no_verified_lines" in report.get("warnings", []):  # the person's call: a warning, not a failure (a real key change looks the same)
+        print("   ⚠️ No line verifies under this install's key. Every line was signed by an earlier install key: expected right"
+              " after a key change, until the next event; otherwise the log may have been relabelled.")
+    if report.get("head_unverified"):
+        print("   The head was sealed by an earlier install key, so its seal can't be checked.")
+    if report["head_behind"]:
+        print("   Lines were written whose head update didn't follow (an interrupted or slow write); the next event fixes it.")
+    if report["ok"]:
+        print("✅ No problems found.")
+        return 0
+    print(f"❌ {len(report['problems'])} problem(s):")
+    for item in report["problems"]:
+        where = f" at line {item['seq']}" if item.get("seq") is not None else (f" in {item['file']}" if item.get("file") else "")
+        why = f" ({item['why']})" if item.get("why") else ""
+        print(f"   - {item['problem']}{where}{why}")
+    return 1

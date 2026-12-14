@@ -21,10 +21,11 @@ deleted through this flow.
 A person's own save from the Files editor (origin 'ui') is not held: it is written at once, behind the same smoke
 test and last-good copy. Saves from anywhere else, including MCP calls to the same route, are held.
 
-Every step is a line in <control dir>/audit/protected_changes.jsonl, which only this module writes.
+Every step is a line in the protected-change audit log (insetu/core/protected_audit.py).
 """
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -36,6 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 import insetu.core.attestations as _attestations
+import insetu.core.protected_audit as _protected_audit
 import insetu.recovery_check as _recovery_check
 from insetu.core.sdk import (
     INSETU_CONTROL_STORE_NAMES,
@@ -44,6 +46,7 @@ from insetu.core.sdk import (
     execute_confirmed_protected_write,
     get_current_origin,
     load_json_config,
+    VFSWriteError,
     resolve_physical_path,
     set_protected_write_handler,
     sse_bus,
@@ -52,8 +55,6 @@ from insetu.core.sdk import (
 from insetu.core.system.security_io import child_env
 
 PENDING_DIRNAME = "pending_changes"
-AUDIT_DIRNAME = "audit"
-AUDIT_FILENAME = "protected_changes.jsonl"
 # Keys a caller puts in a VFS mutation's data to say where it came from. The Files editor's save route sets
 # SOURCE_KEY to EDITOR_SOURCE; the bridge sets it to "bridge" and REFERENCE_KEY to its transaction id.
 SOURCE_KEY = "_insetu_source"
@@ -75,6 +76,7 @@ PROTECTED_FILE_NOTICE = (
     "copy. Changes from agents and the bridge are held until you confirm them (Review Changes in the banner)."
 )
 _CHANGE_ID = re.compile(r"^pc_[0-9a-f]{12}$")
+_LOG = logging.getLogger(__name__)
 _LOCK = threading.RLock()
 
 
@@ -86,11 +88,6 @@ def install() -> None:
 def pending_dir() -> Path:
     """<control dir>/pending_changes/, one JSON record per pending change."""
     return _attestations.control_dir_path() / PENDING_DIRNAME
-
-
-def audit_log_path() -> Path:
-    """<control dir>/audit/protected_changes.jsonl, the append-only audit log only this module writes."""
-    return _attestations.control_dir_path() / AUDIT_DIRNAME / AUDIT_FILENAME
 
 
 def last_good_dir() -> Path:
@@ -138,10 +135,10 @@ def _keep_last_good(kind: str, workspace_id: str, filepath: str, is_absolute: bo
     passed, detail = smoke_test(kind, workspace_id, filepath, current, is_absolute)
     if not passed:
         # The version being replaced is already broken, so the copy from before it stays the last good one.
-        _audit("last_good_kept", change, reason=detail[-2000:])
+        _protected_audit.audit("last_good_kept", change, reason=detail[-2000:])
         return
     _write_control_file(last_good_dir() / _file_name(filepath), current)
-    _audit("last_good_saved", change, last_good_hash=content_hash(current))
+    _protected_audit.audit("last_good_saved", change, last_good_hash=content_hash(current))
 
 
 def _guarded_write(change: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], int]]:
@@ -151,20 +148,31 @@ def _guarded_write(change: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], int
     content = change.get("content")
     kind = recovery_kind(filepath)
     if kind and content is None:
-        _audit("write_refused", change, reason="recovery files are not deleted through this flow")
+        _protected_audit.audit("write_refused", change, reason="recovery files are not deleted through this flow")
         return {"status": "error", "error": f"'{filepath}' is on the recovery path and cannot be deleted here."}, 409
     if kind:
         passed, detail = smoke_test(kind, workspace_id, filepath, content, is_absolute)
         if not passed:
-            _audit("smoke_failed", change, reason=detail[-2000:])
+            _protected_audit.audit("smoke_failed", change, reason=detail[-2000:])
             return {"status": "error", "error": f"Not written: the {kind} smoke test failed.\n{detail}"}, 422
         if kind in LAST_GOOD_KINDS:
             _keep_last_good(kind, workspace_id, filepath, is_absolute, change)
     body, status = execute_confirmed_protected_write(workspace_id, filepath, content, {"is_absolute_artifact": is_absolute})
     if status >= 400:
-        _audit("write_failed", change, reason=str(body.get("message") if isinstance(body, dict) else body))
-        return {"status": "error", "error": f"The write failed: {body}"}, 500
-    return None
+        _protected_audit.audit("write_failed", change, reason=str(body.get("message") if isinstance(body, dict) else body))
+        _LOG.error("Protected write of %s failed: %s", change.get("filepath"), body)
+        return {"status": "error", "error": "The write failed; the details are in the server log."}, 500
+    # #47: report the write done only once it is on disk. The ticket says whether the queued write failed.
+    try:
+        sync_vfs_barrier(workspace_id, seqs=[body.get("ticket") if isinstance(body, dict) else None])
+        return None
+    except VFSWriteError as exc:
+        reason = str(exc)
+    except (TimeoutError, RuntimeError) as exc:
+        reason = f"the write queue did not drain ({exc})"
+    _protected_audit.audit("write_failed", change, reason=reason)
+    _LOG.error("Protected write of %s did not reach the disk: %s", change.get("filepath"), reason)
+    return {"status": "error", "error": "The write did not reach the disk; the details are in the server log."}, 500
 
 
 def content_hash(content: Optional[str]) -> str:
@@ -202,32 +210,6 @@ def _read_text(workspace_id: str, filepath: str, is_absolute: bool) -> Optional[
         return VFSTransaction(workspace_id).read(filepath, is_absolute_artifact=is_absolute)
     except ValueError:
         return None
-
-
-def _audit(event: str, change: Optional[Dict[str, Any]] = None, **extra: Any) -> None:
-    """Appends one line to the audit log. Never raises: a failed audit write is reported, not fatal."""
-    change = change or {}
-    entry = {
-        "at": time.time(),
-        "event": event,
-        "change_id": change.get("id"),
-        "filepath": change.get("filepath"),
-        "action": change.get("action"),
-        "base_hash": change.get("base_hash"),
-        "result_hash": change.get("result_hash"),
-        "proposed_by": change.get("proposed_by"),
-        "actor": _attestations.describe_actor(),
-    }
-    entry.update(extra)
-    path = audit_log_path()
-    try:
-        with _LOCK:
-            existing = _read_text("default", path.as_posix(), True) or ""
-            if existing and not existing.endswith("\n"):
-                existing += "\n"
-            _write_control_file(path, existing + json.dumps(entry, sort_keys=True) + "\n")
-    except Exception as exc:
-        print(f"❌ [Protected Changes] Could not write the audit log: {exc}")
 
 
 def _notify() -> None:
@@ -325,7 +307,7 @@ def _save_from_human_ui(
         if failure:
             body, status = failure
             return {**body, "protected": True, "message": body.get("error"), "status_code": status}, status
-        _audit(audit_event, change)
+        _protected_audit.audit(audit_event, change)
     return {"status": "accepted", "protected": True, "message": f"Saved '{filepath}' after its checks passed."}, 202
 
 
@@ -390,7 +372,7 @@ def propose(
             "created_at": time.time(),
         }
         _write_control_file(_record_path(record["id"]), json.dumps(record, indent=2))
-        _audit("proposed", record)
+        _protected_audit.audit("proposed", record)
     print(f"🛡️ [Protected Changes] {record['action']} of '{filepath}' from '{origin}' waits for confirmation ({record['id']}).")
     _notify()
     return _pending_answer(record), 202
@@ -423,7 +405,7 @@ def list_pending() -> List[Dict[str, Any]]:
 def _refuse_machine_origin(change: Optional[Dict[str, Any]], verb: str) -> Optional[Tuple[Dict[str, Any], int]]:
     origin = get_current_origin()
     if origin not in _attestations.HUMAN_ORIGINS:
-        _audit(f"{verb}_refused", change, reason=f"origin '{origin}'")
+        _protected_audit.audit(f"{verb}_refused", change, reason=f"origin '{origin}'")
         return _refusal(f"Only a person can {verb} a protected change; this call came from '{origin}'.")
     return None
 
@@ -441,10 +423,10 @@ def confirm(change_id: str, result_hash: str) -> Tuple[Dict[str, Any], int]:
         if not change:
             return {"status": "error", "error": f"No pending change '{change_id}'."}, 404
         if not result_hash or result_hash != change["result_hash"]:
-            _audit("confirm_refused", change, reason="result hash differs from the proposal")
+            _protected_audit.audit("confirm_refused", change, reason="result hash differs from the proposal")
             return {"status": "error", "error": "This change differs from the one you reviewed. Review it again."}, 409
         if _current_hash(change) != change["base_hash"]:
-            _audit("confirm_refused", change, reason="file changed since the proposal")
+            _protected_audit.audit("confirm_refused", change, reason="file changed since the proposal")
             return {
                 "status": "error",
                 "error": "The file changed after this was proposed, so it would overwrite newer work. Discard it and propose it again.",
@@ -453,7 +435,7 @@ def confirm(change_id: str, result_hash: str) -> Tuple[Dict[str, Any], int]:
         if failure:
             return failure
         _write_control_file(_record_path(change_id), None)
-        _audit("confirmed", change)
+        _protected_audit.audit("confirmed", change)
     _notify()
     return {"status": "confirmed", "change_id": change_id, "filepath": change["filepath"], "action": change["action"]}, 200
 
@@ -468,6 +450,6 @@ def discard(change_id: str) -> Tuple[Dict[str, Any], int]:
         if not change:
             return {"status": "error", "error": f"No pending change '{change_id}'."}, 404
         _write_control_file(_record_path(change_id), None)
-        _audit("discarded", change)
+        _protected_audit.audit("discarded", change)
     _notify()
     return {"status": "discarded", "change_id": change_id}, 200

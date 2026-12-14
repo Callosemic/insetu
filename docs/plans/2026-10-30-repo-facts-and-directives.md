@@ -91,13 +91,13 @@ This is what makes Markdown settings safe to patch with the bridge. Secrets are 
 `insetu/core/attestations.py` records every standing or timed approval a person makes as one record in `.insetu/attestations.json`: `{id, kind, subject, digest, approved_at, approved_by, expires_at, run_id, detail}`.
 
 * **Kinds:** `command` (test, preview and hook commands), `workspace_extension`, `lan_lease`, and `repo_directive`, reserved for 4.3's acceptance.
-* **One-shot confirmations are events, not grants.** A confirmed protected change is a line in `.insetu/audit/protected_changes.jsonl` (`insetu/core/protected_changes.py`), not an attestation.
+* **One-shot confirmations are events, not grants.** A confirmed protected change is a line in the protected-change audit log in `.insetu/audit/` (written by `insetu/core/protected_audit.py`), not an attestation.
 * **Rules, all enforced in code:**
   * `attest()` refuses calls whose execution-frame origin is `mcp`, `routine` or `agent`; the request that proposes something can never approve it.
   * Routes that approve are `mcp_expose=False` and listed in `ROUTINE_BANNED_CAPABILITIES`.
   * The digest ties a grant to exact content. If the content changed after the person looked, `is_attested(kind, subject, digest)` is false.
   * Grants can be timed (`expires_at`) or end with the daemon run (`until_restart`). Pending protected changes do not expire (decided 2026-11-03): they wait until a person confirms or discards them.
-  * Only `attestations.py` and `protected_changes.py` write past the protected-target guard (`PROTECTED_WRITE_CHOKEPOINT`).
+  * Only `attestations.py`, `protected_changes.py` and `protected_audit.py` write past the protected-target guard (`PROTECTED_WRITE_CHOKEPOINT`).
 
 **Known limit.** An approved shell command runs as the user and could call the approval route itself. The store keeps insetu's own surfaces honest. It is not a sandbox.
 

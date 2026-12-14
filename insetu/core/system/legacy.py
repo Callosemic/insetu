@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -17,6 +18,18 @@ from insetu.core.utils_core import (
 )
 
 LEGACY_MIGRATION_VERSION = 4
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def report_migration_failure(source: str, workspace_id: str, what: str, exc: BaseException) -> None:
+    """A migration write that didn't land: to the logger (stderr, never the MCP stdio channel) and to system_error,
+    with what failed and the message, never the data (shared with config_cascade)."""
+    _LOG.warning("%s: %s", what, exc)
+    hooks.emit_system_error(source=source, error_type=type(exc).__name__, message=f"{what}: {exc}", workspace_id=workspace_id)
+
+
 def move_tree_contents(src_dir: Path, dst_dir: Path):
     """Recursively merges files from src_dir into dst_dir and removes empty source directories."""
     if not src_dir.exists() or not src_dir.is_dir():
@@ -157,8 +170,8 @@ def migrate_physical_sandboxes(**kwargs):
 
                 if changed_cfg:
                     save_json_config(cfg_path, cfg_data, workspace_id=ws_id)
-        except Exception:
-            pass
+        except Exception as exc:  # boot carries on; a write that didn't land (now raised) leaves a trace
+            report_migration_failure("Legacy migration", ws_id, f"Could not tidy config.json for workspace '{ws_id}'", exc)
 
         # 6. Migrate legacy <repo>/.tracker directories into <repo>/.insetu-data/tracker
         try:
@@ -205,5 +218,5 @@ def migrate_physical_sandboxes(**kwargs):
 
         try:
             save_json_config(watermark_path, {"version": LEGACY_MIGRATION_VERSION}, workspace_id=ws_id)
-        except Exception:
-            pass
+        except Exception as exc:  # the migration runs again next boot
+            report_migration_failure("Legacy migration", ws_id, f"Could not record the migration in {watermark_path}", exc)

@@ -6,7 +6,7 @@ import uuid
 
 os.environ.setdefault("AKASA_CONTROL_DIR", ".insetu")
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from akasa.extension import (
     AkasaExtension,
     ExtensionContext as _BaseExtensionContext,
@@ -147,6 +147,7 @@ from akasa.vfs import (
     lookup_vfs_ancestor,
     three_way_merge_text,
     has_pending_vfs_write,
+    VFSWriteError,
 )
 from akasa.process import JobCancelledError
 from akasa.workers import ChainStepSchema, ChainStepArtifact, cancel_immediate_job, resolve_dag_chain, run_parallel
@@ -202,6 +203,16 @@ def reset_kernel_state(*args, **kwargs) -> None:
     _akasa.reset_state(*args, **kwargs)
     for ext in _REGISTERED_EXTENSION_INSTANCES:
         ext._mounted_workspaces.clear()
+    for reset in _STATE_RESETS:
+        reset()
+
+
+_STATE_RESETS: List[Callable[[], None]] = []
+
+
+def register_state_reset(reset: Callable[[], None]) -> None:
+    """Has reset_kernel_state also run a core module's own reset (state kept outside akasa), called at its import."""
+    _STATE_RESETS.append(reset)
 
 
 def mount_declared_volume(workspace_id: str, scheme: str, volume: str) -> bool:

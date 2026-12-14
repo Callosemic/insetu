@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import akasa
 import akasa.utils as akasa_utils
@@ -19,6 +20,7 @@ from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
 from insetu.core.fs.engine_fs import fs_bp
 from insetu.core.sdk import (
     is_routine_banned_capability,
+    reset_kernel_state,
     execute_confirmed_protected_write,
     execute_vfs_delete,
     execute_vfs_move,
@@ -46,6 +48,30 @@ CLI_URI = "vfs://insetu/insetu/cli.py"
 SHADOW_URI = "vfs://insetu/insetu/__pycache__/cli.cpython-313.pyc"
 
 
+def audit_log_files(control_dir):
+    """Every audit log file on disk, oldest first: the unchained protected_changes.jsonl, then the numbered segments."""
+    folder = Path(control_dir) / "audit"
+    if not folder.is_dir():
+        return []
+
+    def order(path):  # the unchained log first, then segments by number (names grow past six digits)
+        number = path.name[len("protected_changes."):-len(".jsonl")]
+        return (path.name != "protected_changes.jsonl", int(number) if number.isdigit() else -1, path.name)
+    return sorted(folder.glob("protected_changes*.jsonl"), key=order)
+
+
+def audit_log_lines(control_dir):
+    """Every readable line of the audit log, parsed, in order. Files that are not valid UTF-8 are skipped."""
+    lines = []
+    for path in audit_log_files(control_dir):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        lines.extend(json.loads(line) for line in text.splitlines() if line.strip())
+    return lines
+
+
 class _ProtectedCase(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -55,9 +81,13 @@ class _ProtectedCase(unittest.TestCase):
         self.cli = self.root / "insetu" / "insetu" / "cli.py"
         self.cli.parent.mkdir(parents=True)
         self.cli.write_text(ORIGINAL, encoding="utf-8")
+        # The audit log is signed with the install key; keep this test's key out of the real home directory.
+        self._key_env = patch.dict(os.environ, {"INSETU_INSTALL_KEY_DIR": (self.root / "install-key").as_posix()})
+        self._key_env.start()
+        self.addCleanup(self._key_env.stop)  # also when setUp fails after this point
         self.orig_cwd = akasa_utils.get_daemon_cwd()
         self.orig_env_ctrl = os.environ.get("AKASA_CONTROL_DIR")
-        akasa.reset_state(cwd=self.root.as_posix(), control_dir=".insetu")
+        reset_kernel_state(cwd=self.root.as_posix(), control_dir=".insetu")  # also insetu's own resets (register_state_reset)
         (self.control_dir / "host.json").write_text(json.dumps({"port": 5005}), encoding="utf-8")
         (self.control_dir / "workspaces.json").write_text(
             json.dumps({"workspaces": {"default": {"config_path": "config.json"}}, "active_workspace": "default"}), encoding="utf-8"
@@ -76,7 +106,7 @@ class _ProtectedCase(unittest.TestCase):
 
     def tearDown(self):
         set_protected_write_handler(None)
-        akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")
+        reset_kernel_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")
         try:
             self.temp_dir.cleanup()
         except OSError:
@@ -88,10 +118,7 @@ class _ProtectedCase(unittest.TestCase):
 
     def _audit_events(self):
         sync_vfs_barrier("default")
-        path = protected_changes.audit_log_path()
-        if not path.exists():
-            return []
-        return [json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [line["event"] for line in audit_log_lines(self.control_dir)]
 
     def _propose(self, content=CHANGED, origin="mcp"):
         with execution_frame(origin=origin):
@@ -242,7 +269,7 @@ class TestWritersSeeTheHold(_ProtectedCase):
 
 
 class TestProtectedWriteChokepoint(unittest.TestCase):
-    """PROTECTED_WRITE_CHOKEPOINT: only the two homes write past the guard or set the policy."""
+    """PROTECTED_WRITE_CHOKEPOINT: only the homes listed in PROTECTED_WRITE_HOMES write past the guard or set the policy."""
 
     SNIPPET = "execute_confirmed_protected_write('default', 'x', 'y')\nset_protected_write_handler(None)\n"
 

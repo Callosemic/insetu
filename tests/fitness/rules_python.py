@@ -233,7 +233,8 @@ RAW_URLOPEN_REVIEWED = {
 }
 # S8: only these modules may write past the protected-target check or set the policy for protected writes.
 PROTECTED_WRITE_HOMES = {
-    "execute_confirmed_protected_write": {"insetu/core/attestations.py", "insetu/core/protected_changes.py"},
+    # protected_audit.py writes the audit log, one of insetu's own records (split out of protected_changes.py, 12-12).
+    "execute_confirmed_protected_write": {"insetu/core/attestations.py", "insetu/core/protected_changes.py", "insetu/core/protected_audit.py"},
     "set_protected_write_handler": {"insetu/core/protected_changes.py"},
 }
 # S4: insetu never loads code from a CDN at runtime.
@@ -335,12 +336,11 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/extensions/skills/ext_skills.js": 828,
     "insetu/core/bridge/engine_bridge.py": 867,  # Dec 4 (was 920): Removed bridge/test routes
     "insetu/core/bridge/bridge_fuzzy.py": 754,  # Nov 17 (was 974): Extracted bridge_sandwich.py
-    "insetu/core/system/engine_system.py": 814,  # Dec 8: back to 814, the workspace route's payload branch went; +2, the legacy migration waits out a public request
     # Ring 1 (akasa) and Ring 2 (sutram) modules currently above 800 lines (shrinking in Wave 2):
     "sutram/sutram/js/primitives.js": 3151,  # U1+U3: SutramVariantBtn, computeFitActionCount, post-render clamping, SutramSubtabMenu 4-part quick bar, SutramSelectionTray confirmation settle; R1 reshoot: the deck header, numbered typed items and test handles
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer
     "sutram/sutram/js/app_shell.js": 1476,  # Dec 12 (was 1549): pin identity moved to projection_engine.js (ADR-0037 work). U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
-    "akasa/akasa/vfs.py": 1157,  # Dec 8 (was 1128): +29, the configuration gate on every vfs write (by path), baggage on queued writes, mutations emitted in order, a bulk write checked whole before staging; Dec 7 (was 1119): +9, queued writes carry their origin to their hooks; Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
+    "akasa/akasa/vfs.py": 1150,  # Dec 13 (was 1151): akasa 0.15.0 as released; Dec 12 (was 1157): write tickets (+), with the ticket record and the merge-base store split into vfs_tickets.py and vfs_ancestors.py (-); Dec 8 (was 1128): +29, the configuration gate on every vfs write (by path), baggage on queued writes, mutations emitted in order, a bulk write checked whole before staging; Dec 7 (was 1119): +9, queued writes carry their origin to their hooks; Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
     "akasa/akasa/extension.py": 985,  # Dec 8 (was 945): +1, a refusal raised inside a handler is 403 over HTTP; +4, each method keeps its own request schema; +12, a machine's write fields are refused rather than dropped on a read, and each method keeps its own path parameters; +23, the audience check fails closed (HEAD, unknown methods), audience declarations are validated, ctx.call runs the method it checked, and a machine's arguments go to the method it may call; Dec 7 (was 922): +23, per-method audience and the one machine-callable check (the security extension moved to akasa/security.py)
     "akasa/akasa/workers/__init__.py": 1222,  # Dec 8 (was 1216): +6, job arguments must be an object, public coalesces apart; Dec 7 (was 1200): +16, deferred jobs run as 'scheduled', coalescing keeps origin classes apart, chains keep their origin
     "sutram/sutram/js/offline.js": 1058,  # Nov 18 (was 1018): adapter routing and bounded shell sync; split the app-shell vault into its own module

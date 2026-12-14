@@ -10,9 +10,7 @@ from typing import TypedDict, Optional, List, Dict, Any
 from flask import jsonify
 from insetu.core.sdk import (
     SettingsManager,
-    execution_frame,
     get_core_modules,
-    get_current_origin,
     get_registered_settings_schemas,
     hooks,
     resolve_external_dependency_spec,
@@ -39,7 +37,6 @@ from insetu.core.utils_core import (
     sniff_tenant_id,
     execute_vfs_delete,
     heal_manifest_entry_domain,
-    normalize_repo_domains,
     sanitize_workspace_config,
     get_repeater_secret,
     set_repeater_secret,
@@ -52,7 +49,10 @@ from insetu.core.system.openapi import build_system_openapi_spec
 import insetu.core.attestations as _attestations
 import insetu.core.system.legacy as _system_legacy  # noqa: F401 - Mounts one-off boot migration hooks
 import insetu.core.system.watchdog as _system_watchdog  # noqa: F401 - Mounts filesystem watchdog lifecycle hooks
+import insetu.core.protected_audit as _protected_audit
 import insetu.core.protected_changes as _protected_changes
+import insetu.core.system.protected_routes  # noqa: F401 - registers the system.protected.* routes
+import insetu.core.system.config_cascade  # noqa: F401 - registers the config-load cascade hook (mutate_workspace_config)
 
 
 def _authorize_inter_workspace_mount(target_ws: str, subscriber_ws: str, domain: str, rel_path: str = "") -> bool:
@@ -137,62 +137,6 @@ def core_system_settings_updated(workspace_id=None, **kwargs):
     vault_repeater_secrets_for_schema('system', workspace_id)
     # Core OS settings (ports, titles, watchdogs) mandate an environment refresh
     return {"requires_refresh": True}
-
-
-@system_bp.on('mutate_workspace_config', priority=1)
-def hydrate_and_migrate_cascade_settings(cfg: Dict[str, Any], workspace_id: Optional[str] = None, **kwargs) -> None:
-    """
-    Transparent 3-Tier Cascade Bridge:
-    1. Lazily migrates legacy `extensions`, `instance_title`, `instance_emoji`, and `port`
-        from `config.json` into `workspace.settings.json` / `host.json` if not yet present.
-    2. Hydrates the in-memory `cfg` dictionary so all runtime consumers (`is_extension_enabled`,
-        hooks, and UI config endpoints) see the authoritative settings without polluting `config.json`.
-    """
-    wid = workspace_id or "default"
-    settings = SettingsManager('system', wid)
-    ws_filepath = settings._resolve_filepath('workspace')
-    ws_data = load_json_config(ws_filepath, {})
-    sys_ws_block = ws_data.get('system', {}) if isinstance(ws_data.get('system'), dict) else {}
-
-    daemon_filepath = settings._resolve_filepath('daemon')
-    daemon_data = load_json_config(daemon_filepath, {})
-    sys_daemon_block = daemon_data.get('system', {}) if isinstance(daemon_data.get('system'), dict) else {}
-    ws_dirty = False
-    if "extensions" not in sys_ws_block and "extensions" in cfg and isinstance(cfg["extensions"], list):
-        ext_list = list(cfg["extensions"])
-        if "config" not in ext_list:
-            ext_list.insert(0, "config")
-        sys_ws_block["extensions"] = ext_list
-        ws_dirty = True
-
-    if "instance_title" not in sys_ws_block and "instance_title" in cfg and cfg["instance_title"]:
-        sys_ws_block["instance_title"] = cfg["instance_title"]
-        ws_dirty = True
-
-    if "instance_emoji" not in sys_ws_block and "instance_emoji" in cfg and cfg["instance_emoji"]:
-        sys_ws_block["instance_emoji"] = cfg["instance_emoji"]
-        ws_dirty = True
-    # Moving legacy values is insetu's upkeep; a public request (sticky 'public') leaves it for the next load.
-    migrate_now = get_current_origin() != "public"
-    with execution_frame(workspace_id=wid, origin="system"):
-        if migrate_now and ws_dirty and ws_filepath:
-            ws_data["system"] = sys_ws_block
-            save_json_config(ws_filepath, ws_data, workspace_id=wid)
-
-        if migrate_now and "port" not in daemon_data and "port" not in sys_daemon_block and "port" in cfg and cfg["port"] is not None:
-            daemon_data["port"] = cfg["port"]
-            if daemon_filepath:
-                save_json_config(daemon_filepath, daemon_data, workspace_id="default")
-    raw_exts = sys_ws_block.get("extensions") or settings.get("extensions", ["config"]) or ["config"]
-    resolved_exts = list(raw_exts)
-    if "config" not in resolved_exts:
-        resolved_exts.insert(0, "config")
-    cfg["extensions"] = resolved_exts
-    cfg["instance_title"] = sys_ws_block.get("instance_title") or settings.get("instance_title", "inSetu Workbench")
-    cfg["instance_emoji"] = sys_ws_block.get("instance_emoji") or settings.get("instance_emoji", "⚙️")
-    cfg["port"] = daemon_data.get("port") or sys_daemon_block.get("port") or settings.get("port", 5005)
-    # Auto-heal blank domain strings ("") on target_repos and sub_buckets so they inherit parent repo domain
-    normalize_repo_domains(cfg.get("target_repos"))
 
 
 @system_bp.on('request_vfs_ignore_dirs')
@@ -296,26 +240,6 @@ def handle_config_pre_save(workspace_id=None, filepath=None, content=None, data=
             save_json_config(cfg_path, cfg, workspace_id)
 
 
-
-class ProtectedChangeConfirmPayload(TypedDict):
-    change_id: str
-    result_hash: str
-
-class ProtectedChangeDiscardPayload(TypedDict):
-    change_id: str
-
-@system_bp.route('protected/pending', methods=['GET'], docstring="[sync] Lists changes to protected files that wait for a person's confirmation, each with the file as it is now and whether it changed since the proposal (S8).")
-def api_protected_pending(ctx):
-    return {"status": "success", "changes": _protected_changes.list_pending()}
-
-@system_bp.route('protected/confirm', methods=['POST'], request_schema=ProtectedChangeConfirmPayload, mcp_expose=False, docstring="[sync] Writes a pending protected change. result_hash must be the hash of the content the person reviewed, and the file must be unchanged since the proposal. Human-only: hidden from MCP and banned in routines (S8).")
-def api_protected_confirm(ctx):
-    data = ctx.payload or {}
-    return _protected_changes.confirm(str(data.get("change_id") or ""), str(data.get("result_hash") or ""))
-
-@system_bp.route('protected/discard', methods=['POST'], request_schema=ProtectedChangeDiscardPayload, mcp_expose=False, docstring="[sync] Drops a pending protected change without writing it. Human-only (S8).")
-def api_protected_discard(ctx):
-    return _protected_changes.discard(str((ctx.payload or {}).get("change_id") or ""))
 
 class DirectivesQueryPayload(TypedDict, total=False):
     repo: str
@@ -448,6 +372,7 @@ class TopologyResponse(TypedDict):
     tab_order: List[str]
     hidden_outputs: List[str]
     config_missing: bool
+    audit_log: Dict[str, Any]  # the boot check of the protected-change audit log (protected_audit.boot_audit_summary)
 @system_bp.route('topology', methods=['GET'], response_schema=TopologyResponse, docstring="Retrieves current workspace bounds, registered repository paths, UI category ordering, and active ports.")
 def api_system_topology(ctx):
     try:
@@ -487,6 +412,7 @@ def api_system_topology(ctx):
                 for name, entry in getattr(_current_app, "_workspace_extensions", {}).items()
             },
             "protected_changes_pending": _protected_changes.count_pending(),
+            "audit_log": _protected_audit.boot_audit_summary(),
         }
     except Exception as e:
         print(f"Topology Route Error: {traceback.format_exc()}")

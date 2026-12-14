@@ -124,6 +124,34 @@ def _seal_of(record: Dict[str, Any], key: bytes) -> str:
     return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def install_key_id(create: bool = True) -> Optional[str]:
+    """A short public fingerprint of this install's key: says which key signed something without revealing the key."""
+    key = _install_key(create)
+    return None if key is None else hmac.new(key, b"insetu install key id", hashlib.sha256).hexdigest()[:16]
+
+
+def ensure_install_key() -> Optional[str]:
+    """Creates the install key if missing, as insetu's own upkeep (origin 'system', whoever's call needs it); returns its
+    key id. The audit log signs every line, and its first line is often a machine's proposal."""
+    with execution_frame(origin="system"):
+        return install_key_id(create=True)
+
+
+def install_mac(body: Dict[str, Any], exclude: str, *, purpose: str, create: bool = True) -> Optional[str]:
+    """
+    HMAC-SHA256 with this install's key over `purpose` and every field of body except `exclude` (the field the MAC goes
+    in). Each kind of record has its own purpose label, so a MAC made for one kind never verifies as another (approval
+    seals use _seal_of, which has none).
+    """
+    if not purpose or "\x00" in purpose:
+        raise ValueError("install_mac needs a purpose label without NUL (NUL separates it from the body).")
+    key = _install_key(create)
+    if key is None:
+        return None
+    canonical = json.dumps({k: v for k, v in body.items() if k != exclude}, sort_keys=True, separators=(",", ":"), default=str)
+    return hmac.new(key, purpose.encode("utf-8") + b"\x00" + canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _seal(record: Dict[str, Any]) -> Dict[str, Any]:
     key = _install_key(create=True)
     if key is None:
