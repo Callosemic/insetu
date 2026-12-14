@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.50.0 (2026-12-13)
+
+### Features
+
+- **protected-changes**: An append-only, signed audit log, protected writes checked by ticket,
+  insetu audit verify and a boot check (#48, #47)
+  ([`7f13e76`](https://github.com/Callosemic/insetu/commit/7f13e769536d516c127230831587dca6d9d3d0f8))
+
+
 ## v0.49.0 (2026-12-12)
 
 ### Features
