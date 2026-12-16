@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.agent.schemas import strip_query_context_directives
 from insetu.core.agent.schemas.diagnostics import TestDiagnosticSchema, parse_junit_xml, parse_test_tail_output
-from insetu.core.agent.schemas.plan import extract_task_manage_directives
+from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.bridge.bridge_vfs import process_sync_transaction
 from insetu.core.bridge.parser import parse_blocks
 import insetu.core.attestations as _attestations

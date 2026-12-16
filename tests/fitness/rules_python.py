@@ -325,7 +325,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/utils_core.py": 1497,  # Dec 8 (was 1495): +1, the repeater secret writer checks write_secret before encrypting (which can create the key); +1, the repeater secret writer holds the vault lock; Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
     "insetu/core/system/system.js": 1439,  # Nov 17 (was 1467): Migrated to AkasaBackendAdapter
-    "insetu/core/gather/engine_gather.py": 1398,  # Nov 15 (was 1430): Extracted heal_missing_ephemeral_quickpack into context_assemble.py
+    "insetu/core/gather/engine_gather.py": 1368,  # Dec 14 (was 1398): Extracted gather_bp & schemas into blueprint.py
     "insetu/core/bridge/bridge.js": 1237,  # Nov 15 (was 1275)
     "insetu/extensions/git/ext_git.js": 1085,  # Dec 12 (was 1270): branch and remote modals and branch card actions to git_branch_ui.js, the Commit & Push window to git_push_view.js
     "insetu/extensions/git/engine_git.py": 723,  # Dec 12 (was 1149): status to repo_status.py, reaching the remote before a pull to remote_sync.py, running git to git_exec.py, diff compilation to diff_compile.py
@@ -422,6 +422,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         self._nested_str_expr_ids = set()
         self._docstring_constant_ids = set()
         self._agent_db_aliases = set()
+        self._uri_class_aliases = {"InSetuURI"}
 
     @staticmethod
     def _is_agent_db_expr(expr: ast.AST) -> bool:
@@ -493,7 +494,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if not text:
             return
         if re.search(
-            r'\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+["`\[]?(?:chat_sessions|chat_messages)\b',
+            r'\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+["`\[]?(?:chat_sessions|chat_messages|session_json_quarantine)\b',
             text,
             re.IGNORECASE,
         ):
@@ -535,7 +536,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if not text:
             return
         if re.search(
-            r'\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+["`\[]?(?:chat_sessions|chat_messages)\b',
+            r'\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+["`\[]?(?:chat_sessions|chat_messages|session_json_quarantine)\b',
             text,
             re.IGNORECASE,
         ):
@@ -945,9 +946,9 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
             self._check_llm_call_origin(node)
-            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_housekeeping.py, session_views.py, and session_ledger.py outside session_transaction()
+            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_housekeeping.py, session_views.py, session_heal.py, session_rewind.py, and session_ledger.py outside session_transaction()
             if (
-                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_housekeeping.py", "session_views.py", "session_ledger.py")
+                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_housekeeping.py", "session_views.py", "session_heal.py", "session_rewind.py", "session_ledger.py")
                 and not (self.filename == "session_ledger.py" and self.current_function_name == "session_transaction")
                 and isinstance(node.func, ast.Attribute)
                 # The ctx.db wrapper's delete/update/insert_or_replace commit internally, so they count as commits.
@@ -975,7 +976,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 )
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value in ("chat_sessions", "chat_messages")
+                and node.args[0].value in ("chat_sessions", "chat_messages", "session_json_quarantine")
             ):
                 report_violation(
                     "SESSION_TABLE_SINGLE_WRITER",
@@ -995,7 +996,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 )
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value in ("chat_sessions", "chat_messages")
+                and node.args[0].value in ("chat_sessions", "chat_messages", "session_json_quarantine")
             ):
                 report_violation(
                     "SESSION_TABLE_SINGLE_READER",
@@ -1216,8 +1217,32 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr == 'from_any':
             report_violation("BANNED_URI_FROM_ANY_COERCION", self.filepath, node.lineno, "InSetuURI.from_any() is banned. All internal paths must be canonical scheme:// URIs passed to InSetuURI(uri).")
         if isinstance(node.func, ast.Attribute) and node.func.attr == 'from_external_input':
-            if self.filename not in ("utils_core.py", "parser.py", "bridge_vfs.py", "bridge_ast.py", "engine_fs.py", "cartographer.py", "engine_mcp.py") and not self.is_test:
-                report_violation("EXTERNAL_URI_COERCION_BOUNDARY_VIOLATION", self.filepath, node.lineno, "InSetuURI.from_external_input() is restricted to external ingress boundaries (parser.py, bridge_vfs.py, bridge_ast.py, engine_fs.py, cartographer.py, engine_mcp.py, utils_core.py). Use strict InSetuURI(uri) internally.")
+            allowed_external_ingress = (
+                "insetu/core/utils_core.py",
+                "insetu/core/bridge/parser.py",
+                "insetu/core/bridge/bridge_vfs.py",
+                "insetu/core/bridge/bridge_ast.py",
+                "insetu/core/fs/engine_fs.py",
+                "insetu/core/cartographer/cartographer.py",
+                "insetu/core/mcp/engine_mcp.py",
+                "insetu/core/agent/schemas/plan.py",
+                "insetu/core/gather/context_assemble.py",
+                "insetu/core/gather/rag_proximity.py",
+            )
+            if not any(self.rel_posix.endswith(p) for p in allowed_external_ingress) and not self.is_test:
+                report_violation("EXTERNAL_URI_COERCION_BOUNDARY_VIOLATION", self.filepath, node.lineno, "InSetuURI.from_external_input() is restricted to authorized external ingress boundary modules. Use strict InSetuURI(uri) internally.")
+        if (
+            not self.is_test
+            and self.filename != "rules_python.py"
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in self._uri_class_aliases
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == "canonicalize"
+        ):
+            self._check_legacy_uri_canonicalize(node.lineno)
         if (
             not self.is_test
             and self.filename != "rag_proximity.py"
@@ -1621,7 +1646,35 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         self.selection_item_vars = prev_sel_vars
         self._agent_db_aliases = prev_db_aliases
 
+    def visit_Assign(self, node):
+        if isinstance(node.value, ast.Name) and node.value.id in self._uri_class_aliases:
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    self._uri_class_aliases.add(tgt.id)
+        self.generic_visit(node)
+
+    def _check_legacy_uri_canonicalize(self, lineno: int) -> None:
+        """LEGACY_URI_CANONICALIZE_BAN: restricts InSetuURI.canonicalize to the 4 readers of pre-A2 stored rows."""
+        if self.is_test or self.filename == "rules_python.py":
+            return
+        legacy_readers = (
+            ("insetu/core/utils_core.py", "extract_manifest_files"),
+            ("insetu/core/agent/working_set.py", "reconcile_working_set_ttl"),
+            ("insetu/core/gather/engine_gather.py", "_canonicalize_manifest_entry"),
+            ("insetu/extensions/favorites/engine_favorites.py", "_ensure_favorites_hydrated"),
+        )
+        if any(self.rel_posix.endswith(p) and self.current_function_name == fn for p, fn in legacy_readers):
+            return
+        report_violation(
+            "LEGACY_URI_CANONICALIZE_BAN",
+            self.filepath,
+            lineno,
+            "InSetuURI.canonicalize() is restricted to legacy pre-A2 row readers. Use normalize_plan_uri() for plan fields, resolve_prompt_uri() for prompt references, InSetuURI.from_external_input() at raw boundaries, or strict InSetuURI() internally.",
+        )
+
     def visit_Attribute(self, node):
+        if node.attr == "canonicalize" and isinstance(node.value, ast.Name) and node.value.id in self._uri_class_aliases:
+            self._check_legacy_uri_canonicalize(node.lineno)
         if isinstance(node.ctx, ast.Store) and node.attr == "_cwd":
             report_violation(
                 "DIRECT_CWD_MUTATION_BAN",
@@ -1660,6 +1713,9 @@ class BackendFitnessVisitor(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node):
         self._check_sqlite_import(node)
+        for alias in node.names:
+            if alias.name == "InSetuURI":
+                self._uri_class_aliases.add(alias.asname or alias.name)
         if not self.is_test and node.module and (node.module == 'kiemma' or node.module.startswith('kiemma.')):
             report_violation(
                 "KIEMMA_IMPORT_ISOLATION",

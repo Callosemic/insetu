@@ -4,6 +4,8 @@ import json
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
+from insetu.core.agent import session_ledger
+from insetu.core.agent.session_json import heal_session_row_in_memory
 from insetu.core.agent.working_set import build_message_receipt
 from insetu.core.gather.rag_proximity import build_context_file_metrics
 from insetu.core.llm.llm_telemetry import resolve_session_budget_state
@@ -30,7 +32,7 @@ def hydrate_session_payload(
                 parsed_ch = json.loads(raw_ch)
                 if isinstance(parsed_ch, dict) and isinstance(parsed_ch.get("__envelope__"), dict):
                     env_snap = parsed_ch["__envelope__"]
-                    for k_env in ("mode", "routine_id", "scope", "command_pill"):
+                    for k_env in ("mode", "routine_id", "scope", "command_pill", "event_kind"):
                         if env_snap.get(k_env):
                             m_dict[k_env] = env_snap[k_env]
             except Exception:
@@ -70,9 +72,10 @@ def hydrate_session_payload(
         if not m.get("receipt"):
             m["receipt"] = build_message_receipt(m.get("role") or "user", m.get("content") or "", m.get("transaction_id"))
         if m.get("role") == "event":
-            grouped = superseded_by_event.get(m["message_id"], [])
-            m["superseded_messages"] = grouped
-            m["superseded_count"] = len(grouped)
+            if m.get("event_kind") != "repair":
+                grouped = superseded_by_event.get(m["message_id"], [])
+                m["superseded_messages"] = grouped
+                m["superseded_count"] = len(grouped)
         else:
             c_idx = conv_idx_by_id.get(m["message_id"], idx_m)
             m["compaction_tier"] = "hot" if c_idx >= max(0, total_conv - 4) else ("warm" if c_idx >= max(0, total_conv - 12) else "cold")
@@ -84,6 +87,8 @@ def hydrate_session_payload(
     active_plan = None
     plan_path, summary = "", ""
 
+    repair_notices: List[str] = []
+
     def _safe_json(raw_str: Any, default_val: Any) -> Any:
         try:
             return json.loads(raw_str) if raw_str else default_val
@@ -91,9 +96,14 @@ def hydrate_session_payload(
             return default_val
 
     if s_row:
-        working_set = _safe_json(s_row.get("working_set_json"), [])
-        token_ledger = _safe_json(s_row.get("token_ledger_json"), token_ledger)
-        compacted_view = _safe_json(s_row.get("compacted_view_json"), compacted_view) or compacted_view
+        healed = heal_session_row_in_memory(s_row, raw_msg_rows or [])
+        working_set = healed["working_set"]
+        token_ledger.update(healed["token_ledger"])
+        compacted_view = healed["compacted_view"]
+        raw_plan = healed["active_plan"]
+        active_plan = raw_plan if (isinstance(raw_plan, dict) and raw_plan.get("tasks")) else None
+        repair_notices = healed["repair_notices"]
+
         raw_cp = _safe_json(s_row.get("checkpoint_json"), None)
         checkpoint = raw_cp if (isinstance(raw_cp, dict) and (raw_cp.get("status") or raw_cp.get("pending_handoff"))) else None
         if checkpoint and isinstance(checkpoint.get("pending_handoff"), dict):
@@ -110,13 +120,11 @@ def hydrate_session_payload(
                             ctx.resolve_path(c_uri, must_exist=True, allow_heal=True)
                             manifest_chunks = ctx.get_manifest_files(c_uri)
                         b[chunks_key] = manifest_chunks or [c_uri]
-        raw_plan = _safe_json(s_row.get("active_plan_json"), None)
-        active_plan = raw_plan if (isinstance(raw_plan, dict) and raw_plan.get("tasks")) else None
         raw_pp = str(s_row.get("active_plan_path") or "").strip()
         plan_path = raw_pp if (raw_pp and ctx.vfs.read(raw_pp) is not None) else ""
         if active_plan and active_plan.get("plan_filepath") and not plan_path and ctx.vfs.read(str(active_plan["plan_filepath"])) is None:
             active_plan["plan_filepath"] = ""
-        summary = s_row.get("summary") or ""
+        summary = "" if "compacted_view_json" in healed["repaired_columns"] else (s_row.get("summary") or "")
 
     ws_repos = {
         InSetuURI(x.get("filepath", "")).repo
@@ -154,8 +162,15 @@ def hydrate_session_payload(
         "messages": messages, "compacted_view": compacted_view, "working_set": working_set,
         "file_token_map": file_token_map, "token_ledger": token_ledger, "checkpoint": checkpoint,
         "active_plan_path": plan_path, "active_plan": active_plan, "summary": summary,
-        "constitution_files": constitution,
+        "constitution_files": constitution, "repair_notices": repair_notices,
     }
+
+
+def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:
+    """Queries chat_sessions and chat_messages via session_ledger and hydrates the read-only session view model."""
+    s_row = session_ledger.get_session_row(ctx, session_id)
+    raw_rows = session_ledger.list_all_session_messages(ctx, session_id)
+    return hydrate_session_payload(ctx, session_id, s_row, raw_rows)
 
 
 def compact_session_history(

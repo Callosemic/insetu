@@ -2,7 +2,26 @@
 
 from typing import Any, Dict, List, Optional
 
+from insetu.core.agent.schemas.plan import normalize_plan_uris
+from insetu.core.agent.step_state import first_open_plan_task
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
+
+
+def mount_run_pins_on_envelope(envelope: Any, run_pins: List[str], active_plan: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Shared working-set helper mounting ctx:// and vfs:// run pins read-only at full lens (unless active step target) across both assembly paths."""
+    pins = normalize_plan_uris(run_pins, strict=False)
+    if not pins or envelope is None:
+        return []
+    envelope.run_pinned_files = list(dict.fromkeys(list(envelope.run_pinned_files or []) + pins))
+    act_t = first_open_plan_task(active_plan if active_plan is not None else getattr(envelope, "active_plan", None))
+    act_target_set = set(normalize_plan_uris((act_t or {}).get("targets"), strict=False))
+    for rp_uri in pins:
+        if rp_uri in act_target_set:
+            envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != rp_uri]
+            envelope.apply_working_set_delta(add=[rp_uri], source="run_pin")
+        else:
+            envelope.add_reference_target(rp_uri, reason="run_pin", lens="full", source="run_pin")
+    return pins
 
 
 def plan_has_open_tasks(plan_obj: Optional[Dict[str, Any]]) -> bool:

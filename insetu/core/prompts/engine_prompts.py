@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import re
 from typing import TypedDict, List, Optional, Dict, Any
+from insetu.core.prompts.prompt_uri import resolve_prompt_uri
 from insetu.core.sdk import InSetuExtension, ExtensionContext, TemplateOverlayVFSDriver
 from insetu.core.topology.engine_topology import build_sys_landmarks_context
 from insetu.core.utils_core import (
@@ -170,7 +171,7 @@ def read_prompt_with_cascade(ctx, uri_str: str, report: Optional[Dict[str, str]]
     """
     if not uri_str:
         return None
-    canon_str = InSetuURI.canonicalize(uri_str, default_prefix="ctx://prompts/")
+    canon_str = resolve_prompt_uri(uri_str)
     u_obj = InSetuURI(canon_str)
     rel_p = (u_obj.path or "").lstrip("/")
 
@@ -235,7 +236,7 @@ def resolve_prompt_text(
     Expands `{{include_prompt: ...}}` macros and interpolates `{{ var | sys.* | default }}`
     against the target repository's `sys.*` landmarks and any caller-supplied `extra_context`.
     """
-    canon_uri = InSetuURI.canonicalize(target_uri, default_prefix="ctx://prompts/") if target_uri else "ctx://prompts/preview.md"
+    canon_uri = resolve_prompt_uri(target_uri, default_uri="ctx://prompts/preview.md")
     content = raw_content if raw_content is not None else read_prompt_with_cascade(ctx, canon_uri)
     if content is None:
         return None
@@ -243,7 +244,7 @@ def resolve_prompt_text(
     yaml_meta, main_body, _ = parse_frontmatter(content)
 
     def _read_included_body(target_req: str) -> Optional[str]:
-        raw_inc = read_prompt_with_cascade(ctx, InSetuURI.canonicalize(target_req, default_prefix="ctx://prompts/"))
+        raw_inc = read_prompt_with_cascade(ctx, resolve_prompt_uri(target_req))
         if raw_inc is None:
             return None
         _, inc_body, _ = parse_frontmatter(raw_inc)
@@ -287,7 +288,10 @@ def api_prompts_resolve(ctx):
     if not filename and live_content is None:
         return {"error": "File required"}, 400
 
-    target_uri = InSetuURI.canonicalize(filename, default_prefix="ctx://prompts/") if filename else "ctx://prompts/preview.md"
+    try:
+        target_uri = resolve_prompt_uri(filename, default_uri="ctx://prompts/preview.md")
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
     resolved_content = resolve_prompt_text(
         ctx,
         target_uri=target_uri,

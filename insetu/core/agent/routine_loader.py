@@ -1,72 +1,25 @@
-"""Declarative Markdown-as-Code (.md) and YAML (.yaml) routine loader, serializer, and validator (God-Objects Wave 3.2)."""
+"""Workspace routine discovery, 3-tier override cascade loader, prompt resolution, and CRUD persistence."""
 
-import ast
-import copy
 from datetime import datetime
-import functools
+import hashlib
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from insetu.core.agent.expressions import normalize_condition_expr as _default_normalize_cond_expr
-from insetu.core.languages import get_language_provider
+from insetu.core.agent.routine_grammar import (
+    find_non_canonical_routine_uris as _find_non_canonical_routine_uris,
+    parse_routine_content as _parse_routine_content,
+    response_path_error as _response_path_error,
+    serialize_routine_to_markdown as _serialize_routine_to_markdown,
+    validate_routine_definition as _validate_routine_definition,
+)
 from insetu.core.prompts.engine_prompts import require_prompt_text, resolve_prompt_text
-from insetu.core.sdk import CycleError, TemplateOverlayVFSDriver, extract_template_variables, resolve_dag_wavefronts, slugify
-from insetu.core.utils_core import InSetuURI, get_sister_repos, load_yaml_string, parse_frontmatter, update_frontmatter
+from insetu.core.prompts.prompt_uri import resolve_prompt_uri
+from insetu.core.sdk import TemplateOverlayVFSDriver, resolve_dag_wavefronts, slugify
+from insetu.core.utils_core import InSetuURI
 
 _ROUTINES_DRIVER = TemplateOverlayVFSDriver(module_subdir="routines")
-RESERVED_ROUTINE_NODE_IDS = frozenset({"sys", "global", "inputs", "nodes", "loop", "holding", "trace", "_ctx"})
 
-ROUTINE_RESPONSE_DOCUMENT_EXTENSIONS = frozenset({
-    ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".csv",
-})
-
-
-def is_prose_document_uri(uri_or_path: str) -> bool:
-    """Returns True when a URI or path represents prose documentation, plans, or notes rather than executable source code."""
-    clean = str(uri_or_path or "").strip().split("#", 1)[0].strip()
-    if not clean:
-        return False
-    provider = get_language_provider(clean)
-    if provider is not None:
-        return not getattr(provider, "indexes_code_symbols", True)
-    return Path(clean).suffix.lower() in (".md", ".markdown", ".txt", ".rst", ".adoc")
-
-def compile_node_wavefronts(nodes: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-    """Compiles routine nodes into level-order topological wavefronts via Ring 0 resolve_dag_wavefronts."""
-    valid_nodes = []
-    for idx, n in enumerate(nodes or []):
-        if not isinstance(n, dict) or not n.get("id"):
-            continue
-        nc = dict(n)
-        parents = nc.get("parents") or nc.get("depends_on") or []
-        if isinstance(parents, str):
-            parents = [p.strip() for p in parents.split(",") if p.strip()]
-        nc["parents"] = [str(p).strip() for p in parents if str(p).strip()]
-        nc.setdefault("order", (idx + 1) * 10)
-        valid_nodes.append(nc)
-    if not valid_nodes:
-        return []
-    return resolve_dag_wavefronts(valid_nodes, id_key="id", parents_key="parents", order_key="order")
-
-def response_path_error(response_path: Any) -> Optional[str]:
-    """Returns an error message when a routine's response_path does not target a document file, else None."""
-    if not response_path:
-        return None
-    if not isinstance(response_path, str):
-        return "Routine response_path must be a string URI."
-    try:
-        target_name = InSetuURI(InSetuURI.canonicalize(response_path.replace("{date}", "date"))).basename
-    except (ValueError, TypeError):
-        return f"Routine response_path '{response_path}' is not a valid URI."
-    suffix = Path(target_name).suffix.lower()
-    if suffix not in ROUTINE_RESPONSE_DOCUMENT_EXTENSIONS:
-        allowed = ", ".join(sorted(ROUTINE_RESPONSE_DOCUMENT_EXTENSIONS))
-        return (
-            f"Routine response_path '{response_path}' must target a document ({allowed}). "
-            "Code changes must go through bridge.sync so they are validated and recorded."
-        )
-    return None
 
 def persist_routine_response(ctx, routine: Dict[str, Any], response_text: str) -> Optional[str]:
     """
@@ -76,111 +29,16 @@ def persist_routine_response(ctx, routine: Dict[str, Any], response_text: str) -
     resp_path_tpl = routine.get("response_path")
     if not (resp_path_tpl and response_text and isinstance(resp_path_tpl, str)):
         return None
-    err = response_path_error(resp_path_tpl)
+    err = _response_path_error(resp_path_tpl)
     if err:
         raise PermissionError(err)
     date_str = datetime.now().strftime("%Y-%m-%d")
-    resolved_resp_uri = InSetuURI.canonicalize(resp_path_tpl.replace("{date}", date_str))
+    resolved_resp_uri = str(InSetuURI(resp_path_tpl.replace("{date}", date_str)))
     save_meta: Dict[str, Any] = {"original_response_path": resp_path_tpl}
     if routine.get("archive_path"):
         save_meta["archive_path"] = routine["archive_path"]
     ctx.vfs.save(resolved_resp_uri, response_text, data=save_meta)
     return resolved_resp_uri
-
-def validate_routine_definition(
-    routine_dict: Dict[str, Any],
-    normalize_cond_fn: Optional[Callable[[str, Optional[Dict[str, Any]]], Tuple[str, Dict[str, Any]]]] = None,
-) -> Tuple[bool, str, List[List[str]]]:
-    """
-    Validates a parsed routine definition dictionary:
-    1. Verifies slug-safe 'id' and non-empty 'nodes' list.
-    2. Compiles topological wavefronts via Ring 0 resolve_dag_wavefronts (rejecting unknown parents or cycles).
-    3. Validates every node's 'when'/'condition' and 'until' expression via ast.parse(..., mode='eval').
-    Returns (is_valid, error_message, wavefront_id_groups).
-    """
-    if not isinstance(routine_dict, dict):
-        return False, "Routine definition must be a dictionary.", []
-    rid = str(routine_dict.get("id") or "").strip()
-    if not rid or not re.match(r'^[a-zA-Z0-9_-]+$', rid):
-        return False, f"Invalid or missing routine id '{rid}'.", []
-    response_err = response_path_error(routine_dict.get("response_path"))
-    if response_err:
-        return False, response_err, []
-    nodes = routine_dict.get("nodes")
-    if not isinstance(nodes, list) or len(nodes) == 0:
-        if routine_dict.get("includes") or routine_dict.get("include_prompt"):
-            return True, "", []
-        return False, f"Routine '{rid}' must define a non-empty 'nodes' list.", []
-
-    cond_normalizer = normalize_cond_fn or _default_normalize_cond_expr
-
-    def _validate_expr_syntax(expr_str: Optional[str], label: str) -> Optional[str]:
-        if not expr_str or not str(expr_str).strip():
-            return None
-        s_expr, _ = cond_normalizer(str(expr_str).strip(), None)
-        try:
-            ast.parse(s_expr, mode="eval")
-            return None
-        except SyntaxError as se:
-            return f"Invalid {label} expression '{expr_str}': {se.msg}"
-
-    try:
-        waves = compile_node_wavefronts(nodes)
-        wave_ids = [[n["id"] for n in w] for w in waves]
-    except (CycleError, ValueError) as e:
-        return False, f"DAG Topology Error in routine '{rid}': {e}", []
-
-    for n in nodes:
-        if not isinstance(n, dict):
-            continue
-        nid = str(n.get("id", "unknown")).strip()
-        if nid in RESERVED_ROUTINE_NODE_IDS:
-            return False, f"Node id '{nid}' in routine '{rid}' is a reserved envelope namespace key.", []
-        if str(n.get("type", "llm")).lower() == "llm":
-            from insetu.core.agent.step_state import (
-                EPISTEMIC_MODES as _EPISTEMIC_MODES,
-                required_modes_for_routine as _req_modes,
-                validate_tier_name as _val_tier,
-            )
-            if n.get("tier") and "{{" not in str(n.get("tier")):
-                try:
-                    _val_tier(n.get("tier"))
-                except ValueError as te:
-                    return False, f"Invalid tier on node '{nid}' in routine '{rid}': {te}", []
-            m_prompts = n.get("mode_prompts")
-            if isinstance(m_prompts, dict) and m_prompts:
-                invalid_m = [str(m) for m in m_prompts if str(m).strip().lower() not in _EPISTEMIC_MODES]
-                if invalid_m:
-                    return False, f"Node '{nid}' in routine '{rid}' has unknown mode prompt section(s): {', '.join(invalid_m)}.", []
-                if not str(n.get("prompt") or n.get("prompt_uri") or routine_dict.get("include_prompt") or "").strip():
-                    missing_m = [m for m in _req_modes(routine_dict) if not str(m_prompts.get(m) or "").strip()]
-                    if missing_m:
-                        return False, f"Node '{nid}' in routine '{rid}' is missing mode prompt section(s): {', '.join(missing_m)}.", []
-        for cond_key in ("when", "condition", "until"):
-            err = _validate_expr_syntax(n.get(cond_key), f"node '{nid}' {cond_key}")
-            if err:
-                return False, err, []
-        if str(n.get("type") or "").lower() == "loop":
-            body_nodes = n.get("body") or n.get("nodes") or []
-            if isinstance(body_nodes, list) and body_nodes:
-                try:
-                    compile_node_wavefronts(body_nodes)
-                except (CycleError, ValueError) as e:
-                    return False, f"DAG Topology Error in loop '{nid}': {e}", []
-                for bn in body_nodes:
-                    if isinstance(bn, dict):
-                        if str(bn.get("type", "llm")).lower() == "llm" and bn.get("tier") and "{{" not in str(bn.get("tier")):
-                            from insetu.core.agent.step_state import validate_tier_name as _val_tier
-                            try:
-                                _val_tier(bn.get("tier"))
-                            except ValueError as te:
-                                return False, f"Invalid tier on loop node '{bn.get('id')}' in routine '{rid}': {te}", []
-                        for ck in ("when", "condition", "until"):
-                            err = _validate_expr_syntax(bn.get(ck), f"loop node '{bn.get('id')}' {ck}")
-                            if err:
-                                return False, err, []
-
-    return True, "", wave_ids
 
 
 def resolve_raw_node_prompt(
@@ -201,7 +59,7 @@ def resolve_raw_node_prompt(
         raw_p = ""
     p_uri = str(node.get("prompt_uri") or routine.get("include_prompt") or "").strip()
     if p_uri:
-        p_uri = InSetuURI.canonicalize(p_uri, default_prefix="ctx://prompts/")
+        p_uri = resolve_prompt_uri(p_uri)
     if not raw_p and not p_uri and isinstance(mode_prompts, dict) and mode_prompts:
         nid = node.get("id", "unknown") if isinstance(node, dict) else "unknown"
         rid = routine.get("id", "unknown") if isinstance(routine, dict) else "unknown"
@@ -214,214 +72,6 @@ def resolve_raw_node_prompt(
     if p_uri:
         return require_prompt_text(resolve_prompt_text(ctx, target_uri=p_uri, interpolate_vars=False), p_uri, routine.get("id"))
     return ""
-
-
-def _extract_markdown_node_sections(body_text: str) -> Dict[str, str]:
-    """Splits a Markdown-as-Code routine body by top-level `## <node_id>` headings, ignoring empty `---` artifacts and preserving unheaded bodies under 'execute_prompt'."""
-    if not body_text or not body_text.strip():
-        return {}
-    cleaned_body = re.sub(r'^(?:\s*---\s*\n)+', '', body_text.replace("\r\n", "\n")).strip()
-    if not cleaned_body:
-        return {}
-    sections: Dict[str, List[str]] = {}
-    preamble_lines: List[str] = []
-    current_node_id: Optional[str] = None
-    heading_re = re.compile(r'^##\s+([a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)?)\s*(?:<!--.*?-->)?\s*$')
-    for line in cleaned_body.split("\n"):
-        m = heading_re.match(line.strip())
-        if m:
-            current_node_id = m.group(1).strip()
-            sections.setdefault(current_node_id, [])
-        elif current_node_id is not None:
-            sections[current_node_id].append(line)
-        else:
-            preamble_lines.append(line)
-    if not sections and preamble_lines:
-        clean_preamble = "\n".join(preamble_lines).strip()
-        if clean_preamble:
-            return {"execute_prompt": clean_preamble}
-    return {nid: "\n".join(lines).strip() for nid, lines in sections.items()}
-
-def parse_routine_content(raw_text: str, fallback_id: str = "routine", is_markdown: bool = True) -> Dict[str, Any]:
-    """
-    Parses either a Markdown-as-Code (.md) routine (YAML frontmatter + ## <node_id> sections)
-    or a YAML (.yaml/.yml) routine into a normalized definition dict with compiled wavefronts.
-    The result depends only on the arguments, so each distinct text is parsed once; callers get their own copy.
-    """
-    return copy.deepcopy(_parse_routine_text(raw_text or "", str(fallback_id), bool(is_markdown)))
-
-@functools.lru_cache(maxsize=512)
-def _parse_routine_text(raw_text: str, fallback_id: str, is_markdown: bool) -> Dict[str, Any]:
-    if not raw_text or not raw_text.strip():
-        raise ValueError(f"Routine '{fallback_id}' is empty.")
-
-    section_prompts: Dict[str, str] = {}
-    if is_markdown or raw_text.lstrip().startswith("---"):
-        yaml_meta, body, fm_match = parse_frontmatter(raw_text)
-        if fm_match and isinstance(yaml_meta, dict):
-            defn = dict(yaml_meta)
-            section_prompts = _extract_markdown_node_sections(body)
-        else:
-            parsed_yaml = load_yaml_string(raw_text)
-            defn = dict(parsed_yaml) if isinstance(parsed_yaml, dict) else {}
-    else:
-        parsed_yaml = load_yaml_string(raw_text)
-        defn = dict(parsed_yaml) if isinstance(parsed_yaml, dict) else {}
-
-    rid = str(defn.get("id") or fallback_id).strip()
-    defn["id"] = rid
-    title_val = defn.get("title") or defn.get("name") or rid.replace("_", " ").title()
-    defn["title"] = str(title_val)
-    defn["name"] = str(defn.get("name") or title_val)
-    defn["domain"] = str(defn.get("domain") or "Routines")
-    defn["description"] = str(defn.get("description") or "")
-    slash_cmd = defn.get("slash_command")
-    defn["slash_command"] = str(slash_cmd) if slash_cmd else f"/{rid}"
-    for arr_key in ("includes", "show_if_exists", "show_if_missing"):
-        val = defn.get(arr_key)
-        if isinstance(val, list):
-            defn[arr_key] = [InSetuURI.canonicalize(str(x)) for x in val if str(x).strip()]
-        elif isinstance(val, str) and val.strip():
-            defn[arr_key] = [InSetuURI.canonicalize(val.strip())]
-        else:
-            defn[arr_key] = []
-
-    if defn.get("include_prompt") and isinstance(defn["include_prompt"], str):
-        defn["include_prompt"] = InSetuURI.canonicalize(defn["include_prompt"], default_prefix="ctx://prompts/")
-
-    raw_nodes = defn.get("nodes")
-    nodes: List[Dict[str, Any]] = []
-    if isinstance(raw_nodes, list) and raw_nodes:
-        for idx, n in enumerate(raw_nodes):
-            if not isinstance(n, dict) or not n.get("id"):
-                continue
-            node_copy = dict(n)
-            nid = str(node_copy["id"]).strip()
-            node_copy["id"] = nid
-            parents = node_copy.get("parents") or node_copy.get("depends_on") or []
-            if isinstance(parents, str):
-                parents = [p.strip() for p in parents.split(",") if p.strip()]
-            node_copy["parents"] = [str(p).strip() for p in parents if str(p).strip()]
-            node_copy.setdefault("order", (idx + 1) * 10)
-            if node_copy.get("prompt_uri") and isinstance(node_copy["prompt_uri"], str):
-                node_copy["prompt_uri"] = InSetuURI.canonicalize(node_copy["prompt_uri"], default_prefix="ctx://prompts/")
-            mode_prefix = f"{nid}:"
-            mode_sections = {
-                k[len(mode_prefix):].strip().lower(): v
-                for k, v in section_prompts.items()
-                if k.startswith(mode_prefix) and v
-            }
-            if mode_sections:
-                node_copy["mode_prompts"] = mode_sections
-            if nid in section_prompts and section_prompts[nid]:
-                node_copy["prompt"] = section_prompts[nid]
-            elif (
-                idx == 0
-                and str(node_copy.get("type", "llm")).lower() == "llm"
-                and not node_copy.get("prompt")
-                and not node_copy.get("prompt_uri")
-            ):
-                if "execute_prompt" in section_prompts and len(section_prompts) == 1:
-                    node_copy["prompt"] = section_prompts["execute_prompt"]
-                elif defn.get("include_prompt"):
-                    node_copy["prompt_uri"] = str(defn["include_prompt"])
-            if str(node_copy.get("type") or "").lower() == "loop":
-                raw_body = node_copy.get("body") or node_copy.get("nodes") or []
-                if isinstance(raw_body, list):
-                    hydrated_body = []
-                    for b_idx, bn in enumerate(raw_body):
-                        if not isinstance(bn, dict) or not bn.get("id"):
-                            continue
-                        bn_copy = dict(bn)
-                        bn_id = str(bn_copy["id"]).strip()
-                        bn_copy["id"] = bn_id
-                        b_parents = bn_copy.get("parents") or bn_copy.get("depends_on") or []
-                        if isinstance(b_parents, str):
-                            b_parents = [p.strip() for p in b_parents.split(",") if p.strip()]
-                        bn_copy["parents"] = [str(p).strip() for p in b_parents if str(p).strip()]
-                        bn_copy.setdefault("order", (b_idx + 1) * 10)
-                        if bn_id in section_prompts and section_prompts[bn_id]:
-                            bn_copy["prompt"] = section_prompts[bn_id]
-                        hydrated_body.append(bn_copy)
-                    node_copy["body"] = hydrated_body
-            nodes.append(node_copy)
-    elif defn.get("include_prompt") or section_prompts or defn.get("includes"):
-        first_section_id = next(iter(section_prompts.keys()), "execute_prompt")
-        single_node: Dict[str, Any] = {
-            "id": first_section_id,
-            "type": "llm",
-            "tier": str(defn.get("tier") or "standard"),
-            "parents": [],
-            "order": 10,
-        }
-        if defn.get("include_prompt"):
-            single_node["prompt_uri"] = str(defn["include_prompt"])
-        if first_section_id in section_prompts:
-            single_node["prompt"] = section_prompts[first_section_id]
-        nodes.append(single_node)
-
-    defn["nodes"] = nodes
-    if nodes:
-        try:
-            waves = resolve_dag_wavefronts(nodes, id_key="id", parents_key="parents", order_key="order")
-            defn["wavefronts"] = [[n["id"] for n in w] for w in waves]
-        except (CycleError, ValueError):
-            defn["wavefronts"] = [[n["id"]] for n in nodes]
-    else:
-        defn["wavefronts"] = []
-    var_sources = [raw_text]
-    for n in nodes:
-        if isinstance(n.get("prompt"), str):
-            var_sources.append(n["prompt"])
-    defn["variables"] = extract_template_variables("\n".join(var_sources))
-    return defn
-
-def serialize_routine_to_markdown(defn: Dict[str, Any]) -> str:
-    """Serializes a routine definition dict into Markdown-as-Code (YAML frontmatter + ## <node_id> sections)."""
-    rid = str(defn.get("id") or slugify(defn.get("title") or defn.get("name") or "routine") or "routine")
-    title = str(defn.get("title") or defn.get("name") or rid)
-    fm_data: Dict[str, Any] = {
-        "id": rid,
-        "title": title,
-        "domain": str(defn.get("domain") or "Routines"),
-        "description": str(defn.get("description") or ""),
-        "slash_command": str(defn.get("slash_command") or f"/{rid}"),
-    }
-    for opt_key in ("scopes", "includes", "show_if_exists", "show_if_missing", "include_prompt", "response_path", "archive_path", "mcp_expose", "transport", "intent_key", "intent_description", "modes", "default_mode", "default_epistemic_mode", "mode_sections", "output"):
-        if opt_key in defn and defn[opt_key] not in (None, [], ""):
-            fm_data[opt_key] = defn[opt_key]
-
-    nodes_list = defn.get("nodes") or []
-    clean_nodes = []
-    body_sections = []
-    for n in nodes_list:
-        if not isinstance(n, dict) or not n.get("id"):
-            continue
-        n_copy = dict(n)
-        prompt_body = str(n_copy.pop("prompt", "") or "").strip()
-        mode_prompts = n_copy.pop("mode_prompts", None)
-        if str(n_copy.get("type") or "").lower() == "loop" and isinstance(n_copy.get("body"), list):
-            clean_body = []
-            for bn in n_copy["body"]:
-                if not isinstance(bn, dict) or not bn.get("id"):
-                    continue
-                bn_copy = dict(bn)
-                b_prompt = str(bn_copy.pop("prompt", "") or "").strip()
-                clean_body.append(bn_copy)
-                if b_prompt:
-                    body_sections.append(f"## {bn_copy['id']}\n{b_prompt}")
-            n_copy["body"] = clean_body
-        clean_nodes.append(n_copy)
-        if prompt_body:
-            body_sections.append(f"## {n_copy['id']}\n{prompt_body}")
-        if isinstance(mode_prompts, dict):
-            for m_key, m_body in mode_prompts.items():
-                if str(m_body or "").strip():
-                    body_sections.append(f"## {n_copy['id']}:{m_key}\n{str(m_body).strip()}")
-    if clean_nodes:
-        fm_data["nodes"] = clean_nodes
-    body_str = "\n\n".join(body_sections)
-    return update_frontmatter(body_str, fm_data)
 
 def _format_routine_summary(rid: str, loaded: Dict[str, Any]) -> Dict[str, Any]:
     modes_dict = loaded.get("modes") or {}
@@ -460,6 +110,7 @@ def _format_routine_summary(rid: str, loaded: Dict[str, Any]) -> Dict[str, Any]:
         "filepath": loaded.get("filepath") or f"ctx://routines/.templates/agent/{rid}.md",
         "source": loaded.get("source") or "builtin", "has_override": bool(loaded.get("has_override", False)),
         "is_shared": bool(loaded.get("is_shared", False)), "source_workspace": loaded.get("source_workspace"),
+        "refused": bool(loaded.get("refused", False)),
     }
 
 def _iter_module_routine_files(ctx) -> List[Tuple[str, str, Path]]:
@@ -506,7 +157,7 @@ def list_available_routines(ctx=None) -> List[Dict[str, Any]]:
             raw = _read_routine_uri_or_path(ctx, tpl_uri, fpath)
             if not raw:
                 continue
-            parsed = parse_routine_content(raw, fallback_id=stem, is_markdown=(fpath.suffix.lower() == ".md"))
+            parsed = _parse_routine_content(raw, fallback_id=stem, is_markdown=(fpath.suffix.lower() == ".md"), strict_uris=False)
             rid = parsed["id"]
             parsed["source"] = "builtin"
             parsed["module"] = mod_name
@@ -527,7 +178,7 @@ def list_available_routines(ctx=None) -> List[Dict[str, Any]]:
                         raw = _read_routine_uri_or_path(ctx, user_uri, p)
                         if not raw:
                             continue
-                        parsed = parse_routine_content(raw, fallback_id=p.stem, is_markdown=(p.suffix.lower() == ".md"))
+                        parsed = _parse_routine_content(raw, fallback_id=p.stem, is_markdown=(p.suffix.lower() == ".md"), strict_uris=False)
                         rid = parsed["id"]
                         parsed["has_override"] = rid in routines_map
                         parsed["source"] = "user_template"
@@ -549,7 +200,7 @@ def list_available_routines(ctx=None) -> List[Dict[str, Any]]:
                     continue
                 fname = InSetuURI(ws_uri).basename
                 stem = Path(fname).stem
-                parsed = parse_routine_content(raw, fallback_id=stem, is_markdown=fname.lower().endswith(".md"))
+                parsed = _parse_routine_content(raw, fallback_id=stem, is_markdown=fname.lower().endswith(".md"), strict_uris=False)
                 rid = parsed["id"]
                 parsed["has_override"] = rid in routines_map
                 parsed["source"] = "workspace"
@@ -569,7 +220,7 @@ def list_available_routines(ctx=None) -> List[Dict[str, Any]]:
                         raw = _read_routine_uri_or_path(ctx, ws_uri, fpath)
                         if not raw:
                             continue
-                        parsed = parse_routine_content(raw, fallback_id=fpath.stem, is_markdown=(fpath.suffix.lower() == ".md"))
+                        parsed = _parse_routine_content(raw, fallback_id=fpath.stem, is_markdown=(fpath.suffix.lower() == ".md"), strict_uris=False)
                         rid = parsed["id"]
                         if rid in routines_map and routines_map[rid].get("source") == "workspace":
                             continue
@@ -587,7 +238,7 @@ def list_available_routines(ctx=None) -> List[Dict[str, Any]]:
                     if not raw:
                         continue
                     try:
-                        parsed = parse_routine_content(raw, fallback_id=Path(ws_uri).stem, is_markdown=ws_uri.endswith(".md"))
+                        parsed = _parse_routine_content(raw, fallback_id=Path(ws_uri).stem, is_markdown=ws_uri.endswith(".md"), strict_uris=False)
                         rid = f"{target_ws}__{parsed['id']}"
                         parsed["id"] = rid
                         parsed["title"] = f"[🌐 {target_ws}] {parsed.get('title') or rid}"
@@ -634,7 +285,7 @@ def load_routine_definition(ctx, routine_id: str = "workspace_turn") -> Dict[str
     if ctx is not None and raw_input.startswith(("ctx://", "ws://", "vfs://")):
         raw_content = ctx.vfs.read(raw_input)
         if raw_content:
-            parsed = parse_routine_content(raw_content, fallback_id=Path(raw_input).stem, is_markdown=raw_input.endswith(".md"))
+            parsed = _parse_routine_content(raw_content, fallback_id=Path(raw_input).stem, is_markdown=raw_input.endswith(".md"))
             parsed["filepath"] = raw_input
             return parsed
 
@@ -646,7 +297,7 @@ def load_routine_definition(ctx, routine_id: str = "workspace_turn") -> Dict[str
             ws_uri = f"ctx://routines/{clean_id}{ext}"
             raw_ws = ctx.vfs.read(ws_uri)
             if raw_ws:
-                parsed = parse_routine_content(raw_ws, fallback_id=clean_id, is_markdown=(ext == ".md"))
+                parsed = _parse_routine_content(raw_ws, fallback_id=clean_id, is_markdown=(ext == ".md"))
                 parsed["filepath"] = ws_uri
                 parsed["source"] = "workspace"
                 return parsed
@@ -654,7 +305,7 @@ def load_routine_definition(ctx, routine_id: str = "workspace_turn") -> Dict[str
             if legacy_path.exists():
                 raw_leg = ctx.vfs.read(legacy_path.as_posix(), is_absolute_artifact=True)
                 if raw_leg:
-                    parsed = parse_routine_content(raw_leg, fallback_id=clean_id, is_markdown=(ext == ".md"))
+                    parsed = _parse_routine_content(raw_leg, fallback_id=clean_id, is_markdown=(ext == ".md"))
                     parsed["filepath"] = f"ctx://routines/{clean_id}{ext}"
                     parsed["source"] = "workspace"
                     return parsed
@@ -662,7 +313,7 @@ def load_routine_definition(ctx, routine_id: str = "workspace_turn") -> Dict[str
             user_uri = f"ctx://routines/.templates/user/{clean_id}{ext}"
             raw_user = ctx.vfs.read(user_uri)
             if raw_user:
-                parsed = parse_routine_content(raw_user, fallback_id=clean_id, is_markdown=(ext == ".md"))
+                parsed = _parse_routine_content(raw_user, fallback_id=clean_id, is_markdown=(ext == ".md"))
                 parsed["filepath"] = user_uri
                 parsed["source"] = "user_template"
                 return parsed
@@ -673,7 +324,7 @@ def load_routine_definition(ctx, routine_id: str = "workspace_turn") -> Dict[str
             raw = _read_routine_uri_or_path(ctx, tpl_uri, fpath)
             if not raw:
                 continue
-            parsed = parse_routine_content(raw, fallback_id=clean_id, is_markdown=(fpath.suffix.lower() == ".md"))
+            parsed = _parse_routine_content(raw, fallback_id=clean_id, is_markdown=(fpath.suffix.lower() == ".md"))
             parsed["filepath"] = tpl_uri
             parsed["source"] = "builtin"
             parsed["module"] = mod_name
@@ -695,24 +346,24 @@ def save_routine_definition_payload(ctx, raw_payload: Dict[str, Any]) -> Tuple[D
 
     try:
         if raw_content and isinstance(raw_content, str) and raw_content.strip():
-            parsed = parse_routine_content(raw_content, fallback_id=data.get("id") or "routine", is_markdown=True)
+            parsed = _parse_routine_content(raw_content, fallback_id=data.get("id") or "routine", is_markdown=True)
             rid = slugify(data.get("id") or parsed.get("id") or parsed.get("title") or "routine")
             parsed["id"] = rid
-            is_valid, err_msg, wave_ids = validate_routine_definition(parsed)
+            is_valid, err_msg, wave_ids = _validate_routine_definition(parsed)
             if not is_valid:
                 return {"error": err_msg}, 422
             parsed["wavefronts"] = wave_ids
-            md_content = raw_content if raw_content.lstrip().startswith("---") else serialize_routine_to_markdown(parsed)
+            md_content = raw_content if raw_content.lstrip().startswith("---") else _serialize_routine_to_markdown(parsed)
         else:
             rid = slugify(data.get("id") or data.get("title") or data.get("name") or "routine")
             if not rid:
                 return {"error": "Routine id or title is required."}, 400
             data["id"] = rid
-            is_valid, err_msg, wave_ids = validate_routine_definition(data)
+            is_valid, err_msg, wave_ids = _validate_routine_definition(data)
             if not is_valid:
                 return {"error": err_msg}, 422
-            md_content = serialize_routine_to_markdown(data)
-            parsed = parse_routine_content(md_content, fallback_id=rid, is_markdown=True)
+            md_content = _serialize_routine_to_markdown(data)
+            parsed = _parse_routine_content(md_content, fallback_id=rid, is_markdown=True)
             parsed["wavefronts"] = wave_ids
     except Exception as val_err:
         return {"error": str(val_err)}, 422
@@ -769,3 +420,127 @@ def delete_routine_override_payload(ctx, raw_payload: Dict[str, Any]) -> Dict[st
         "routines": list_available_routines(ctx),
         "job_id": None,
     }
+
+
+def approve_routine_uri_fix_payload(ctx, raw_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """Applies a human-approved non-canonical URI fix to a routine file through bridge.sync after verifying file hash."""
+    data = raw_payload or {}
+    raw_filepath = str(data.get("filepath") or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_filepath):
+        return {"error": "Routine filepath must not contain control characters."}, 400
+    filepath = raw_filepath.strip()
+    raw_uri = str(data.get("raw_uri") or "").strip()
+    proposed_fix = str(data.get("proposed_fix") or "").strip()
+    expected_hash = str(data.get("expected_hash") or "").strip()
+
+    if not filepath or not raw_uri or not proposed_fix or not expected_hash:
+        return {"error": "filepath, raw_uri, proposed_fix, and expected_hash are required."}, 400
+    if not filepath.startswith("ctx://routines/") or InSetuURI(filepath).is_readonly_template:
+        return {"error": f"Routine '{filepath}' is not an editable workspace or user routine."}, 400
+    if "\n" in proposed_fix or "\r" in proposed_fix or "\n" in raw_uri or "\r" in raw_uri or "://" not in proposed_fix:
+        return {"error": f"proposed_fix '{proposed_fix}' must be a single-line canonical URI."}, 400
+    p_scheme, p_rest = proposed_fix.split("://", 1)
+    p_segs = [s for s in p_rest.split("/") if s]
+    if p_scheme.lower() not in ("ctx", "vfs", "ws") or not p_segs or ".." in p_segs:
+        return {"error": f"proposed_fix '{proposed_fix}' is not a valid canonical URI."}, 400
+
+    current_content = ctx.vfs.read(filepath)
+    if current_content is None:
+        return {"error": f"Routine '{filepath}' not found."}, 404
+    actual_hash = hashlib.sha256(current_content.encode("utf-8")).hexdigest()
+    if actual_hash != expected_hash:
+        return {"error": "Routine file changed since the fix was proposed; refresh and review again."}, 409
+
+    field_name = str(data.get("field") or "").strip()
+    if field_name not in ("includes", "show_if_exists", "show_if_missing", "response_path"):
+        return {"error": f"Unsupported frontmatter field '{field_name}'."}, 400
+
+    is_md = filepath.lower().endswith(".md")
+    try:
+        parsed_cur = _parse_routine_content(current_content, fallback_id=Path(filepath).stem, is_markdown=is_md, strict_uris=False)
+    except Exception as exc:
+        return {"error": f"Routine '{filepath}' could not be parsed: {exc}"}, 400
+    matching_findings = [
+        (fld, rv, sug)
+        for fld, rv, sug in _find_non_canonical_routine_uris(parsed_cur)
+        if fld == field_name and rv == raw_uri
+    ]
+    if not matching_findings:
+        return {"error": f"URI '{raw_uri}' not found under frontmatter field '{field_name}' in '{filepath}'."}, 404
+    if not any(sug == proposed_fix for _, _, sug in matching_findings):
+        return {"error": f"proposed_fix '{proposed_fix}' does not match the recomputed proposal for '{raw_uri}'."}, 400
+
+    lines = current_content.splitlines()
+    if is_md:
+        fm_start = next((i for i, ln in enumerate(lines) if ln.strip() == "---"), -1)
+        fm_end = next((i for i in range(fm_start + 1, len(lines)) if lines[i].strip() == "---"), -1) if fm_start != -1 else -1
+        if fm_start == -1 or fm_end == -1:
+            return {"error": f"Routine '{filepath}' has no YAML frontmatter."}, 404
+        scan_range = range(fm_start + 1, fm_end)
+    else:
+        scan_range = range(0, len(lines))
+
+    esc_uri = re.escape(raw_uri)
+    scalar_re = re.compile(rf"^({re.escape(field_name)}\s*:\s*)(['\"]?){esc_uri}\2(\s*(?:#.*)?)$")
+    flow_re = re.compile(rf"([\[,]\s*)(['\"]?){esc_uri}\2(\s*[,\]])")
+    item_re = re.compile(rf"^(\s*-\s+)(['\"]?){esc_uri}\2(\s*(?:#.*)?)$")
+    field_re = re.compile(rf"^{re.escape(field_name)}\s*:")
+
+    match_idx = -1
+    replaced_line = ""
+    in_field = False
+    for i in scan_range:
+        ln = lines[i]
+        if field_re.match(ln):
+            in_field = True
+            m_scalar = scalar_re.match(ln)
+            if m_scalar:
+                match_idx = i
+                replaced_line = f"{m_scalar.group(1)}{m_scalar.group(2)}{proposed_fix}{m_scalar.group(2)}{m_scalar.group(3)}"
+                break
+            key_part, sep, val_part = ln.partition(":")
+            m_flow = flow_re.search(val_part)
+            if m_flow:
+                match_idx = i
+                new_val = val_part[:m_flow.start()] + f"{m_flow.group(1)}{m_flow.group(2)}{proposed_fix}{m_flow.group(2)}{m_flow.group(3)}" + val_part[m_flow.end():]
+                replaced_line = f"{key_part}{sep}{new_val}"
+                break
+            continue
+        if in_field:
+            if ln.strip() and not ln[0].isspace():
+                in_field = False
+                continue
+            m_item = item_re.match(ln)
+            if m_item:
+                match_idx = i
+                replaced_line = f"{m_item.group(1)}{m_item.group(2)}{proposed_fix}{m_item.group(2)}{m_item.group(3)}"
+                break
+    if match_idx == -1:
+        return {"error": f"URI '{raw_uri}' not found under frontmatter field '{field_name}' in '{filepath}'."}, 404
+
+    start_i = max(0, match_idx - 1)
+    end_i = min(len(lines), match_idx + 2)
+    search_block = "\n".join(lines[start_i:end_i])
+    replaced_lines = list(lines[start_i:end_i])
+    replaced_lines[match_idx - start_i] = replaced_line
+    replace_block = "\n".join(replaced_lines)
+
+    patch_text = (
+        f"<<<<<<< FILE: {filepath}\n"
+        f"<<<<<<< COMMENT\n"
+        f"Approve canonical routine URI fix ({raw_uri} -> {proposed_fix})\n"
+        f"<<<<<<< SEARCH\n"
+        f"{search_block}\n"
+        f"=======\n"
+        f"{replace_block}\n"
+        f">>>>>>> REPLACE"
+    )
+    bridge_res = ctx.call("bridge.sync", text=patch_text, active_files=[filepath], dry_run=False, wait=True)
+    if not isinstance(bridge_res, dict) or not bridge_res.get("can_commit"):
+        return {"error": "Bridge failed to apply routine URI fix.", "bridge": bridge_res}, 422
+    return {
+        "status": "success",
+        "filepath": filepath,
+        "transaction_id": bridge_res.get("transaction_id"),
+        "routines": list_available_routines(ctx),
+    }, 200

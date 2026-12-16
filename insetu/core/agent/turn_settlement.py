@@ -10,13 +10,27 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from insetu.core.agent import session_ledger
+from insetu.core.agent import session_ledger, session_rewind
+from insetu.core.agent.session_errors import SessionActionError, SessionNotFoundError
+from insetu.core.agent.session_json import parse_json_field as _parse_json_field
+from insetu.core.agent.session_views import load_session_messages_state
+from insetu.core.agent.session_heal import (
+    heal_and_persist_budget_pause as _heal_budget_pause,
+    heal_completed_turn_row as _heal_completed_row,
+    heal_ingested_reply_row as _heal_ingested_row,
+    heal_paused_turn_row as _heal_paused_row,
+    preview_promote_plan as _preview_promote_plan,
+    preview_session_plan_and_ws as _preview_plan_ws,
+    read_or_heal_session_json as _heal_json,
+    record_repair_event_message as _record_repair_event,
+)
 from insetu.core.agent.plan_ledger import (
     apply_task_manage_to_plan,
     build_promoted_plan_state,
     evaluate_ingested_reply_directives,
     partition_turn_task_directives,
     reconcile_plan_file_ticks_on_disk,
+    validate_strict_plan_actions,
 )
 from insetu.core.agent.step_state import first_open_plan_task
 from insetu.core.agent.working_set import (
@@ -47,20 +61,6 @@ def _best_effort_tick_plan_files(
         )
     except Exception:
         pass
-
-
-def _parse_json_field(row: Any, key: str, default: Any) -> Any:
-    """Safely decodes a JSON column from a chat_sessions row, returning a copy of `default` on missing/invalid JSON."""
-    raw = row.get(key) if row else None
-    if not raw:
-        return dict(default) if isinstance(default, dict) else (list(default) if isinstance(default, list) else default)
-    try:
-        val = json.loads(raw)
-        if type(val) is type(default):
-            return val
-    except Exception:
-        pass
-    return dict(default) if isinstance(default, dict) else (list(default) if isinstance(default, list) else default)
 
 
 def _rotate_ws_for_next_task(
@@ -166,7 +166,7 @@ def settle_completed_turn(
     fetch_ctx_state = (env.get_node("fetch_context") if env is not None else None) or {}
     ctx_est_tok = int(fetch_ctx_state.get("total_tokens_estimated") or 0)
     auto_complete = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
-    pre_plan = (env.active_plan if (env is not None and isinstance(env.active_plan, dict) and env.active_plan.get("tasks")) else _parse_json_field(s_row, "active_plan_json", {}))
+    pre_plan = env.active_plan if (env is not None and isinstance(env.active_plan, dict) and env.active_plan.get("tasks")) else _preview_plan_ws(ctx, session_id, s_row)[0]
     ops_to_apply, staged_tm_for_ui, cleaned_unapplied = partition_turn_task_directives(
         routine_result.get("unapplied_patches") or raw_full_response or "",
         preset_actions=(env.staged_task_actions if env is not None else None),
@@ -180,17 +180,22 @@ def settle_completed_turn(
     appended = None
     session_deleted_mid_turn = False
     prompt_superseded = False
+    repair_notices: List[str] = []
 
     with session_ledger.session_transaction(ctx):
         live_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
         if session_id and s_row is not None and live_row is None:
             session_deleted_mid_turn = True
+        elif session_id and s_row is None and live_row is None:
+            raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
         elif session_ledger.is_message_superseded(ctx, turn_message_id):
             prompt_superseded = True
         else:
             effective_row = live_row if live_row is not None else s_row
-            base_ws = _parse_json_field(live_row, "working_set_json", []) if (live_row is not None and live_row.get("working_set_json")) else existing_ws_list
-            live_plan = _parse_json_field(effective_row, "active_plan_json", {})
+            base_ws, live_plan, updated_summary, updated_compacted_view, ledger_base, effective_wc_state, repairs = _heal_completed_row(
+                ctx, session_id, live_row, effective_row, existing_ws_list, existing_web_chat_state,
+                updated_summary, updated_compacted_view, now=now,
+            )
             raw_env_plan = env.active_plan if env is not None else None
             if isinstance(raw_env_plan, dict) and raw_env_plan.get("tasks"):
                 active_plan_final = dict(raw_env_plan)
@@ -252,7 +257,7 @@ def settle_completed_turn(
                     ws_item["tokens"] = int(turn_tok_map[fp_ws])
 
             token_ledger = {"prompt_tokens": 0, "completion_tokens": 0, "saved_by_slicing": 0}
-            token_ledger.update(_parse_json_field(effective_row, "token_ledger_json", {}))
+            token_ledger.update(ledger_base)
             token_ledger["prompt_tokens"] = int(token_ledger.get("prompt_tokens", 0)) + max(1, (len(user_prompt or "") // 4) + ctx_est_tok)
             token_ledger["completion_tokens"] = int(token_ledger.get("completion_tokens", 0)) + max(1, len(raw_full_response or "") // 4)
             token_ledger["saved_by_slicing"] = int(token_ledger.get("saved_by_slicing", 0)) + int(fetch_ctx_state.get("saved_by_slicing_tokens") or 0)
@@ -260,9 +265,6 @@ def settle_completed_turn(
                 token_ledger["file_token_map"] = {**(token_ledger.get("file_token_map") or {}), **turn_tok_map}
             _apply_envelope_budget_floor(token_ledger, env)
 
-            effective_wc_state = session_ledger.merge_web_chat_state(
-                live_row.get("web_chat_state_json") if live_row is not None else existing_web_chat_state
-            )
             ratified_hashes = (env.staged_sent_hashes if env is not None else None) or (env.sent_hashes if env is not None else None) or effective_wc_state.get("sent_hashes") or {}
             final_wc_state = json.dumps(session_ledger.merge_web_chat_state(
                 effective_wc_state,
@@ -296,6 +298,7 @@ def settle_completed_turn(
             if session_id:
                 session_ledger.update_session_fields(ctx, session_id, session_fields)
                 session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
+                repair_notices = _record_repair_event(ctx, session_id, repairs, now=now)
             appended = session_ledger.append_session_message(
                 ctx,
                 session_id or "default",
@@ -326,6 +329,7 @@ def settle_completed_turn(
         "file_token_map": turn_tok_map,
         "out_of_target_warnings": list(routine_result.get("out_of_target_warnings") or []),
         "active_plan": None if session_deleted_mid_turn else active_plan_final,
+        "repair_notices": repair_notices,
     }
     if session_deleted_mid_turn:
         return {"message": "Session deleted during turn execution; settlement skipped.", "artifact": artifact}
@@ -355,30 +359,22 @@ def settle_paused_turn(
     now = time.time()
     if routine_result.get("status") == "paused_for_budget":
         checkpoint = routine_result.get("checkpoint") or {}
+        budget_repair_notices: List[str] = []
         with session_ledger.session_transaction(ctx):
             prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
             if session_id and not prompt_superseded:
-                if updated_summary or updated_compacted_view:
-                    session_ledger.update_session_fields(
-                        ctx,
-                        session_id,
-                        {
-                            "summary": updated_summary,
-                            "compacted_view_json": json.dumps(updated_compacted_view or {}),
-                        },
-                    )
-                    session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
-                session_ledger.save_session_checkpoint(ctx, session_id, checkpoint, updated_at=now)
+                s_row_b = session_ledger.get_session_row(ctx, session_id)
+                if not s_row_b:
+                    raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+                budget_repair_notices = _heal_budget_pause(ctx, session_id, s_row_b, updated_summary, updated_compacted_view, checkpoint, now=now)
         if prompt_superseded:
             return _superseded_turn_result(session_id, routine_id, routine_result)
         return {
             "message": routine_result.get("message", "Paused for execution budget checkpoint."),
             "artifact": {
-                "session_id": session_id,
-                "routine_id": routine_result.get("routine_id", routine_id),
-                "status": "paused_for_budget",
-                "checkpoint": checkpoint,
-                "wavefront_index": routine_result.get("wavefront_index", 0),
+                "session_id": session_id, "routine_id": routine_result.get("routine_id", routine_id),
+                "status": "paused_for_budget", "checkpoint": checkpoint,
+                "wavefront_index": routine_result.get("wavefront_index", 0), "repair_notices": budget_repair_notices,
             },
         }
 
@@ -398,16 +394,21 @@ def settle_paused_turn(
         "pending_handoff": routine_result.get("pending_handoff"),
         "wavefronts": routine_result.get("wavefronts", []),
     }
+    pause_repair_notices: List[str] = []
     with session_ledger.session_transaction(ctx):
         prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
         if session_id and not prompt_superseded:
             s_row_p = session_ledger.get_session_row(ctx, session_id)
-            prev_paused_plan = _parse_json_field(s_row_p, "active_plan_json", {})
+            if not s_row_p:
+                raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+            live_p_ws, prev_paused_plan, updated_summary, updated_compacted_view, p_ledger, p_wc_base, p_repairs = _heal_paused_row(
+                ctx, session_id, s_row_p, existing_ws_list or [], updated_summary, updated_compacted_view, now=now,
+            )
             paused_run_pins = resolve_active_run_pins(
-                existing_ws_list or [], active_plan_obj, prev_plan=prev_paused_plan, env_run_pins=env_run_pins
+                live_p_ws, active_plan_obj, prev_plan=prev_paused_plan, env_run_pins=env_run_pins
             )
             paused_ws = reconcile_working_set_ttl(
-                existing_ws_list or [],
+                live_p_ws,
                 pinned_this_turn=pinned_turn,
                 user_pinned_uris=list(attached_files or []),
                 referenced_this_turn=readonly_turn,
@@ -415,13 +416,10 @@ def settle_paused_turn(
                 sync_run_pins=True,
                 advance_turn_age=False,
             )
-            p_ledger: Dict[str, Any] = _parse_json_field(s_row_p, "token_ledger_json", {})
             _apply_envelope_budget_floor(p_ledger, env)
-            merged_pause_wc = session_ledger.merge_web_chat_state(
-                s_row_p.get("web_chat_state_json") if s_row_p else None,
-                window_mode=pause_wc_mode,
-                sent_hashes=pause_wc_hashes,
-            )
+            wc_repaired = any(r["column_name"] == "web_chat_state_json" for r in p_repairs)
+            eff_pause_hashes = (p_wc_base.get("sent_hashes") or {}) if (wc_repaired and not pause_wc_hashes) else pause_wc_hashes
+            merged_pause_wc = session_ledger.merge_web_chat_state(p_wc_base, window_mode=pause_wc_mode, sent_hashes=eff_pause_hashes)
             pause_fields: Dict[str, Any] = {
                 "updated_at": now,
                 "working_set_json": json.dumps(paused_ws),
@@ -432,9 +430,12 @@ def settle_paused_turn(
             }
             if isinstance(active_plan_obj, dict) and active_plan_obj.get("tasks"):
                 pause_fields["active_plan_json"] = json.dumps(active_plan_obj)
+            elif any(r["column_name"] == "active_plan_json" for r in p_repairs):
+                pause_fields["active_plan_json"] = json.dumps(prev_paused_plan) if prev_paused_plan.get("tasks") else "{}"
             session_ledger.update_session_fields(ctx, session_id, pause_fields)
             session_ledger.mark_messages_compacted(ctx, session_id, updated_compacted_view)
             session_ledger.save_session_checkpoint(ctx, session_id, paused_cp_dict, updated_at=now)
+            pause_repair_notices = _record_repair_event(ctx, session_id, p_repairs, now=now)
     if prompt_superseded:
         return _superseded_turn_result(session_id, routine_id, routine_result)
     return {
@@ -452,6 +453,7 @@ def settle_paused_turn(
             "execution_trace": (env.execution_trace if env is not None else []) or [],
             "file_token_map": (env.file_token_map if env is not None else {}) or {},
             "active_plan": active_plan_obj,
+            "repair_notices": pause_repair_notices,
         },
     }
 
@@ -467,8 +469,7 @@ def settle_ingested_reply(
     quickpack_info = compile_query_quickpack(ctx, raw_text)
     auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
     pre_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
-    pre_plan = _parse_json_field(pre_row, "active_plan_json", {}) if pre_row else {}
-    pre_ws = _parse_json_field(pre_row, "working_set_json", []) if pre_row else []
+    pre_plan, pre_ws = _preview_plan_ws(ctx, session_id, pre_row)
     ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err = evaluate_ingested_reply_directives(
         raw_text, active_plan=pre_plan, working_set=pre_ws, auto_complete=auto_comp
     )
@@ -477,15 +478,17 @@ def settle_ingested_reply(
     auto_applied_plan = None
     files_to_tick: List[Tuple[str, str, Optional[str]]] = []
     appended = None
+    ingest_repair_notices: List[str] = []
 
     if session_id and (ops_to_apply or clean_prose):
         with session_ledger.session_transaction(ctx):
             s_row = session_ledger.get_session_row(ctx, session_id)
-            fallback_path = str((s_row.get("active_plan_path") if s_row else "") or "").strip()
-            cur_ws = _parse_json_field(s_row, "working_set_json", [])
-            raw_plan = _parse_json_field(s_row, "active_plan_json", {})
+            if not s_row:
+                raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+            fallback_path = str(s_row.get("active_plan_path") or "").strip()
+            cur_ws, raw_plan, wc_obj, ingest_repair_notices = _heal_ingested_row(ctx, session_id, s_row)
             cur_plan = raw_plan if raw_plan.get("tasks") else None
-            cur_hashes = _parse_json_field(s_row, "web_chat_state_json", {}).get("sent_hashes") or {}
+            cur_hashes = wc_obj.get("sent_hashes") or {}
             mk_snap = lambda ws_v, pl_v: {
                 "working_set": list(ws_v),
                 "active_plan": pl_v,
@@ -493,7 +496,7 @@ def settle_ingested_reply(
                 "sent_hashes": dict(cur_hashes),
             }
             pre_snap = mk_snap(cur_ws, cur_plan)
-            if ops_to_apply and s_row:
+            if ops_to_apply:
                 prev_ingest_act = (first_open_plan_task(raw_plan) or {}).get("id")
                 next_plan, comp_ingest, next_task, files_to_tick = apply_task_manage_to_plan(
                     raw_plan,
@@ -524,6 +527,7 @@ def settle_ingested_reply(
         "readonly_refusal": ro_err,
         "out_of_target_warnings": out_of_target_warnings,
         "active_plan": auto_applied_plan,
+        "repair_notices": ingest_repair_notices,
     }
 
     if auto_applied_plan is not None:
@@ -584,16 +588,18 @@ def settle_committed_transaction(
     files_to_tick: List[Tuple[str, str, Optional[str]]] = []
     next_task = None
     auto_advanced = False
+    commit_repair_notices: List[str] = []
 
     with session_ledger.session_transaction(ctx):
         s_row = session_ledger.get_session_row(ctx, clean_sid)
         if not s_row:
-            return {"status": "noop"}
-        existing_ws = _parse_json_field(s_row, "working_set_json", [])
-        updated_ws = reconcile_working_set_ttl(
-            existing_ws, committed_this_turn=files_list, advance_turn_age=False
-        )
-        loaded_plan = _parse_json_field(s_row, "active_plan_json", {})
+            raise SessionNotFoundError(f"Session '{clean_sid}' not found.", status_code=404)
+        c_repairs: List[Dict[str, Any]] = []
+        c_cache: List[Any] = []
+        now = time.time()
+        existing_ws = _heal_json(ctx, clean_sid, s_row, "working_set_json", [], c_repairs, c_cache, now=now)
+        updated_ws = reconcile_working_set_ttl(existing_ws, committed_this_turn=files_list, advance_turn_age=False)
+        loaded_plan = _heal_json(ctx, clean_sid, s_row, "active_plan_json", {}, c_repairs, c_cache, now=now)
         plan_obj = loaded_plan if loaded_plan else None
 
         fallback_path = str(s_row.get("active_plan_path") or "")
@@ -604,14 +610,15 @@ def settle_committed_transaction(
         if auto_advanced:
             updated_ws = _rotate_ws_for_next_task(updated_ws, next_task, plan_obj=plan_obj)
 
-        now = time.time()
         session_ledger.set_session_last_transaction(ctx, clean_sid, clean_tx, updated_at=now)
         if isinstance(plan_obj, dict) and plan_obj.get("tasks"):
             session_ledger.set_session_plan_state(ctx, clean_sid, plan_obj, working_set=updated_ws, updated_at=now)
         else:
-            session_ledger.update_session_fields(
-                ctx, clean_sid, {"working_set_json": json.dumps(updated_ws), "updated_at": now}
-            )
+            no_plan_fields: Dict[str, Any] = {"working_set_json": json.dumps(updated_ws), "updated_at": now}
+            if any(r["column_name"] == "active_plan_json" for r in c_repairs):
+                no_plan_fields["active_plan_json"] = "{}"
+            session_ledger.update_session_fields(ctx, clean_sid, no_plan_fields)
+        commit_repair_notices = _record_repair_event(ctx, clean_sid, c_repairs, now=now)
 
     _best_effort_tick_plan_files(ctx, plan_obj, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
     _best_effort_record_affinity(ctx, files_list, interaction_type="commit", weight=3.0)
@@ -623,6 +630,7 @@ def settle_committed_transaction(
         "active_plan": plan_obj,
         "auto_advanced": auto_advanced,
         "next_task": next_task,
+        "repair_notices": commit_repair_notices,
     }
 
 
@@ -638,51 +646,60 @@ def settle_plan_task_action(
     reconcile_ws_fn=None,
 ) -> Dict[str, Any]:
     """Atomically settles plan_task actions (`promote_to_file`, `apply_task_actions`, `complete_and_advance`) with post-commit VFS ticks."""
+    if action not in ("promote_to_file", "apply_task_actions", "complete_and_advance"):
+        raise SessionActionError(f"Unknown plan_task action '{action}'.", status_code=400)
     if action == "promote_to_file":
         s_row_pre = session_ledger.get_session_row(ctx, session_id)
         if not s_row_pre:
-            return {"error": f"Session '{session_id}' not found."}
-        plan_pre = _parse_json_field(s_row_pre, "active_plan_json", {})
+            raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+        plan_pre = _preview_promote_plan(ctx, session_id, s_row_pre)
         if not plan_pre.get("tasks"):
-            return {"error": "No active session plan to promote."}
+            raise SessionActionError("No active session plan to promote.", status_code=404)
         plan_uri, updated_plan, markdown_body = build_promoted_plan_state(ctx, session_id, plan_pre, repo=repo)
-        # Write the new file before committing the DB pointer so a VFS failure never leaves a dangling path.
         ctx.vfs.save(plan_uri, markdown_body)
         with session_ledger.session_transaction(ctx):
+            live_s = session_ledger.get_session_row(ctx, session_id)
+            if not live_s:
+                raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+            prom_repairs: List[Dict[str, Any]] = []
+            _heal_json(ctx, session_id, live_s, "active_plan_json", {}, prom_repairs, [])
             session_ledger.set_session_plan_state(ctx, session_id, updated_plan, plan_path=plan_uri)
-        return {"status": "success", "plan_filepath": plan_uri, "active_plan": updated_plan}
+            prom_notices = _record_repair_event(ctx, session_id, prom_repairs)
+        return {"status": "success", "plan_filepath": plan_uri, "active_plan": updated_plan, "repair_notices": prom_notices}
 
     actions = (
         list(task_actions or [])
         if action == "apply_task_actions"
         else [{"op": "complete", "task_id": task_id, "transaction_id": transaction_id}]
     )
-    fallback_path = ""
-    next_plan = None
-    completed_task = None
-    next_task = None
+    fallback_path, next_plan, completed_task, next_task = "", None, None, None
     files_to_tick: List[Tuple[str, str, Optional[str]]] = []
+    pt_repair_notices: List[str] = []
 
     with session_ledger.session_transaction(ctx):
         s_row = session_ledger.get_session_row(ctx, session_id)
         if not s_row:
-            return {"error": f"Session '{session_id}' not found."}
-        plan_obj = _parse_json_field(s_row, "active_plan_json", {})
+            raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+        pt_repairs: List[Dict[str, Any]] = []
+        pt_cache: List[Any] = []
+        plan_obj = _heal_json(ctx, session_id, s_row, "active_plan_json", {}, pt_repairs, pt_cache)
+        if action == "apply_task_actions":
+            validate_strict_plan_actions(plan_obj, actions)
         fallback_path = str(s_row.get("active_plan_path") or "")
         next_plan, completed_task, next_task, files_to_tick = apply_task_manage_to_plan(
-            plan_obj,
-            actions,
-            default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None,
-            fallback_filepath=fallback_path,
+            plan_obj, actions, default_tx_id=str(s_row.get("last_transaction_id") or "").strip() or None, fallback_filepath=fallback_path,
         )
         if next_plan is None:
-            return {"status": "no_active_plan", "active_plan": None}
-        existing_ws = _parse_json_field(s_row, "working_set_json", [])
+            raise SessionActionError("No active session plan.", status_code=404)
+        if action == "complete_and_advance" and completed_task is None:
+            raise SessionActionError(f"Task '{task_id or ''}' not found in active session plan.", status_code=404)
+        existing_ws = _heal_json(ctx, session_id, s_row, "working_set_json", [], pt_repairs, pt_cache)
         existing_ws = _rotate_ws_for_next_task(existing_ws, next_task, ws_fn=reconcile_ws_fn, plan_obj=next_plan)
         session_ledger.set_session_plan_state(ctx, session_id, next_plan, working_set=existing_ws)
+        pt_repair_notices = _record_repair_event(ctx, session_id, pt_repairs)
 
     _best_effort_tick_plan_files(ctx, next_plan, fallback_filepath=fallback_path, files_to_tick=files_to_tick)
-    return {"status": "success", "completed_task": completed_task, "next_task": next_task, "active_plan": next_plan}
+    return {"status": "success", "completed_task": completed_task, "next_task": next_task, "active_plan": next_plan, "repair_notices": pt_repair_notices}
 
 
 def settle_forward_rewind(
@@ -694,7 +711,7 @@ def settle_forward_rewind(
 ):
     """Atomically supersedes from message_id onward, appends a rewind event, and restores pre-turn session state in one DB transaction."""
     with session_ledger.session_transaction(ctx):
-        return session_ledger.supersede_from_message(
+        return session_rewind.supersede_from_message(
             ctx,
             message_id=message_id,
             session_id=session_id,
@@ -774,7 +791,7 @@ def reconcile_missed_bridge_commit(ctx, session_id: str, s_row: Any) -> None:
 
 
 def load_session_state(ctx, session_id: str) -> Dict[str, Any]:
-    """Reconciles any missed bridge commit for the session, then hydrates full session state via session_ledger."""
+    """Reconciles any missed bridge commit for the session, then hydrates full session state via session_views."""
     s_row = session_ledger.get_session_row(ctx, session_id)
     reconcile_missed_bridge_commit(ctx, session_id, s_row)
-    return session_ledger.load_session_messages_state(ctx, session_id)
+    return load_session_messages_state(ctx, session_id)

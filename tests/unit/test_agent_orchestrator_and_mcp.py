@@ -1649,7 +1649,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertIn("- [x] [T3] Run full verification pass (tx_step3)", agent_ctx.vfs.read(plan_uri))
 
         # 5. Verify extract_task_manage_directives intercepts both explicit TASK_MANAGE and checkbox-only SEARCH/REPLACE blocks
-        from insetu.core.agent.schemas.plan import extract_task_manage_directives as _extract_tm
+        from insetu.core.agent.schemas.task_manage import extract_task_manage_directives as _extract_tm
         c_open = "<" * 7
         c_sep = "=" * 7
         c_close_rep = ">" * 7 + " REPLACE"
@@ -1717,7 +1717,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
 
         from insetu.core.gather.context_assemble import resolve_envelope_query_directives as _resolve_env_q
         agent_ctx = agent_bp.get_context("default")
-        added_q, _ = _resolve_env_q(
+        added_q, _, _ = _resolve_env_q(
             agent_ctx,
             env,
             ["+ vfs://alpha/extra.py"],
@@ -2146,7 +2146,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
 
     def test_lens_contract_message_parser_projection_genesis_and_reserved_ids(self):
         """P25: one msg:// parser and canonical form; projections record served_lens and sha256; a missing target projects as genesis; reserved node IDs are refused."""
-        from insetu.core.agent.routine_loader import validate_routine_definition as _validate_routine
+        from insetu.core.agent.routine_grammar import validate_routine_definition as _validate_routine
         from insetu.core.gather.context_assemble import project_resource_lens as _project_lens
         from insetu.core.gather.msg_lens import parse_message_uri as _parse_msg_uri
 

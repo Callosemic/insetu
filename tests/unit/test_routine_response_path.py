@@ -1,9 +1,11 @@
 import unittest
 
-from insetu.core.agent.routine_loader import (
-    persist_routine_response as _persist_routine_response,
+from insetu.core.agent.routine_grammar import (
     response_path_error as _response_path_error,
     validate_routine_definition,
+)
+from insetu.core.agent.routine_loader import (
+    persist_routine_response as _persist_routine_response,
 )
 
 

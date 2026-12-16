@@ -5,7 +5,7 @@ import hashlib
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
 from insetu.core.utils_core import InSetuURI
-from insetu.core.agent.routine_loader import RESERVED_ROUTINE_NODE_IDS, is_prose_document_uri
+from insetu.core.agent.routine_grammar import RESERVED_ROUTINE_NODE_IDS, is_prose_document_uri
 from insetu.core.agent.schemas.plan import format_active_plan_meta_projection
 from insetu.core.agent.schemas.rag import ContextSliceReference
 
@@ -230,11 +230,11 @@ class RoutineEnvelope:
         if cur is None:
             self.artifacts[uri] = ContextArtifact(uri=uri, bucket="data", lens=lens, source=source, symbols=list(symbols or []))
         else:
-            if LENS_RANK.get(lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("step_read", "probe"):
+            if LENS_RANK.get(lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("step_read", "probe", "run_pin"):
                 cur.lens = lens
             if symbols:
                 cur.symbols = list(dict.fromkeys(cur.symbols + list(symbols)))
-            if source in ("step_read", "probe") and cur.source not in ("user_pinned", "constitution"):
+            if source in ("step_read", "probe", "run_pin") and cur.source not in ("user_pinned", "constitution"):
                 cur.source = source
 
     def to_scope_dict(self, ctx=None) -> Dict[str, Any]:
@@ -278,7 +278,7 @@ class RoutineEnvelope:
             if not d_uri or d_uri not in self.artifacts:
                 continue
             existing = self.artifacts[d_uri]
-            if existing.source == "user_pinned" and source in ("scout_hop1", "scout_hop2"):
+            if existing.source in ("user_pinned", "run_pin") and source in ("scout_hop1", "scout_hop2"):
                 continue
             del self.artifacts[d_uri]
             self.reference_targets = [r for r in self.reference_targets if r.filepath != d_uri]
@@ -303,13 +303,15 @@ class RoutineEnvelope:
                     )
                     added_out.append(u)
                 else:
-                    if LENS_RANK.get(target_lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("user_pinned", "probe"):
+                    if LENS_RANK.get(target_lens, 1) >= LENS_RANK.get(cur.lens, 1) or source in ("user_pinned", "probe", "run_pin"):
                         cur.lens = target_lens
                         cur.bucket = effective_bucket
                     if req_syms:
                         cur.symbols = list(dict.fromkeys(cur.symbols + req_syms))
                     if source == "user_pinned":
                         cur.source = "user_pinned"
+                    elif source == "run_pin" and cur.source not in ("user_pinned", "constitution"):
+                        cur.source = "run_pin"
 
         _upsert(outline_uris, "outline", "hierarchy")
         _upsert(slice_uris, "slice", bucket)

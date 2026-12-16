@@ -23,26 +23,30 @@ from insetu.core.agent.handoff_contract import build_web_chat_handoff_branch
 from insetu.core.agent.llm_contract import prepare_llm_prompt_and_system
 from insetu.core.agent.orchestrator import execute_declarative_routine
 from insetu.core.agent.plan_ledger import (
+    apply_gather_plan_discoveries,
     apply_task_manage_to_plan,
     check_patch_against_step_scope,
     execute_bridge_sync_and_test_gate,
     partition_turn_task_directives,
+    record_query_context_reads,
     record_step_read,
 )
 from insetu.core.agent.routine_check import check_routine
-from insetu.core.agent.routine_loader import (
+from insetu.core.agent.routine_grammar import (
     is_prose_document_uri,
+    parse_routine_content,
+    validate_routine_definition,
+)
+from insetu.core.agent.routine_loader import (
     list_available_routines,
     load_routine_definition,
     resolve_raw_node_prompt,
-    validate_routine_definition,
 )
 from insetu.core.agent import step_state as step_state_mod
 from insetu.core.agent.schemas import plan as plan_schema_mod
 from insetu.core.agent.schemas.plan import (
     PlanDocument,
     PlanTask,
-    extract_task_manage_directives,
     format_active_plan_meta_projection,
     get_plan_schema_directive,
     normalize_active_plan_dict,
@@ -50,6 +54,7 @@ from insetu.core.agent.schemas.plan import (
     reduce_plan_actions,
     serialize_plan_markdown,
 )
+from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.agent.step_state import (
     EPISTEMIC_MODES,
     MODE_FLOOR_TIER,
@@ -93,71 +98,15 @@ from insetu.core.topology.engine_topology import (
 
 
 @pytest.fixture
-def workspace(tmp_path):
-    """Creates an isolated workspace with repo 'alpha' and resets kernel state on teardown."""
-    root_path = tmp_path.resolve()
-    control_dir = root_path / ".insetu"
-    (control_dir / "cache" / "db").mkdir(parents=True, exist_ok=True)
-    repo_dir = root_path / "alpha"
-    repo_dir.mkdir(parents=True, exist_ok=True)
-
-    orig_cwd = akasa_utils.get_daemon_cwd()
-    orig_ctrl = os.environ.get("AKASA_CONTROL_DIR")
-    akasa.reset_state(cwd=root_path.as_posix(), control_dir=".insetu")
-
-    (control_dir / "host.json").write_text(json.dumps({"port": 5005}), encoding="utf-8")
-    (control_dir / "workspaces.json").write_text(
-        json.dumps({"workspaces": {"default": {"config_path": "config.json"}}, "active_workspace": "default"}),
-        encoding="utf-8",
-    )
-    (control_dir / "config.json").write_text(
-        json.dumps({
-            "workspace_root": root_path.as_posix(),
-            "extensions": ["config"],
-            "target_repos": [{"repo_dir": "alpha", "title": "Alpha", "exts": [".py", ".md"]}],
-        }),
-        encoding="utf-8",
-    )
-    provision_workspace_schemas("default")
-    apply_declarative_schema("topology", TOPOLOGY_SCHEMA, "default")
-    apply_declarative_schema("cartographer", CARTOGRAPHER_SCHEMA, "default")
-    apply_declarative_schema("vfs_index", VFS_INDEX_SCHEMA, "default")
-    apply_declarative_schema("bridge", BRIDGE_SCHEMA, "default")
-    apply_declarative_schema("agent", AGENT_SCHEMA, "default")
-    apply_declarative_schema("llm", LLM_SCHEMA, "default")
-    mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
-
-    try:
-        with execution_frame(workspace_id="default", origin="cli"):
-            yield {"root": root_path, "repo": repo_dir, "control": control_dir}
-    finally:
-        akasa.reset_state(cwd=orig_cwd, control_dir=orig_ctrl or ".insetu")
+def workspace(agent_workspace):
+    """Reuses the shared isolated single-repo ('alpha') workspace fixture."""
+    return agent_workspace
 
 
 def _seed_api_llm_profile():
-    """Configures an API-backed compute pool with distinct models per canonical tier."""
-    llm_ctx = llm_bp.get_context("default")
-    llm_ctx.settings.update({
-        "compute_endpoints": [{
-            "id": "anthropic_main",
-            "label": "Anthropic Claude API",
-            "driver": "anthropic",
-            "api_key": "sk-test-key",
-            "max_parallel": 4,
-        }],
-        "llm_profiles": [{
-            "id": "default",
-            "title": "Default Configuration",
-            "tiers": {
-                "decision": {"endpoint": "anthropic_main", "model": "model-decision"},
-                "fast": {"endpoint": "anthropic_main", "model": "model-fast"},
-                "standard": {"endpoint": "anthropic_main", "model": "model-standard"},
-                "thinking": {"endpoint": "anthropic_main", "model": "model-thinking"},
-                "frontier": {"endpoint": "anthropic_main", "model": "model-frontier"},
-            },
-        }],
-    })
-    return llm_ctx
+    """Configures an API-backed compute pool via the shared workspace_fixtures helper."""
+    from tests.unit.workspace_fixtures import seed_api_llm_profile_for_workspace as _seed_llm
+    return _seed_llm()
 
 
 # --- 1. Kinds, Scope Modes, Pills, and Refused-Kind Feedback (Item 1) ---
@@ -347,10 +296,11 @@ def test_description_and_test_contract_files_land_in_reads_not_targets(workspace
             },
         ],
     )
-    expand_scouted_working_set_targets(
+    disc = expand_scouted_working_set_targets(
         agent_ctx, env, user_prompt="Update mod_a.py", all_sister_repos=["alpha"],
         primary_repo_name="alpha", is_prose_fn=is_prose_document_uri, discover_const_fn=discover_constitution_files,
     )
+    apply_gather_plan_discoveries(env, disc)
     t1 = env.active_plan["tasks"][0]
     assert t1["targets"] == ["vfs://alpha/mod_a.py"]
     assert "vfs://alpha/helper.py" in (t1.get("reads") or [])
@@ -581,7 +531,8 @@ def test_query_context_file_recorded_in_step_reads_and_survives_turn(workspace):
             ],
         },
     )
-    added, _ = resolve_envelope_query_directives(agent_ctx, env, ["vfs://alpha/extra.py"])
+    added, _, qc_disc = resolve_envelope_query_directives(agent_ctx, env, ["vfs://alpha/extra.py"])
+    record_query_context_reads(env, qc_disc)
     assert added == ["vfs://alpha/extra.py"]
     assert "vfs://alpha/extra.py" in (env.active_plan["tasks"][0].get("reads") or [])
 
@@ -1178,10 +1129,11 @@ def test_plan_source_uri_skips_constitution_doc(workspace):
     )
     env.refresh_constitution(["vfs://alpha/docs/01_engineering_standards.md"], "alpha")
     env.apply_working_set_delta(add=["vfs://alpha/docs/brief.md"], source="user_pinned")
-    expand_scouted_working_set_targets(
+    disc = expand_scouted_working_set_targets(
         agent_ctx, env, user_prompt="Do step 1", all_sister_repos=["alpha"],
         primary_repo_name="alpha", is_prose_fn=is_prose_document_uri, discover_const_fn=discover_constitution_files,
     )
+    apply_gather_plan_discoveries(env, disc)
     assert env.active_plan["source_uri"] == "vfs://alpha/docs/brief.md"
 
 
@@ -1464,7 +1416,8 @@ def test_unset_active_task_id_falls_back_to_first_open_task_and_qc_refreshes_ban
         active_plan=plan,
         active_plan_prompt_block="STALE BANNER",
     )
-    resolve_envelope_query_directives(agent_ctx, env, ["vfs://alpha/extra.py"])
+    _, _, qc_disc = resolve_envelope_query_directives(agent_ctx, env, ["vfs://alpha/extra.py"])
+    record_query_context_reads(env, qc_disc)
     assert "vfs://alpha/extra.py" in (env.active_plan["tasks"][1].get("reads") or [])
     assert "vfs://alpha/extra.py" in env.active_plan_prompt_block
 
@@ -2317,7 +2270,7 @@ def test_routine_authoring_guide_documents_step_state_frontmatter_and_floors():
     nodes_keys = [ln for ln in fm_block.splitlines() if ln.strip() == "nodes:"]
     assert len(nodes_keys) == 1, f"Example frontmatter must declare exactly one 'nodes:' key, found {len(nodes_keys)}"
 
-    parsed_example = routine_loader_mod.parse_routine_content(example_md, fallback_id="my_custom_routine", is_markdown=True)
+    parsed_example = parse_routine_content(example_md, fallback_id="my_custom_routine", is_markdown=True)
     ok_ex, err_ex, _ = validate_routine_definition(parsed_example)
     assert ok_ex, f"Authoring guide example routine failed validation: {err_ex}"
     step_two = next(n for n in parsed_example["nodes"] if n["id"] == "step_two")
@@ -2665,10 +2618,11 @@ def test_first_turn_plan_source_run_pin_mounts_readonly_unless_active_target(wor
         ],
     )
     env.apply_working_set_delta(add=["vfs://alpha/brief.md"], source="user_pinned")
-    expand_scouted_working_set_targets(
+    disc = expand_scouted_working_set_targets(
         agent_ctx, env, user_prompt="Execute brief.md", all_sister_repos=["alpha"],
         primary_repo_name="alpha", is_prose_fn=is_prose_document_uri, discover_const_fn=discover_constitution_files,
     )
+    apply_gather_plan_discoveries(env, disc)
     if case == "non_target_brief":
         assert "vfs://alpha/brief.md" in env.readonly_files, f"Plan source brief must mount read-only on first turn: editable={env.editable_files}"
         assert "vfs://alpha/brief.md" not in env.editable_files

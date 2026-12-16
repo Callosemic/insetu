@@ -36,9 +36,11 @@ from .llm_drivers import (
     stream_openai_compatible as _stream_openai_compatible,
 )
 from .llm_telemetry import (
+    DEFAULT_MODEL_CONTEXT_LENGTH,
     LLMOriginAttributionError,
     LLM_TELEMETRY_TABLE_SCHEMA,
     enforce_llm_call_origin,
+    get_model_context_length,
     record_llm_call_telemetry,
 )
 
@@ -250,7 +252,7 @@ class LlmDecidePayload(TypedDict, total=False):
     profile_id: Optional[str]
     caller_tag: Optional[str]
 
-def build_resolve_target_diagnostics(target: Dict[str, Any]) -> Dict[str, Any]:
+def build_resolve_target_diagnostics(target: Dict[str, Any], *, context_length: Optional[int] = None) -> Dict[str, Any]:
     """Formats public execution target metadata and auto-heal readiness without exposing plaintext API keys."""
     raw_driver = target["raw_driver"]
     has_key = bool(target.get("api_key"))
@@ -284,6 +286,7 @@ def build_resolve_target_diagnostics(target: Dict[str, Any]) -> Dict[str, Any]:
         "has_api_key": has_key,
         "can_auto_heal": can_auto_heal,
         "auto_heal_reason": auto_heal_reason,
+        "context_length": int(context_length) if context_length is not None else DEFAULT_MODEL_CONTEXT_LENGTH,
     }
 
 
@@ -298,7 +301,8 @@ def api_llm_resolve_target(ctx):
         target = resolve_tier_execution_target(ctx, tier=data.get("tier"), profile_id=data.get("profile_id"))
     except ValueError as exc:
         return {"error": str(exc)}, 400
-    return build_resolve_target_diagnostics(target)
+    ctx_len = get_model_context_length(ctx.workspace_id, target.get("model") or "")
+    return build_resolve_target_diagnostics(target, context_length=ctx_len)
 
 def validate_output_schema(raw_text: str, output_schema: Union[str, Dict[str, Any]]) -> Tuple[bool, Any, str]:
     """

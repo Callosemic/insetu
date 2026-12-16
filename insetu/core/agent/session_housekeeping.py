@@ -9,6 +9,7 @@ Holds zero SQL writes and zero `ctx.db.commit()` calls; every helper runs inside
 from typing import Any, Dict, Optional
 
 from insetu.core.agent import session_ledger
+from insetu.core.agent.session_heal import read_or_heal_session_json, record_repair_event_message
 
 
 def settle_create_session(ctx, session_id: str, title: str) -> Dict[str, Any]:
@@ -18,21 +19,17 @@ def settle_create_session(ctx, session_id: str, title: str) -> Dict[str, Any]:
     return {"status": "success", "session_id": rec["session_id"], "title": rec["title"]}
 
 
-def settle_rename_session(ctx, session_id: str, title: str) -> Optional[Dict[str, Any]]:
-    """Renames a session in one DB transaction."""
+def settle_rename_session(ctx, session_id: str, title: str) -> Dict[str, Any]:
+    """Renames a session in one DB transaction; raises SessionNotFoundError if missing."""
     with session_ledger.session_transaction(ctx):
         rec = session_ledger.rename_session_record(ctx, session_id, title)
-    if not rec:
-        return None
     return {"status": "success", **rec}
 
 
-def settle_archive_session(ctx, session_id: str, archived: Optional[bool] = None) -> Optional[Dict[str, Any]]:
-    """Archives or unarchives a session in one DB transaction."""
+def settle_archive_session(ctx, session_id: str, archived: Optional[bool] = None) -> Dict[str, Any]:
+    """Archives or unarchives a session in one DB transaction; raises SessionNotFoundError if missing."""
     with session_ledger.session_transaction(ctx):
         rec = session_ledger.archive_session_record(ctx, session_id, archived=archived)
-    if not rec:
-        return None
     return {"status": "success", **rec}
 
 
@@ -68,9 +65,15 @@ def settle_bind_active_job(
 
 
 def settle_budget_ratchet(ctx, session_id: str, resolved_budget: Dict[str, Any]) -> None:
-    """Persists a ratcheted session budget ceiling in one DB transaction."""
+    """Persists a ratcheted session budget ceiling in one DB transaction, quarantining corrupt stored token_ledger_json first."""
     with session_ledger.session_transaction(ctx):
+        s_row = session_ledger.get_session_row(ctx, session_id)
+        repairs = []
+        if s_row:
+            read_or_heal_session_json(ctx, session_id, s_row, "token_ledger_json", {}, repairs, [])
         session_ledger.set_session_token_ledger(ctx, session_id, resolved_budget)
+        if repairs:
+            record_repair_event_message(ctx, session_id, repairs)
 
 
 def settle_worker_error(ctx, session_id: Optional[str]) -> None:

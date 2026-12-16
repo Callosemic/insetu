@@ -18,7 +18,9 @@ from insetu.core.utils_core import (
 from insetu.core.agent.orchestrator import execute_declarative_routine
 from insetu.core.agent.routine_loader import list_available_routines
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
+from insetu.core.prompts.prompt_uri import resolve_prompt_uri
 from insetu.core.topology.engine_topology import resolve_repo_code_index_uri
+
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
@@ -184,7 +186,7 @@ def _build_mcp_prompts_list(ctx) -> List[Dict[str, Any]]:
 
 
 def _render_mcp_prompt(ctx, prompt_name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    target_uri = InSetuURI.canonicalize(prompt_name, default_prefix="ctx://prompts/")
+    target_uri = resolve_prompt_uri(prompt_name)
     raw_content = read_prompt_with_cascade(ctx, target_uri)
     if raw_content is None:
         raise KeyError(f"Prompt '{prompt_name}' not found.")
@@ -385,7 +387,10 @@ def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str
             p_args = params.get("arguments") or {}
             if not p_name:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Missing prompt 'name'."}}
-            rendered = _render_mcp_prompt(ctx, p_name, p_args)
+            try:
+                rendered = _render_mcp_prompt(ctx, p_name, p_args)
+            except ValueError as ve:
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(ve)}}
             return {"jsonrpc": "2.0", "id": req_id, "result": rendered}
 
         return {

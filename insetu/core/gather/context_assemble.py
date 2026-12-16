@@ -19,7 +19,7 @@ from insetu.core.utils_core import BucketAddress, compute_vfs_sha256, generate_a
 from insetu.core.languages import get_language_provider
 from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent.expressions import vault_if_oversized
-from insetu.core.agent.routine_loader import is_prose_document_uri
+from insetu.core.agent.routine_grammar import is_prose_document_uri
 from .msg_lens import parse_message_uri, project_session_msg_lens as _project_session_msg_lens, project_turn_dossier as _project_turn_dossier
 from .rag_proximity import (
     DECAY_LAMBDA, assemble_blast_radius, clamp_rag_files_to_topology, describe_unresolved_rag_path,
@@ -124,7 +124,7 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
         except Exception:
             return _build_projection_dict(clean_uri, clean_lens, clean_lens, "")
 
-    canon_uri = InSetuURI.canonicalize(clean_uri)
+    canon_uri = str(InSetuURI(clean_uri))
     if InSetuURI(canon_uri).basename == "CODE_INDEX.md":
         tree_txt = _project_code_index_filename_tree(ctx, canon_uri)
         return _build_projection_dict(canon_uri, clean_lens, "outline", tree_txt)
@@ -224,7 +224,7 @@ def assemble_context_payload(
     Resolves targets, applies soft-budget interface slicing, and wraps in a secured nonce envelope.
     """
     clean_strategy = (strategy or ctx.settings.get("rag_strategy", "blast_radius") or "blast_radius").strip().lower()
-    clean_edits = [str(InSetuURI(f)) for f in edit_targets if f]
+    clean_edits = [str(InSetuURI.from_external_input(f)) for f in (edit_targets or []) if f]
 
     if clean_strategy == "llm_scout" and clean_edits:
         res = ctx.call(
@@ -237,7 +237,11 @@ def assemble_context_payload(
         )
         parsed = res.get("parsed") if isinstance(res, dict) else {}
         if isinstance(parsed, dict) and parsed.get("reference_targets"):
-            ref_targets = parsed["reference_targets"]
+            ref_targets = [
+                {**rt, "filepath": str(InSetuURI.from_external_input(rt["filepath"]))}
+                for rt in parsed["reference_targets"]
+                if isinstance(rt, dict) and rt.get("filepath")
+            ]
         else:
             _, ref_targets = assemble_blast_radius(ctx, clean_edits, user_message, history_summary)
     else:
@@ -247,7 +251,7 @@ def assemble_context_payload(
     clean_edits = clamp_uris_to_topology(ctx.workspace_id, clean_edits, expand_dirs=True)
     clamped_explicit_refs = clamp_uris_to_topology(
         ctx.workspace_id,
-        [str(InSetuURI(r)) for r in (reference_files or []) if r],
+        [str(InSetuURI.from_external_input(r)) for r in (reference_files or []) if r],
         expand_dirs=True,
     )
     existing_refs = {r["filepath"] for r in ref_targets}
@@ -260,7 +264,7 @@ def assemble_context_payload(
     ref_targets.sort(key=lambda r: r["filepath"])
 
     tier0_constitution = (
-        [str(InSetuURI(c)) for c in constitution_files if c]
+        [str(InSetuURI.from_external_input(c)) for c in constitution_files if c]
         if constitution_files is not None
         else discover_constitution_files(ctx)
     )
@@ -414,7 +418,7 @@ def pack_envelope_working_set(
                 break
             f_uri, served_l, content_str, tok_cnt, src_sha = file_projections[idx_p]
             art_obj = envelope.artifacts.get(f_uri)
-            if served_l == "full" and art_obj and art_obj.source not in ("user_pinned", "constitution", "step_read", "probe") and not is_prose_document_uri(f_uri):
+            if served_l == "full" and art_obj and art_obj.source not in ("user_pinned", "constitution", "step_read", "probe", "run_pin") and not is_prose_document_uri(f_uri):
                 sliced_proj = project_resource_lens(ctx, f_uri, lens="slice")
                 s_content = sliced_proj.get("content") or ""
                 s_tok = int(sliced_proj.get("tokens") or (len(s_content) // 4))
@@ -503,10 +507,10 @@ def resolve_envelope_query_directives(
     envelope,
     directives: List[str],
     clamp_fn=None,
-) -> Tuple[List[str], Set[str]]:
+) -> Tuple[List[str], Set[str], List[Dict[str, str]]]:
     """
     Parses `<<<<<<< QUERY_CONTEXT` lines (`+ vfs://...`, `- vfs://...`, `msg://<id>`)
-    into `(clamped_add_uris, clamped_drop_uris)`, materializing any recalled `msg://`
+    into `(clamped_add_uris, clamped_drop_uris, discoveries)`, materializing any recalled `msg://`
     session messages onto `envelope.recalled_messages_text`.
     """
     raw_add_uris: List[str] = []
@@ -565,21 +569,22 @@ def resolve_envelope_query_directives(
         envelope.holding["recalled_messages_text"] = joined_recalled
     clamped_drop = set(effective_clamp(ctx, raw_drop_uris)) if raw_drop_uris else set()
     envelope.query_context_requested_uris = list(dict.fromkeys(list(getattr(envelope, "query_context_requested_uris", None) or []) + clamped_add))
+    discoveries: List[Dict[str, str]] = []
     if isinstance(envelope.active_plan, dict) and envelope.active_plan.get("tasks"):
-        from insetu.core.agent.plan_ledger import record_step_read as _record_step_read
-        act_t, _ = _record_step_read(envelope.active_plan, clamped_add)
-        from insetu.core.agent.schemas.plan import (
-            canonicalize_plan_uris as _canon_plan_uris,
-            format_active_plan_meta_projection as _format_plan_meta,
-        )
+        from insetu.core.agent.schemas.plan import normalize_plan_uris as _norm_plan_uris
+        from insetu.core.agent.step_state import first_open_plan_task as _first_open_plan_task
+        act_t = _first_open_plan_task(envelope.active_plan)
         if act_t is not None:
-            t_targets = set(_canon_plan_uris(act_t.get("targets")))
+            t_targets = set(_norm_plan_uris(act_t.get("targets"), strict=False))
             for u in clamped_add:
-                if InSetuURI.canonicalize(str(u)) not in t_targets:
+                norm_u = str(InSetuURI.from_external_input(u))
+                if norm_u not in t_targets:
                     envelope.add_reference_target(u, reason="probe", lens="full", source="probe")
-            envelope.active_plan_prompt_block = _format_plan_meta(envelope.active_plan)
+                    discoveries.append({"uri": norm_u, "reason": "query_context"})
+    else:
+        discoveries = [{"uri": str(InSetuURI.from_external_input(u)), "reason": "query_context"} for u in clamped_add]
     envelope.apply_working_set_delta(add=clamped_add, drop=list(clamped_drop), source="probe")
-    return clamped_add, clamped_drop
+    return clamped_add, clamped_drop, discoveries
 
 
 def _readable_by_query(ctx, uri: str) -> bool:
@@ -649,7 +654,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
         if not raw_fp or not sym:
             return {"error": "symbol_def requires target formatted with filepath and symbol (e.g. 'filepath#SymbolName')."}
         try:
-            fp = InSetuURI.canonicalize(raw_fp)
+            fp = str(InSetuURI.from_external_input(raw_fp))
         except Exception:
             return {"error": f"Invalid file URI '{raw_fp}'."}
         if not _readable_by_query(ctx, fp):
@@ -660,7 +665,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
     if q_type == "file_slice":
         raw_fp = str(req.get("filepath") or req.get("file") or "").strip()
         try:
-            fp = InSetuURI.canonicalize(raw_fp)
+            fp = str(InSetuURI.from_external_input(raw_fp))
         except Exception:
             return {"error": f"Invalid file URI '{raw_fp}'."}
         if not _readable_by_query(ctx, fp):

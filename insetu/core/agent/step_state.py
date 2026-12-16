@@ -301,3 +301,15 @@ def format_invalid_kind_feedback(invalid_items: List[Dict[str, Any]]) -> str:
     lines.append(f"Valid kinds are strictly: {', '.join(EPISTEMIC_MODES)}.")
     lines.append("Please re-emit your corrected reply using one of the six valid kinds.")
     return "\n".join(lines)
+
+
+def format_invalid_uri_feedback(invalid_items: List[Dict[str, Any]]) -> str:
+    """Formats a same-hop refusal note listing invalid TASK_MANAGE URIs."""
+    lines = ["=== INVALID TASK URI FEEDBACK ==="]
+    for item in invalid_items:
+        tid = item.get("task_id") or "?"
+        bad = item.get("invalid_uri", "")
+        lines.append(f"- Task [{tid}] declared invalid URI ({bad}); nothing from that reply was staged or applied.")
+    lines.append("Use canonical vfs://, ctx://, or ws:// URIs with no '..' traversal segments.")
+    lines.append("Please re-emit your corrected reply with valid URIs.")
+    return "\n".join(lines)

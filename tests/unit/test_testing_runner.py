@@ -1461,7 +1461,7 @@ def test_no_private_akasa_worker_schema_import():
 
 
 def test_web_chat_state_merge_preserves_unknown_keys_and_corrupt_json(testing_workspace):
-    """Condition 1 (#2, #14): unknown keys survive completed turn, paused turn (with/without runs), checkpoint, and rewind; 'null'/corrupt reads as {}."""
+    """Condition 1 (#2, #14) & D1: unknown keys survive completed turn, paused turn, checkpoint, and rewind; 'null' reads as {}; corrupt JSON raises ValueError."""
     from insetu.core.agent import session_ledger as _sl
     from insetu.core.agent.engine_agent import AGENT_SCHEMA as _AGENT_SCHEMA, agent_bp as _agent_bp
     from insetu.core.agent.session_housekeeping import settle_create_session as _settle_create
@@ -1492,7 +1492,8 @@ def test_web_chat_state_merge_preserves_unknown_keys_and_corrupt_json(testing_wo
     _settle_rewind(ctx, message_id=u_mid, restore_composer=False)
     assert json.loads(_sl.get_session_row(ctx, "ses_wc")["web_chat_state_json"]).get("custom_k") == 42
     assert _sl.merge_web_chat_state("null", a=1) == {"a": 1}
-    assert _sl.merge_web_chat_state("{corrupt", a=1) == {"a": 1}
+    with pytest.raises(ValueError):
+        _sl.merge_web_chat_state("{corrupt", a=1)
 
 
 def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace):

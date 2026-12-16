@@ -10,9 +10,15 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from insetu.core.agent.routine_grammar import (
+    find_non_canonical_routine_uris,
+    format_non_canonical_uri_message,
+    parse_routine_content,
+)
 from insetu.core.agent.routine_loader import load_routine_definition
 from insetu.core.agent.step_state import EPISTEMIC_MODES, required_modes_for_routine, validate_tier_name
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
+from insetu.core.prompts.prompt_uri import resolve_prompt_uri
 from insetu.core.sdk import is_routine_banned_capability
 from insetu.core.utils_core import BoundedCache, InSetuURI, get_sister_repos
 
@@ -139,6 +145,35 @@ def check_routine(ctx, routine: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     if not isinstance(routine, dict):
         return findings
+    inc_p = str(routine.get("include_prompt") or "").strip()
+    if inc_p:
+        try:
+            resolve_prompt_uri(inc_p)
+        except ValueError as exc:
+            findings.append(_finding("error", "invalid_prompt_uri", None, inc_p, str(exc)))
+    bad_uris = find_non_canonical_routine_uris(routine)
+    if bad_uris:
+        file_hash = ""
+        r_fp = str(routine.get("filepath") or "").strip()
+        if r_fp and ctx is not None and hasattr(ctx, "vfs"):
+            raw_r = ctx.vfs.read(r_fp)
+            if isinstance(raw_r, str):
+                file_hash = hashlib.sha256(raw_r.encode("utf-8")).hexdigest()
+        for fld, raw_v, suggested in bad_uris:
+            f_entry = _finding(
+                "error",
+                "non_canonical_uri",
+                None,
+                raw_v,
+                format_non_canonical_uri_message(fld, raw_v, suggested),
+            )
+            f_entry["field"] = fld
+            f_entry["raw_uri"] = raw_v
+            if suggested:
+                f_entry["proposed_fix"] = suggested
+            if file_hash:
+                f_entry["file_hash"] = file_hash
+            findings.append(f_entry)
     all_nodes = _iter_all_routine_nodes(routine.get("nodes"))
     has_bridge_sync = any(
         str(nd.get("type") or "").lower() == "exec" and str(nd.get("capability") or "").strip().lower() == "bridge.sync"
@@ -170,7 +205,11 @@ def check_routine(ctx, routine: Dict[str, Any]) -> List[Dict[str, Any]]:
             raw_prompt = ""
         prompt_uri = str(node.get("prompt_uri") or routine.get("include_prompt") or "").strip()
         if prompt_uri:
-            prompt_uri = InSetuURI.canonicalize(prompt_uri, default_prefix="ctx://prompts/")
+            try:
+                prompt_uri = resolve_prompt_uri(prompt_uri)
+            except ValueError as exc:
+                findings.append(_finding("error", "invalid_prompt_uri", node_id, prompt_uri, str(exc)))
+                continue
 
         if mode_prompts:
             for m_key in mode_prompts:
@@ -251,7 +290,13 @@ def attach_routine_problems(ctx, routines: List[Dict[str, Any]]) -> List[Dict[st
             summary["problems"] = cached
             continue
         try:
-            problems = check_routine(ctx, load_routine_definition(ctx, ref))
+            if summary.get("refused") and str(ref or "").startswith(("ctx://", "ws://", "vfs://")):
+                raw_txt = ctx.vfs.read(str(ref)) or ""
+                loaded_r = parse_routine_content(raw_txt, fallback_id=str(summary.get("id") or "routine"), is_markdown=str(ref).endswith(".md"), strict_uris=False)
+                loaded_r["filepath"] = str(ref)
+            else:
+                loaded_r = load_routine_definition(ctx, ref)
+            problems = check_routine(ctx, loaded_r)
         except Exception as exc:
             summary["problems"] = [_finding("error", "routine_unreadable", None, summary.get("filepath"), f"The routine could not be loaded: {exc}")]
             continue

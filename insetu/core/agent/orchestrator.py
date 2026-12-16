@@ -36,13 +36,17 @@ from insetu.core.agent.handoff_contract import (
     collect_wavefront_handoff_branches,
 )
 from insetu.core.agent.llm_contract import execute_llm_dag_node
-from insetu.core.agent.plan_ledger import execute_bridge_sync_and_test_gate
-from insetu.core.agent.routine_loader import (
+from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate
+from insetu.core.agent.routine_grammar import (
     compile_node_wavefronts as _compile_node_wavefronts,
-    is_prose_document_uri, load_routine_definition, persist_routine_response as _persist_routine_response,
+    is_prose_document_uri,
+)
+from insetu.core.agent.routine_loader import (
+    load_routine_definition, persist_routine_response as _persist_routine_response,
     resolve_routine_mode,
 )
-from insetu.core.agent.step_state import clamp_mode_for_routine, first_open_plan_task, resolve_auto_sub_routine, resolve_step_state
+from insetu.core.agent.step_state import clamp_mode_for_routine, resolve_auto_sub_routine, resolve_step_state
+from insetu.core.agent.working_set import mount_run_pins_on_envelope
 from insetu.core.llm.llm_telemetry import (
     DEFAULT_SESSION_BUDGET_STEP_USD,
     DEFAULT_SESSION_BUDGET_USD,
@@ -215,26 +219,19 @@ def _execute_declarative_routine_body(
     envelope.pinned_repos = list(all_sister_repos)
     if extra_inputs.get("profile_id"):
         envelope.profile_id = str(extra_inputs["profile_id"])
-    envelope.apply_working_set_delta(
-        add=seed_editable,
-        slice_uris=seed_readonly,
-        source="user_pinned",
-    )
+    if _depth == 0:
+        envelope.apply_working_set_delta(
+            add=seed_editable,
+            slice_uris=seed_readonly,
+            source="user_pinned",
+        )
     hydrated_run_pins = clamp_uris_to_topology(
         ctx.workspace_id,
         list(extra_inputs.get("run_pinned_files") or (envelope.run_pinned_files if envelope is not None else []) or []),
         expand_dirs=False,
     )
-    act_t_init = first_open_plan_task(extra_inputs.get("active_plan") if isinstance(extra_inputs.get("active_plan"), dict) else envelope.active_plan)
-    act_target_set = {InSetuURI.canonicalize(str(u)) for u in ((act_t_init or {}).get("targets") or []) if u}
-    if hydrated_run_pins:
-        envelope.run_pinned_files = list(dict.fromkeys(list(envelope.run_pinned_files or []) + hydrated_run_pins))
-        for rp_uri in hydrated_run_pins:
-            if rp_uri in act_target_set:
-                envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != rp_uri]
-                envelope.apply_working_set_delta(add=[rp_uri], source="run_pin")
-            else:
-                envelope.add_reference_target(rp_uri, reason="run_pin", lens="full", source="run_pin")
+    plan_for_pins = extra_inputs.get("active_plan") if isinstance(extra_inputs.get("active_plan"), dict) else envelope.active_plan
+    mount_run_pins_on_envelope(envelope, hydrated_run_pins, active_plan=plan_for_pins)
     if routine_includes:
         envelope.apply_working_set_delta(add=routine_includes, source="routine_include")
 
@@ -288,7 +285,7 @@ def _execute_declarative_routine_body(
         list(routine.get("includes") or [])
         + ([routine["include_prompt"]] if routine.get("include_prompt") else [])
         + [n.get("prompt_uri") for n in ordered_nodes if isinstance(n, dict) and n.get("prompt_uri")]
-        + list(attached_files or [])
+        + list(seed_editable or [])
     )
     sys_landmarks = build_sys_landmarks_context(
         ctx,
@@ -435,11 +432,12 @@ def _execute_declarative_routine_body(
                     f"Security Guardrail: Mutating capability '{action}' in node '{nid}' is not permitted in read-only '{clean_mode}' mode."
                 )
             if action in ("context.assemble", "gather.context.assemble", "gather.pack_selection"):
-                expand_scouted_working_set_targets(
+                discoveries = expand_scouted_working_set_targets(
                     ctx, envelope, user_prompt=user_prompt,
                     all_sister_repos=all_sister_repos, primary_repo_name=primary_repo_name,
                     is_prose_fn=is_prose_document_uri, discover_const_fn=discover_constitution_files,
                 )
+                apply_gather_plan_discoveries(envelope, discoveries)
 
             if action in ("context.assemble", "gather.context.assemble"):
                 assembled = assemble_context_payload(

@@ -25,11 +25,10 @@ from insetu.core.agent import session_ledger
 from insetu.core.agent.session_ledger import (
     SessionRewindError,
     get_session_first_message_ts,
-    load_session_messages_state,
     next_session_seq,
     session_transaction,
 )
-from insetu.core.agent.session_views import compact_session_history
+from insetu.core.agent.session_views import compact_session_history, load_session_messages_state
 from insetu.core.agent.session_housekeeping import (
     settle_bind_active_job,
     settle_budget_ratchet,
@@ -715,13 +714,15 @@ class TestTurnSettlement(unittest.TestCase):
             "    ctx.db.execute('SELECT * FROM chat_sessions WHERE session_id=?', ('s1',))\n"
             "    ctx.db.get_by_id('chat_sessions', 's1', id_col='session_id')\n"
             "    ctx.get_db('agent').get_all('chat_messages')\n"
+            "    ctx.db.execute('SELECT * FROM session_json_quarantine WHERE session_id=?', ('s1',))\n"
+            "    ctx.db.get_all('session_json_quarantine')\n"
         )
         violations = []
         with patch("tests.fitness.rules_python.report_violation", side_effect=lambda rule, fp, ln, msg: violations.append((rule, ln, msg))):
             eng_path = Path("insetu/core/agent/engine_agent.py")
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(bad_read_src))
             hits = [v for v in violations if v[0] == "SESSION_TABLE_SINGLE_READER"]
-            self.assertEqual(len(hits), 6, f"Expected 6 SESSION_TABLE_SINGLE_READER violations, got: {hits}")
+            self.assertEqual(len(hits), 8, f"Expected 8 SESSION_TABLE_SINGLE_READER violations, got: {hits}")
 
             violations.clear()
             sl_path = Path("insetu/core/agent/session_ledger.py")
@@ -1041,6 +1042,8 @@ class TestTurnSettlement(unittest.TestCase):
             "    db_alias = ctx.db\n"
             "    db_alias.delete('chat_sessions', 'session_id', 's1')\n"
             "    ctx.get_db('agent').insert_or_replace('chat_messages', {'message_id': 'm1'})\n"
+            "    ctx.db.execute('INSERT INTO session_json_quarantine (quarantine_id) VALUES (?)', ('q1',))\n"
+            "    ctx.db.delete('session_json_quarantine', 'session_id', 's1')\n"
         )
         ok_read_src = (
             "def ok_read(ctx):\n"
@@ -1051,7 +1054,7 @@ class TestTurnSettlement(unittest.TestCase):
             eng_path = Path("insetu/core/agent/engine_agent.py")
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(bad_src))
             single_writer_hits = [v for v in violations if v[0] == "SESSION_TABLE_SINGLE_WRITER"]
-            self.assertEqual(len(single_writer_hits), 7, f"Expected 7 SESSION_TABLE_SINGLE_WRITER violations, got: {single_writer_hits}")
+            self.assertEqual(len(single_writer_hits), 9, f"Expected 9 SESSION_TABLE_SINGLE_WRITER violations, got: {single_writer_hits}")
 
             violations.clear()
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(ok_read_src))
@@ -1079,6 +1082,8 @@ class TestTurnSettlement(unittest.TestCase):
             "insetu/core/agent/turn_settlement.py",
             "insetu/core/agent/session_housekeeping.py",
             "insetu/core/agent/session_views.py",
+            "insetu/core/agent/session_heal.py",
+            "insetu/core/agent/session_rewind.py",
             "insetu/core/agent/session_ledger.py",
         ):
             violations = []

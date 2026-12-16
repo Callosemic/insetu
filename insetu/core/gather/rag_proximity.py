@@ -67,8 +67,8 @@ def clamp_rag_files_to_topology(
             continue
         has_scheme = "://" in clean_f
         try:
-            canon = InSetuURI.canonicalize(clean_f)
-            u_obj = InSetuURI(canon)
+            u_obj = InSetuURI.from_external_input(clean_f)
+            canon = str(u_obj)
         except Exception:
             canon, u_obj = "", None
         if u_obj is not None and u_obj.scheme and u_obj.scheme != "vfs":
@@ -245,11 +245,11 @@ def expand_scouted_working_set_targets(
     primary_repo_name: str,
     is_prose_fn,
     discover_const_fn,
-) -> None:
+) -> Dict[str, Any]:
     """
     Consolidates scouted candidate files on `RoutineEnvelope`, extracts deterministic file references
-    from attached/inspected documents, scopes the working set to the active `PlanTask` (when a multi-step
-    plan is active), expands 1-hop AST/affinity neighbors at `slice` lens, and refreshes Tier 0 constitution.
+    from attached/inspected documents, scopes the working set to the active `PlanTask`, expands 1-hop
+    AST/affinity neighbors at `slice` lens, and returns plan/read discoveries without mutating `envelope.active_plan`.
     """
     raw_scout_list = list(envelope.scouted_candidate_files or [])
 
@@ -288,17 +288,17 @@ def expand_scouted_working_set_targets(
                 scouted_files.append(doc_ref_fp)
         relevant_repos = _infer_repos(combined_docs_str)
 
-    # --- Active Plan Resolution (Canonical PlanDocument or Existing Session Plan) ---
+    # --- Active Plan Discovery (Read-Only in Gather; Agent Records Discoveries) ---
     from insetu.core.agent.schemas.plan import (
-        format_active_plan_meta_projection as _format_plan_meta,
         normalize_active_plan_dict as _norm_plan_dict,
+        normalize_plan_uris as _norm_plan_uris,
         parse_plan_markdown as _parse_plan_md,
     )
-
-    from insetu.core.agent.plan_ledger import enrich_plan_task_reads as _enrich_plan_reads
     from insetu.core.agent.step_state import first_open_plan_task as _first_open_plan_task
+    from insetu.core.agent.working_set import mount_run_pins_on_envelope as _mount_run_pins
 
     existing_plan = envelope.active_plan if isinstance(envelope.active_plan, dict) else None
+    discovered_plan: Optional[Dict[str, Any]] = None
     plan_source_uri = next(
         (u for u, art in envelope.artifacts.items() if art.bucket != "governance" and is_prose_fn(u)),
         "",
@@ -309,7 +309,7 @@ def expand_scouted_working_set_targets(
         ok_p, parsed_doc, _ = _parse_plan_md(raw_plan_txt)
         doc_tasks = ([t for s in parsed_doc.sprints for t in s.tasks] if parsed_doc and parsed_doc.tier == "epic" else (parsed_doc.tasks if parsed_doc else []))
         if ok_p and parsed_doc and doc_tasks:
-            existing_plan = _norm_plan_dict(
+            discovered_plan = _norm_plan_dict(
                 [t.to_dict() for t in doc_tasks],
                 title=parsed_doc.title,
                 source_uri=plan_source_uri,
@@ -318,7 +318,7 @@ def expand_scouted_working_set_targets(
                 clamp_fn=lambda uris: clamp_rag_files_to_topology(ctx, uris, allowed_repos=all_sister_repos, allow_genesis=True),
             )
     elif raw_scout_tasks:
-        existing_plan = _norm_plan_dict(
+        discovered_plan = _norm_plan_dict(
             raw_scout_tasks,
             title=f"Plan: {user_prompt[:48]}",
             source_uri=plan_source_uri,
@@ -328,6 +328,7 @@ def expand_scouted_working_set_targets(
             clamp_fn=lambda uris: clamp_rag_files_to_topology(ctx, uris, allowed_repos=all_sister_repos, allow_genesis=True),
         )
 
+    plan_view = discovered_plan if discovered_plan is not None else existing_plan
     raw_global_list = list(getattr(envelope, "scouted_global_files", None) or [])
     global_files = [
         gf for gf in (clamp_rag_files_to_topology(ctx, raw_global_list, allowed_repos=allowed, allow_genesis=False) if raw_global_list else [])
@@ -338,34 +339,43 @@ def expand_scouted_working_set_targets(
     global_prose_docs = [gf for gf in global_files if is_prose_fn(gf)]
     global_code_slices = [gf for gf in global_files if not is_prose_fn(gf)]
 
-    # 3. Enrich every task's `reads` (never `targets`) with files mentioned in its `description` or `test_contract`,
-    # mount step reads via ContextSliceReference at full lens, and preserve run pins and probe reads across rotation.
     run_pins = list(dict.fromkeys(
         list(getattr(envelope, "run_pinned_files", None) or [])
         + ([plan_source_uri] if plan_source_uri else [])
-        + ([str(existing_plan.get("source_uri"))] if isinstance(existing_plan, dict) and existing_plan.get("source_uri") else [])
+        + ([str(plan_view.get("source_uri"))] if isinstance(plan_view, dict) and plan_view.get("source_uri") else [])
     ))
     envelope.run_pinned_files = run_pins
+    task_read_discoveries: Dict[str, List[Dict[str, str]]] = {}
     step_reads_set: Set[str] = set()
-    if isinstance(existing_plan, dict) and len(existing_plan.get("tasks") or []) >= 1:
-        for t_item in existing_plan["tasks"]:
+    if isinstance(plan_view, dict) and len(plan_view.get("tasks") or []) >= 1:
+        for t_item in plan_view["tasks"]:
             if not isinstance(t_item, dict):
                 continue
+            tid = str(t_item.get("id") or "")
+            t_targets_set = set(_norm_plan_uris(t_item.get("targets"), strict=False))
             t_desc = str(t_item.get("description") or "")
-            extra_r = [
-                df for df in extract_doc_referenced_files(ctx, t_desc, t_desc, allowed_repos=all_sister_repos, max_files=6)
-                if df and InSetuURI(df).basename != "CODE_INDEX.md"
-            ]
+            disc_list: List[Dict[str, str]] = []
+            seen_disc: Set[str] = set()
+            for df in extract_doc_referenced_files(ctx, t_desc, t_desc, allowed_repos=all_sister_repos, max_files=6):
+                if df and InSetuURI(df).basename != "CODE_INDEX.md" and df not in t_targets_set and df not in seen_disc:
+                    disc_list.append({"uri": df, "reason": "description"})
+                    seen_disc.add(df)
             if t_item.get("test_contract"):
                 tc_uri = str(t_item["test_contract"]).split("::", 1)[0].strip()
-                extra_r.extend(clamp_rag_files_to_topology(ctx, [tc_uri], allowed_repos=all_sister_repos, allow_genesis=True))
-            _enrich_plan_reads(t_item, extra_r)
+                for tcf in clamp_rag_files_to_topology(ctx, [tc_uri], allowed_repos=all_sister_repos, allow_genesis=True):
+                    if tcf and tcf not in t_targets_set and tcf not in seen_disc:
+                        disc_list.append({"uri": tcf, "reason": "test_contract"})
+                        seen_disc.add(tcf)
+            if tid and disc_list:
+                task_read_discoveries[tid] = disc_list
 
-        act_task = _first_open_plan_task(existing_plan)
-        if act_task and (act_task.get("targets") or act_task.get("reads")):
+        act_task = _first_open_plan_task(plan_view)
+        act_id = str((act_task or {}).get("id") or "")
+        act_extra_reads = [d["uri"] for d in task_read_discoveries.get(act_id, [])]
+        if act_task and (act_task.get("targets") or act_task.get("reads") or act_extra_reads):
             step_targets = list(act_task.get("targets") or [])
             step_target_set = set(step_targets)
-            step_reads = [r for r in (act_task.get("reads") or []) if r not in step_target_set]
+            step_reads = [r for r in dict.fromkeys(list(act_task.get("reads") or []) + act_extra_reads) if r not in step_target_set]
             step_reads_set = set(step_reads)
             ro_run_pins = [rp for rp in run_pins if rp not in step_target_set]
             ro_run_pin_set = set(ro_run_pins)
@@ -381,7 +391,7 @@ def expand_scouted_working_set_targets(
                 if f not in keep_set
             ]
             for df in deferred_files:
-                if df in envelope.artifacts and envelope.artifacts[df].source not in ("user_pinned", "probe"):
+                if df in envelope.artifacts and envelope.artifacts[df].source not in ("user_pinned", "probe", "run_pin"):
                     del envelope.artifacts[df]
                     envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != df]
                 if df not in dropped_hop1:
@@ -389,19 +399,15 @@ def expand_scouted_working_set_targets(
             for g_code in global_code_slices:
                 if g_code not in step_target_set and g_code not in step_reads_set and g_code in envelope.artifacts and envelope.artifacts[g_code].source != "user_pinned":
                     del envelope.artifacts[g_code]
-            for rp_uri in run_pins:
-                if rp_uri in step_target_set:
-                    envelope.reference_targets = [r for r in envelope.reference_targets if r.filepath != rp_uri]
-                else:
-                    envelope.add_reference_target(rp_uri, reason="run_pin", lens="full", source="run_pin")
+            _mount_run_pins(envelope, run_pins, active_plan=plan_view)
             for r_uri in step_reads:
                 envelope.add_reference_target(r_uri, reason="step_read", lens="full", source="step_read")
             scouted_files = list(dict.fromkeys(prose_docs_to_keep + step_targets))
             relevant_repos = list({
                 InSetuURI(f).repo for f in (step_targets + step_reads) if InSetuURI(f).scheme == "vfs" and InSetuURI(f).repo
             }) or relevant_repos
-        envelope.active_plan = existing_plan
-        envelope.active_plan_prompt_block = _format_plan_meta(existing_plan)
+    elif run_pins:
+        _mount_run_pins(envelope, run_pins, active_plan=plan_view)
 
     envelope.apply_working_set_delta(
         add=scouted_files,
@@ -410,7 +416,7 @@ def expand_scouted_working_set_targets(
         source="scout_hop1",
     )
     code_seeds = [u for u in envelope.editable_files if not is_prose_fn(u)]
-    if code_seeds and (is_deterministic_scout or (isinstance(existing_plan, dict) and len(existing_plan.get("tasks") or []) >= 2)):
+    if code_seeds and (is_deterministic_scout or (isinstance(plan_view, dict) and len(plan_view.get("tasks") or []) >= 2)):
         _, blast_refs = assemble_blast_radius(ctx, code_seeds, user_message=user_prompt)
         blast_uris: List[str] = []
         blast_sym_map: Dict[str, List[str]] = {}
@@ -433,6 +439,12 @@ def expand_scouted_working_set_targets(
     envelope.file_token_map = build_context_file_metrics(
         ctx, scoped_const, envelope.readonly_files, envelope.editable_files
     )
+    return {
+        "discovered_plan": discovered_plan,
+        "plan_source_uri": plan_source_uri,
+        "task_read_discoveries": task_read_discoveries,
+        "run_pins": run_pins,
+    }
 
 
 

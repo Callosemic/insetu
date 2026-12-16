@@ -16,19 +16,46 @@ from insetu.core.utils_core import InSetuURI, parse_frontmatter, update_frontmat
 PLAN_TIERS = ("epic", "sprint")
 
 
-def canonicalize_plan_uris(uris: Any) -> List[str]:
-    """Canonicalizes and deduplicates a sequence of plan target or read URIs at ingress."""
+_ALLOWED_PLAN_SCHEMES = frozenset({"vfs", "ctx", "ws"})
+
+
+def normalize_plan_uri(raw: Any, *, strict: bool = True) -> str:
+    """Normalizes a single plan target, read, or file URI via InSetuURI.from_external_input; raises ValueError on invalid URIs when strict=True (ingress)."""
+    clean = str(raw or "").strip()
+    if not clean:
+        return ""
+    try:
+        uri_obj = InSetuURI.from_external_input(clean, default_scheme="vfs")
+        norm = str(uri_obj)
+        scheme_l = (uri_obj.scheme or "").lower()
+        rest = norm.split("://", 1)[1] if "://" in norm else ""
+        segs = [s for s in rest.split("/") if s]
+        if scheme_l not in _ALLOWED_PLAN_SCHEMES or not segs or ".." in segs or any(":" in s for s in segs):
+            raise ValueError(f"Invalid plan URI '{clean}'.")
+        return norm
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"Invalid plan URI '{clean}': {exc}") from exc
+        return clean
+
+
+def normalize_plan_uris(uris: Any, *, strict: bool = True) -> List[str]:
+    """Normalizes and deduplicates a list or tuple of plan URI strings; raises TypeError on wrong types when strict=True, and tolerantly skips/returns [] when strict=False."""
+    if uris is None:
+        return []
+    if not isinstance(uris, (list, tuple)):
+        if strict:
+            raise TypeError(f"normalize_plan_uris expects a list or tuple of URI strings, got {type(uris).__name__}.")
+        return []
     out: List[str] = []
-    for u in (uris or []):
-        raw = str(u or "").strip()
-        if not raw:
+    for u in uris:
+        if not isinstance(u, str):
+            if strict:
+                raise TypeError(f"normalize_plan_uris expects string items, got {type(u).__name__}.")
             continue
-        try:
-            canon = InSetuURI.canonicalize(raw)
-        except Exception:
-            canon = raw
-        if canon and canon not in out:
-            out.append(canon)
+        norm = normalize_plan_uri(u, strict=strict)
+        if norm and norm not in out:
+            out.append(norm)
     return out
 
 
@@ -156,9 +183,12 @@ def parse_plan_markdown(raw_text: str) -> Tuple[bool, Optional[PlanDocument], st
             if tx_match and not tx_id:
                 tx_id = f"tx_{tx_match.group(1)}"
 
-            canon_targets = canonicalize_plan_uris(targets)
-            canon_t_set = set(canon_targets)
-            canon_reads = [r for r in canonicalize_plan_uris(reads) if r not in canon_t_set]
+            try:
+                canon_targets = normalize_plan_uris(targets)
+                canon_t_set = set(canon_targets)
+                canon_reads = [r for r in normalize_plan_uris(reads) if r not in canon_t_set]
+            except (ValueError, TypeError) as exc:
+                return False, None, f"Task '{t_id}' has invalid URI: {exc}"
             task = PlanTask(
                 id=t_id,
                 description=desc,
@@ -319,10 +349,10 @@ def normalize_active_plan_dict(
         if raw_kind not in EPISTEMIC_MODES:
             raise ValueError(f"Task '{t_id}' declared invalid kind {raw_kind!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}.")
         kind_val: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = raw_kind  # type: ignore[assignment]
-        raw_targets = list(rt.get("targets") or rt.get("target_files") or rt.get("files") or [])
-        targets = clamp_fn(raw_targets) if callable(clamp_fn) and raw_targets else [str(x) for x in raw_targets if x]
-        raw_reads = list(rt.get("reads") or [])
-        reads = clamp_fn(raw_reads) if callable(clamp_fn) and raw_reads else [str(x) for x in raw_reads if x]
+        raw_targets = normalize_plan_uris(rt.get("targets") or rt.get("target_files") or rt.get("files") or [])
+        targets = clamp_fn(raw_targets) if callable(clamp_fn) and raw_targets else raw_targets
+        raw_reads = normalize_plan_uris(rt.get("reads") or [])
+        reads = clamp_fn(raw_reads) if callable(clamp_fn) and raw_reads else raw_reads
         reads = [r for r in reads if r not in targets]
         test_c = str(rt.get("test_contract") or "").strip() or None
         norm_tasks.append(
@@ -346,10 +376,12 @@ def normalize_active_plan_dict(
         return None
 
     active_id = next((t["id"] for t in norm_tasks if not t.get("completed")), None)
+    norm_src = normalize_plan_uri(source_uri) if source_uri else (existing_plan.get("source_uri", "") if isinstance(existing_plan, dict) else "")
+    norm_fp = normalize_plan_uri(plan_filepath) if plan_filepath else (existing_plan.get("plan_filepath", "") if isinstance(existing_plan, dict) else "")
     return {
         "title": title or (existing_plan.get("title") if isinstance(existing_plan, dict) else "Execution Plan"),
-        "source_uri": source_uri or (existing_plan.get("source_uri", "") if isinstance(existing_plan, dict) else ""),
-        "plan_filepath": plan_filepath or (existing_plan.get("plan_filepath", "") if isinstance(existing_plan, dict) else ""),
+        "source_uri": norm_src,
+        "plan_filepath": norm_fp,
         "is_ephemeral": bool(is_ephemeral and not plan_filepath),
         "recommend_file_upgrade": should_recommend_file_upgrade(norm_tasks, is_ephemeral=bool(is_ephemeral and not plan_filepath)),
         "active_task_id": active_id,
@@ -408,181 +440,6 @@ def format_active_plan_meta_projection(active_plan: Optional[Dict[str, Any]]) ->
         lines.extend(other_lines)
     lines.append("============================================================\n")
     return "\n".join(lines)
-
-
-_TASK_MANAGE_BLOCK_RE = re.compile(
-    r'(?:```(?:text|markdown|md)?[ \t]*\r?\n)?'
-    r'(?:<<<<<<<[ \t]*FILE:[ \t]*(?P<file>[^\r\n]+)\r?\n)?'
-    r'(?:<<<<<<<[ \t]*ID:[ \t]*[^\r\n]+\r?\n)?'
-    r'(?:<<<<<<<[ \t]*COMMENT\r?\n[\s\S]*?\r?\n)?'
-    r'<<<<<<<[ \t]*TASK_?MANAGE[ \t]*\r?\n'
-    r'(?P<body>[\s\S]*?)\r?\n'
-    r'>>>>>>>[ \t]*(?:EXECUTE|REPLACE)[ \t]*'
-    r'(?:\r?\n```)?',
-    re.IGNORECASE,
-)
-
-_CHECKBOX_ONLY_SEARCH_REPLACE_RE = re.compile(
-    r'<<<<<<<[ \t]*FILE:[ \t]*(?P<file>[^\r\n]+\.md)\r?\n'
-    r'(?:<<<<<<<[ \t]*ID:[ \t]*[^\r\n]+\r?\n)?'
-    r'(?:<<<<<<<[ \t]*COMMENT\r?\n[\s\S]*?\r?\n)?'
-    r'<<<<<<<[ \t]*SEARCH\r?\n'
-    r'(?P<search>[\s\S]*?)\r?\n'
-    r'=======\r?\n'
-    r'(?P<replace>[\s\S]*?)\r?\n'
-    r'>>>>>>>[ \t]*REPLACE',
-    re.IGNORECASE,
-)
-
-
-def extract_task_manage_directives(
-    raw_text: str,
-    *,
-    allow_checkbox_search_replace: bool = True,
-) -> Tuple[List[Dict[str, Any]], str]:
-    """
-    Extracts explicit `<<<<<<< TASK_MANAGE` / `<<<<<<< TASKMANAGE` blocks AND (when
-    `allow_checkbox_search_replace=True`) auto-detects `SEARCH/REPLACE` blocks on `.md` files
-    whose sole change is flipping `- [ ] [ID]` to `- [x] [ID]`.
-    Returns `(actions_list, remaining_text_without_task_blocks)`.
-    """
-    if not raw_text or "<<<<<<<" not in raw_text:
-        return [], raw_text or ""
-
-    actions: List[Dict[str, Any]] = []
-
-    def _parse_task_manage_body(body_str: str, target_file: str = "") -> None:
-        for raw_ln in (body_str or "").splitlines():
-            ln = raw_ln.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            upper_ln = ln.upper()
-            if upper_ln.startswith(("COMPLETE:", "DONE:", "CHECK:")):
-                ids_part = ln.split(":", 1)[1].strip()
-                for tid in re.split(r'[,\s]+', ids_part):
-                    clean_id = tid.strip().strip("[]")
-                    if clean_id:
-                        actions.append({"op": "complete", "task_id": clean_id, "file": target_file})
-            elif upper_ln.startswith(("REOPEN:", "UNCHECK:")):
-                ids_part = ln.split(":", 1)[1].strip()
-                for tid in re.split(r'[,\s]+', ids_part):
-                    clean_id = tid.strip().strip("[]")
-                    if clean_id:
-                        actions.append({"op": "reopen", "task_id": clean_id, "file": target_file})
-            elif upper_ln.startswith("ACTIVE:"):
-                clean_id = ln.split(":", 1)[1].strip().strip("[]")
-                if clean_id:
-                    actions.append({"op": "set_active", "task_id": clean_id, "file": target_file})
-            elif upper_ln.startswith("DROP:"):
-                clean_id = ln.split(":", 1)[1].strip().strip("[]")
-                if clean_id:
-                    actions.append({"op": "drop", "task_id": clean_id, "file": target_file})
-            elif upper_ln.startswith(("ADD:", "UPDATE:", "EDIT:")):
-                op_name = "update" if upper_ln.startswith(("UPDATE:", "EDIT:")) else "add"
-                spec_str = ln.split(":", 1)[1].strip()
-                parts = [p.strip() for p in spec_str.split("|") if p.strip()]
-                if not parts:
-                    continue
-                new_id = parts[0].strip("[]")
-                has_kind_seg = False
-                kind_v: Optional[str] = None
-                targets_v: Optional[List[str]] = None
-                reads_v: Optional[List[str]] = None
-                test_v: Optional[str] = None
-                desc_parts: List[str] = []
-                for seg in parts[1:]:
-                    if seg.lower().startswith("kind:"):
-                        has_kind_seg = True
-                        kind_v = seg.split(":", 1)[1].strip().lower()
-                    elif seg.lower().startswith("targets:"):
-                        targets_v = [u.strip() for u in re.split(r'[,\s]+', seg.split(":", 1)[1].strip()) if u.strip()]
-                    elif seg.lower().startswith("reads:"):
-                        reads_v = [u.strip() for u in re.split(r'[,\s]+', seg.split(":", 1)[1].strip()) if u.strip()]
-                    elif seg.lower().startswith(("test:", "test_contract:")):
-                        test_v = seg.split(":", 1)[1].strip()
-                    else:
-                        desc_parts.append(seg)
-                desc_v = " — ".join(desc_parts) if desc_parts else ("" if op_name == "update" else new_id)
-                act_entry: Dict[str, Any] = {
-                    "op": op_name,
-                    "task_id": new_id,
-                    "file": target_file,
-                }
-                if has_kind_seg:
-                    if kind_v in EPISTEMIC_MODES:
-                        act_entry["kind"] = kind_v
-                    else:
-                        act_entry["invalid_kind"] = kind_v if kind_v is not None else ""
-                elif op_name == "add":
-                    act_entry["kind"] = "edit"
-                if desc_v:
-                    act_entry["description"] = desc_v
-                if targets_v is not None:
-                    act_entry["targets"] = targets_v
-                elif op_name == "add":
-                    act_entry["targets"] = []
-                if reads_v is not None:
-                    act_entry["reads"] = reads_v
-                elif op_name == "add":
-                    act_entry["reads"] = []
-                if test_v is not None or op_name == "add":
-                    act_entry["test_contract"] = test_v
-                actions.append(act_entry)
-            else:
-                m_chk = _TASK_LINE_RE.match(ln)
-                if m_chk:
-                    is_done = m_chk.group("checked").lower() == "x"
-                    tid = m_chk.group("id").strip()
-                    if is_done:
-                        actions.append({"op": "complete", "task_id": tid, "file": target_file})
-                    else:
-                        targets, reads, test_c, _, parsed_kind = _parse_task_metadata(m_chk.group("meta") or "")
-                        chk_entry: Dict[str, Any] = {
-                            "op": "add",
-                            "task_id": tid,
-                            "description": m_chk.group("desc").strip(),
-                            "targets": targets,
-                            "reads": [r for r in reads if r not in targets],
-                            "test_contract": test_c,
-                            "file": target_file,
-                        }
-                        if parsed_kind is None:
-                            chk_entry["kind"] = "edit"
-                        elif parsed_kind in EPISTEMIC_MODES:
-                            chk_entry["kind"] = parsed_kind
-                        else:
-                            chk_entry["invalid_kind"] = parsed_kind
-                        actions.append(chk_entry)
-
-    cleaned = _TASK_MANAGE_BLOCK_RE.sub(
-        lambda m: (_parse_task_manage_body(m.group("body"), (m.group("file") or "").strip()) or ""),
-        raw_text,
-    )
-
-    def _check_if_pure_checkbox_flip(m: re.Match) -> str:
-        s_txt = (m.group("search") or "").strip()
-        r_txt = (m.group("replace") or "").strip()
-        f_uri = (m.group("file") or "").strip()
-        s_norm = re.sub(r'^\s*-\s+\[[ xX]\]\s+', '- [ ] ', s_txt, flags=re.MULTILINE)
-        r_norm = re.sub(r'^\s*-\s+\[[ xX]\]\s+', '- [ ] ', r_txt, flags=re.MULTILINE)
-        r_norm_no_tx = re.sub(r'\s*\(tx_[a-zA-Z0-9_,]+\)', '', r_norm)
-        if s_norm != r_norm_no_tx or s_txt == r_txt:
-            return m.group(0)
-        s_tasks = {tm.group("id"): (tm.group("checked").lower() == "x") for tm in _TASK_LINE_RE.finditer(s_txt)}
-        r_tasks = {tm.group("id"): (tm.group("checked").lower() == "x") for tm in _TASK_LINE_RE.finditer(r_txt)}
-        if not r_tasks:
-            return m.group(0)
-        found_flips = 0
-        for tid, r_done in r_tasks.items():
-            if tid in s_tasks and s_tasks[tid] != r_done:
-                actions.append({"op": "complete" if r_done else "reopen", "task_id": tid, "file": f_uri})
-                found_flips += 1
-        return "" if found_flips > 0 else m.group(0)
-
-    if allow_checkbox_search_replace:
-        cleaned = _CHECKBOX_ONLY_SEARCH_REPLACE_RE.sub(_check_if_pure_checkbox_flip, cleaned)
-    cleaned = re.sub(r'```(?:text|markdown|md)?\s*```', '', cleaned)
-    return actions, cleaned.strip()
 
 
 def build_promoted_plan_markdown(plan_obj: Dict[str, Any], session_id: str) -> str:
@@ -649,6 +506,8 @@ def reduce_plan_actions(
     for act in (actions or []):
         if not isinstance(act, dict):
             continue
+        if act.get("invalid_uri") is not None:
+            raise ValueError(f"Task '{act.get('task_id') or '?'}' has invalid URI: {act['invalid_uri']}")
         op = str(act.get("op") or "").lower()
         tid = str(
             act.get("task_id")
@@ -702,22 +561,22 @@ def reduce_plan_actions(
                 if act.get("description"):
                     existing_t["description"] = str(act["description"])
                 if act.get("targets") is not None:
-                    new_targets = canonicalize_plan_uris(act["targets"])
+                    new_targets = normalize_plan_uris(act["targets"])
                     existing_t["targets"] = new_targets
                     target_set = set(new_targets)
                     if existing_t.get("reads"):
-                        existing_t["reads"] = [r for r in canonicalize_plan_uris(existing_t["reads"]) if r not in target_set]
+                        existing_t["reads"] = [r for r in normalize_plan_uris(existing_t["reads"], strict=False) if r not in target_set]
                 if act.get("reads") is not None:
-                    cur_t = set(canonicalize_plan_uris(existing_t.get("targets")))
-                    existing_t["reads"] = [r for r in canonicalize_plan_uris(act["reads"]) if r not in cur_t]
+                    cur_t = set(normalize_plan_uris(existing_t.get("targets"), strict=False))
+                    existing_t["reads"] = [r for r in normalize_plan_uris(act["reads"]) if r not in cur_t]
                 if act.get("test_contract") is not None:
                     existing_t["test_contract"] = act["test_contract"]
                 if act.get("kind") in EPISTEMIC_MODES:
                     existing_t["kind"] = act["kind"]
             else:
-                new_t_list = canonicalize_plan_uris(act.get("targets"))
+                new_t_list = normalize_plan_uris(act.get("targets"))
                 new_t_set = set(new_t_list)
-                new_r_list = [r for r in canonicalize_plan_uris(act.get("reads")) if r not in new_t_set]
+                new_r_list = [r for r in normalize_plan_uris(act.get("reads")) if r not in new_t_set]
                 new_task_dict = PlanTask(
                     id=tid,
                     description=str(act.get("description") or tid),

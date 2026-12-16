@@ -16,13 +16,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope, record_trace_step
 from insetu.core.agent.expressions import evaluate_when_condition, vault_if_oversized as _vault_if_oversized
-from insetu.core.agent.routine_loader import is_prose_document_uri, resolve_raw_node_prompt
+from insetu.core.agent.plan_ledger import record_query_context_reads
+from insetu.core.agent.routine_grammar import is_prose_document_uri
+from insetu.core.agent.routine_loader import resolve_raw_node_prompt
 from insetu.core.agent.schemas import extract_query_context_directives
-from insetu.core.agent.schemas.plan import extract_task_manage_directives
+from insetu.core.agent.schemas.plan import normalize_plan_uris
+from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.agent.step_state import (
     EPISTEMIC_MODES,
     apply_piggybacked_step_state,
     format_invalid_kind_feedback,
+    format_invalid_uri_feedback,
     resolve_and_check_node_tier,
 )
 from insetu.core.bridge.parser import parse_blocks, strip_yomama_blocks_keep_prose
@@ -68,6 +72,29 @@ def _find_invalid_plan_task_kinds(parsed_payload: Any) -> List[Dict[str, Any]]:
             k_val = str(rt["kind"]).strip().lower()
             if k_val not in EPISTEMIC_MODES:
                 bad.append({"task_id": str(rt.get("id") or f"T{idx + 1}"), "invalid_kind": k_val})
+    return bad
+
+
+def _find_invalid_plan_task_uris(parsed_payload: Any) -> List[Dict[str, Any]]:
+    """Returns invalid URI entries from a parsed plan_tasks JSON payload, if any."""
+    if not isinstance(parsed_payload, dict):
+        return []
+    raw_tasks = parsed_payload.get("tasks") or parsed_payload.get("micro_plan")
+    if not isinstance(raw_tasks, list):
+        return []
+    bad: List[Dict[str, Any]] = []
+    for idx, rt in enumerate(raw_tasks):
+        if not isinstance(rt, dict):
+            continue
+        tid = str(rt.get("id") or f"T{idx + 1}")
+        for field_k in ("targets", "target_files", "files", "reads"):
+            raw_list = rt.get(field_k)
+            if raw_list is None:
+                continue
+            try:
+                normalize_plan_uris(raw_list)
+            except (ValueError, TypeError) as exc:
+                bad.append({"task_id": tid, "field": field_k, "error": str(exc)})
     return bad
 
 
@@ -242,6 +269,37 @@ def execute_llm_dag_node(
     else:
         msgs = [{"role": "user", "content": rendered_prompt or user_prompt}]
 
+    def _refuse_if_invalid_plan_tasks(payload: Any) -> bool:
+        bad_kinds = _find_invalid_plan_task_kinds(payload)
+        if bad_kinds:
+            msg = format_invalid_kind_feedback(bad_kinds)
+            with context_lock:
+                envelope.transient_feedback = ""
+                envelope.staged_task_actions = []
+                envelope.scouted_tasks = []
+                set_node_state_fn(nid, {"status": "refused", "error": msg, "invalid_kinds": bad_kinds, "text": ""})
+            record_trace_step(
+                envelope, context_lock, nid, node_type="llm", tier=tier, status="failed",
+                elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid plan task kind",
+            )
+            return True
+        bad_uris = _find_invalid_plan_task_uris(payload)
+        if bad_uris:
+            msg = "Refused plan_tasks payload due to invalid URI(s): " + "; ".join(
+                f"[{b['task_id']}] {b['field']}: {b['error']}" for b in bad_uris
+            )
+            with context_lock:
+                envelope.transient_feedback = ""
+                envelope.staged_task_actions = []
+                envelope.scouted_tasks = []
+                set_node_state_fn(nid, {"status": "refused", "error": msg, "invalid_uris": bad_uris, "text": ""})
+            record_trace_step(
+                envelope, context_lock, nid, node_type="llm", tier=tier, status="failed",
+                elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid plan task URI",
+            )
+            return True
+        return False
+
     if pre_supplied_handoff is not None:
         with context_lock:
             envelope.transient_feedback = ""
@@ -253,8 +311,9 @@ def execute_llm_dag_node(
             else []
         )
         if handoff_queries and not parse_blocks(reply_text):
-            clamped_q, clamped_drop = resolve_envelope_query_directives(ctx, envelope, handoff_queries)
+            clamped_q, clamped_drop, qc_disc = resolve_envelope_query_directives(ctx, envelope, handoff_queries)
             with context_lock:
+                record_query_context_reads(envelope, qc_disc)
                 envelope.global_vars[query_hop_used_key] = True
                 if isinstance(envelope.inputs.get("handoff_responses"), dict):
                     envelope.inputs["handoff_responses"].pop(nid, None)
@@ -299,6 +358,8 @@ def execute_llm_dag_node(
                     envelope.scouted_global_files = list(dict.fromkeys(list(getattr(envelope, "scouted_global_files", []) or []) + clamped_wc_g))
                 raw_wc_tasks = parsed_payload.get("tasks") or parsed_payload.get("micro_plan")
                 if isinstance(raw_wc_tasks, list) and raw_wc_tasks:
+                    if _refuse_if_invalid_plan_tasks(parsed_payload):
+                        return None, None
                     envelope.scouted_tasks = list(raw_wc_tasks)
                 with context_lock:
                     set_node_state_fn(nid, {"status": "running", **parsed_payload, "parsed": parsed_payload})
@@ -319,23 +380,27 @@ def execute_llm_dag_node(
             parsed_payload = {"has_patches": bool(parsed_blocks), "blocks": parsed_blocks} if parsed_blocks else None
         wc_tm, _ = extract_task_manage_directives(reply_text)
         wc_bad_kinds = [a for a in wc_tm if a.get("invalid_kind") is not None]
-        if wc_bad_kinds:
-            refusal_msg = format_invalid_kind_feedback(wc_bad_kinds)
+        wc_bad_uris = [a for a in wc_tm if a.get("invalid_uri") is not None]
+        if wc_bad_kinds or wc_bad_uris:
+            refusal_parts = ([format_invalid_kind_feedback(wc_bad_kinds)] if wc_bad_kinds else []) + (
+                [format_invalid_uri_feedback(wc_bad_uris)] if wc_bad_uris else []
+            )
+            refusal_msg = "\n\n".join(refusal_parts)
             if not envelope.global_vars.get(f"_kind_retry_{nid}"):
                 with context_lock:
                     envelope.global_vars[f"_kind_retry_{nid}"] = True
                     envelope.transient_feedback = refusal_msg
                     if isinstance(envelope.inputs.get("handoff_responses"), dict):
                         envelope.inputs["handoff_responses"].pop(nid, None)
-                    set_node_state_fn(nid, {"status": "paused_for_query_hop", "invalid_kinds": wc_bad_kinds})
+                    set_node_state_fn(nid, {"status": "paused_for_query_hop", "invalid_kinds": wc_bad_kinds, "invalid_uris": wc_bad_uris})
                 return None, None
             with context_lock:
                 envelope.transient_feedback = ""
                 envelope.staged_task_actions = []
-                set_node_state_fn(nid, {"status": "refused", "error": refusal_msg, "invalid_kinds": wc_bad_kinds, "text": ""})
+                set_node_state_fn(nid, {"status": "refused", "error": refusal_msg, "invalid_kinds": wc_bad_kinds, "invalid_uris": wc_bad_uris, "text": ""})
             record_trace_step(
                 envelope, context_lock, nid, node_type="llm", tier=tier, status="failed",
-                elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid task kind",
+                elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid task directive",
             )
             return None, None
     elif repeat_count > 1:
@@ -406,6 +471,8 @@ def execute_llm_dag_node(
                 envelope.scouted_global_files = list(dict.fromkeys(list(getattr(envelope, "scouted_global_files", []) or []) + clamped_g))
             raw_t_iter = parsed_payload.get("tasks") or parsed_payload.get("micro_plan")
             if isinstance(raw_t_iter, list) and raw_t_iter:
+                if _refuse_if_invalid_plan_tasks(parsed_payload):
+                    return None, None
                 valid_tasks = [t for t in raw_t_iter if isinstance(t, dict) and (t.get("description") or t.get("title"))]
                 if valid_tasks:
                     envelope.scouted_tasks = list(valid_tasks)
@@ -439,7 +506,9 @@ def execute_llm_dag_node(
         active_msgs = list(msgs)
         query_directives = extract_query_context_directives(reply_text)
         if query_directives:
-            resolve_envelope_query_directives(ctx, envelope, query_directives)
+            _, _, qc_disc = resolve_envelope_query_directives(ctx, envelope, query_directives)
+            with context_lock:
+                record_query_context_reads(envelope, qc_disc)
             resolved_reads = [resolve_query_context(ctx, q_dir) for q_dir in query_directives[:3]]
             read_expansion_msg = (
                 "[SYSTEM CONTEXT EXPANSION (Hop 1/1)]:\n"
@@ -467,10 +536,14 @@ def execute_llm_dag_node(
 
         api_tm, _ = extract_task_manage_directives(reply_text)
         api_bad_kinds = [a for a in api_tm if a.get("invalid_kind") is not None]
-        if api_bad_kinds:
+        api_bad_uris = [a for a in api_tm if a.get("invalid_uri") is not None]
+        if api_bad_kinds or api_bad_uris:
+            feedback_parts = ([format_invalid_kind_feedback(api_bad_kinds)] if api_bad_kinds else []) + (
+                [format_invalid_uri_feedback(api_bad_uris)] if api_bad_uris else []
+            )
             kind_msgs = list(active_msgs) + [
                 {"role": "assistant", "content": reply_text},
-                {"role": "user", "content": format_invalid_kind_feedback(api_bad_kinds)},
+                {"role": "user", "content": "\n\n".join(feedback_parts)},
             ]
             with telemetry_session_scope(session_id, ctx.workspace_id):
                 retry_res = ctx.call(
@@ -484,30 +557,23 @@ def execute_llm_dag_node(
             parsed_payload = retry_res.get("parsed") if isinstance(retry_res, dict) else None
             retry_tm, _ = extract_task_manage_directives(reply_text)
             retry_bad_kinds = [a for a in retry_tm if a.get("invalid_kind") is not None]
-            if retry_bad_kinds:
-                refusal_msg = format_invalid_kind_feedback(retry_bad_kinds)
+            retry_bad_uris = [a for a in retry_tm if a.get("invalid_uri") is not None]
+            if retry_bad_kinds or retry_bad_uris:
+                refusal_parts = ([format_invalid_kind_feedback(retry_bad_kinds)] if retry_bad_kinds else []) + (
+                    [format_invalid_uri_feedback(retry_bad_uris)] if retry_bad_uris else []
+                )
+                refusal_msg = "\n\n".join(refusal_parts)
                 with context_lock:
                     envelope.transient_feedback = ""
                     envelope.staged_task_actions = []
-                    set_node_state_fn(nid, {"status": "refused", "error": refusal_msg, "invalid_kinds": retry_bad_kinds, "text": ""})
+                    set_node_state_fn(nid, {"status": "refused", "error": refusal_msg, "invalid_kinds": retry_bad_kinds, "invalid_uris": retry_bad_uris, "text": ""})
                 record_trace_step(
                     envelope, context_lock, nid, node_type="llm", tier=tier, status="failed",
-                    elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid task kind",
+                    elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid task directive",
                 )
                 return None, None
 
-    bad_plan_kinds = _find_invalid_plan_task_kinds(parsed_payload)
-    if bad_plan_kinds:
-        refusal_msg = format_invalid_kind_feedback(bad_plan_kinds)
-        with context_lock:
-            envelope.transient_feedback = ""
-            envelope.staged_task_actions = []
-            envelope.scouted_tasks = []
-            set_node_state_fn(nid, {"status": "refused", "error": refusal_msg, "invalid_kinds": bad_plan_kinds, "text": ""})
-        record_trace_step(
-            envelope, context_lock, nid, node_type="llm", tier=tier, status="failed",
-            elapsed_ms=int((time.time() - node_t0) * 1000), summary="Refused: invalid plan task kind",
-        )
+    if _refuse_if_invalid_plan_tasks(parsed_payload):
         return None, None
 
     # --- Unified LLM Egress Pipeline (Shared by API and Web-Chat) ---

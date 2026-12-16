@@ -6,19 +6,23 @@ Contains zero SQL writes and zero database commits; session persistence is owned
 `session_ledger.py` and coordinated atomically by `turn_settlement.py`.
 """
 
+import copy
 from datetime import datetime
 import fnmatch
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
+from insetu.core.agent.session_errors import SessionActionError
 from insetu.core.agent.step_state import first_open_plan_task, format_invalid_kind_feedback
 from insetu.core.agent.schemas.plan import (
     build_promoted_plan_markdown,
-    canonicalize_plan_uris,
-    extract_task_manage_directives,
+    format_active_plan_meta_projection,
+    normalize_plan_uri,
+    normalize_plan_uris,
     reduce_plan_actions,
     tick_task_in_plan_markdown,
 )
+from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.bridge.parser import (
     parse_blocks,
     serialize_block_chunk,
@@ -32,22 +36,14 @@ from insetu.core.utils_core import (
 )
 
 
-def _canon_plan_uri(raw_uri: Any) -> str:
-    try:
-        return InSetuURI.canonicalize(str(raw_uri)) if raw_uri else ""
-    except Exception:
-        return str(raw_uri or "")
-
-
 def enrich_plan_task_reads(task_dict: Dict[str, Any], candidate_reads: List[str]) -> List[str]:
     """Appends unique read URIs (excluding task targets) onto `task_dict['reads']` and returns the updated list."""
-    t_targets = {_canon_plan_uri(u) for u in (task_dict.get("targets") or []) if u}
-    t_reads = [r for r in (task_dict.get("reads") or []) if _canon_plan_uri(r) not in t_targets]
-    seen_reads = {_canon_plan_uri(r) for r in t_reads}
-    for u in (candidate_reads or []):
-        cu = _canon_plan_uri(u)
-        if cu and cu not in t_targets and cu not in seen_reads:
-            t_reads.append(u)
+    t_targets = set(normalize_plan_uris(task_dict.get("targets"), strict=False))
+    t_reads = [r for r in normalize_plan_uris(task_dict.get("reads"), strict=False) if r not in t_targets]
+    seen_reads = set(t_reads)
+    for cu in normalize_plan_uris(candidate_reads, strict=False):
+        if cu not in t_targets and cu not in seen_reads:
+            t_reads.append(cu)
             seen_reads.add(cu)
     task_dict["reads"] = t_reads
     return t_reads
@@ -58,10 +54,43 @@ def record_step_read(active_plan: Optional[Dict[str, Any]], uris: List[str]) -> 
     act_t = first_open_plan_task(active_plan)
     if act_t is None or not uris:
         return act_t, []
-    before = {_canon_plan_uri(r) for r in (act_t.get("reads") or []) if r}
+    before = set(normalize_plan_uris(act_t.get("reads"), strict=False))
     enrich_plan_task_reads(act_t, uris)
-    added = [u for u in uris if _canon_plan_uri(u) not in before and _canon_plan_uri(u) in {_canon_plan_uri(r) for r in act_t.get("reads") or []}]
+    after = set(normalize_plan_uris(act_t.get("reads"), strict=False))
+    added = [u for u in normalize_plan_uris(uris, strict=False) if u not in before and u in after]
     return act_t, added
+
+
+def apply_gather_plan_discoveries(envelope: RoutineEnvelope, discoveries: Optional[Dict[str, Any]]) -> None:
+    """Agent-side recorder applying gather's returned plan and read discoveries onto `envelope.active_plan`."""
+    if envelope is None or not isinstance(discoveries, dict):
+        return
+    discovered_plan = discoveries.get("discovered_plan")
+    if isinstance(discovered_plan, dict) and discovered_plan.get("tasks"):
+        envelope.active_plan = copy.deepcopy(discovered_plan)
+    if isinstance(envelope.active_plan, dict) and envelope.active_plan.get("tasks"):
+        by_tid = discoveries.get("task_read_discoveries") or {}
+        for t_item in envelope.active_plan["tasks"]:
+            if not isinstance(t_item, dict):
+                continue
+            tid = str(t_item.get("id") or "")
+            disc_items = by_tid.get(tid) or []
+            if disc_items:
+                enrich_plan_task_reads(t_item, [d["uri"] for d in disc_items if isinstance(d, dict) and d.get("uri")])
+        envelope.active_plan_prompt_block = format_active_plan_meta_projection(envelope.active_plan)
+
+
+def record_query_context_reads(envelope: RoutineEnvelope, discoveries: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """Agent-side recorder applying gather's returned QUERY_CONTEXT read discoveries onto `envelope.active_plan`."""
+    if envelope is None or not discoveries:
+        return []
+    uris = [d["uri"] for d in discoveries if isinstance(d, dict) and d.get("uri")]
+    if not uris or not (isinstance(envelope.active_plan, dict) and envelope.active_plan.get("tasks")):
+        return []
+    act_t, added = record_step_read(envelope.active_plan, uris)
+    if act_t is not None:
+        envelope.active_plan_prompt_block = format_active_plan_meta_projection(envelope.active_plan)
+    return added
 
 
 def _rename_scope_covers_uri(raw_scope: str, canon_uri: str) -> bool:
@@ -69,9 +98,9 @@ def _rename_scope_covers_uri(raw_scope: str, canon_uri: str) -> bool:
     if not raw_scope or not canon_uri:
         return False
     if "*" in raw_scope or "?" in raw_scope:
-        full_pat = _canon_plan_uri(raw_scope)
+        full_pat = normalize_plan_uri(raw_scope, strict=False)
         return bool(full_pat) and fnmatch.fnmatch(canon_uri, full_pat)
-    clean_scope = _canon_plan_uri(raw_scope)
+    clean_scope = normalize_plan_uri(raw_scope, strict=False)
     if not clean_scope:
         return False
     prefix = clean_scope.rstrip("/")
@@ -93,15 +122,15 @@ def check_patch_against_step_scope(
         return [], [], ""
 
     act_t = first_open_plan_task(active_plan)
-    readonly_set: Set[str] = {_canon_plan_uri(u) for u in (readonly_files or []) if u}
+    readonly_set: Set[str] = set(normalize_plan_uris(readonly_files, strict=False))
     if act_t and act_t.get("reads"):
-        readonly_set.update(_canon_plan_uri(u) for u in act_t["reads"] if u)
+        readonly_set.update(normalize_plan_uris(act_t["reads"], strict=False))
     readonly_set.discard("")
 
     ro_hits: Set[str] = set()
     touched_files: List[str] = []
     for raw_file, blks in parsed_blocks.items():
-        cf = _canon_plan_uri(raw_file)
+        cf = normalize_plan_uri(raw_file, strict=False)
         if cf and cf in readonly_set:
             ro_hits.add(cf)
         if cf and cf not in touched_files and not any(isinstance(b, dict) and b.get("type") == "rename" for b in (blks or [])):
@@ -114,7 +143,7 @@ def check_patch_against_step_scope(
                 for end_key in ("source_uri", "target_uri"):
                     end_val = blk.get(end_key)
                     if end_val:
-                        ce = _canon_plan_uri(end_val)
+                        ce = normalize_plan_uri(end_val, strict=False)
                         if ce in readonly_set:
                             ro_hits.add(ce)
                         if ce and ce not in touched_files:
@@ -124,7 +153,7 @@ def check_patch_against_step_scope(
                     for ro_u in readonly_set:
                         if _rename_scope_covers_uri(scope_val, ro_u):
                             ro_hits.add(ro_u)
-                    canon_scope = _canon_plan_uri(scope_val)
+                    canon_scope = normalize_plan_uri(scope_val, strict=False)
                     if canon_scope and canon_scope not in touched_files:
                         touched_files.append(canon_scope)
 
@@ -139,7 +168,7 @@ def check_patch_against_step_scope(
     warnings: List[str] = []
     if act_t is not None:
         act_id = act_t.get("id") or "?"
-        allowed_targets = {_canon_plan_uri(u) for u in (act_t.get("targets") or []) if u}
+        allowed_targets = set(normalize_plan_uris(act_t.get("targets"), strict=False))
         for tf in touched_files:
             if tf and tf not in allowed_targets:
                 warnings.append(f"Patch modifies '{tf}', which is outside active step [{act_id}] targets.")
@@ -191,7 +220,7 @@ def partition_turn_task_directives(
         for t in ((active_plan.get("tasks") or []) if isinstance(active_plan, dict) else [])
         if isinstance(t, dict) and t.get("id")
     }
-    if any(a.get("invalid_kind") is not None for a in task_actions):
+    if any(a.get("invalid_kind") is not None or a.get("invalid_uri") is not None for a in task_actions):
         return [], [], ""
     ops_to_apply: List[Dict[str, Any]] = []
     staged_for_ui: List[Dict[str, Any]] = []
@@ -201,8 +230,8 @@ def partition_turn_task_directives(
             tid = str(act.get("task_id") or "")
             t_cur = plan_tasks_by_id.get(tid)
             if t_cur is not None:
-                cur_reads = set(canonicalize_plan_uris(t_cur.get("reads")))
-                promoted = [u for u in canonicalize_plan_uris(act["targets"]) if u in cur_reads]
+                cur_reads = set(normalize_plan_uris(t_cur.get("reads"), strict=False))
+                promoted = [u for u in normalize_plan_uris(act["targets"], strict=False) if u in cur_reads]
                 if promoted:
                     act["promote_reads"] = promoted
                     staged_for_ui.append(act)
@@ -214,10 +243,50 @@ def partition_turn_task_directives(
     return ops_to_apply, staged_for_ui, cleaned_patch_text
 
 
-def find_invalid_task_manage_kinds(raw_text: str) -> List[Dict[str, Any]]:
-    """Returns any TASK_MANAGE actions carrying an `invalid_kind` marker."""
-    extracted, _ = extract_task_manage_directives(raw_text or "")
-    return [dict(a) for a in extracted if a.get("invalid_kind") is not None]
+_VALID_PLAN_ACTION_OPS = frozenset({"complete", "reopen", "drop", "set_active", "add", "update", "stage_commit"})
+
+
+def validate_strict_plan_actions(plan_obj: Optional[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
+    """Validates apply_task_actions ops against `plan_obj` as the batch evolves, raising SessionActionError (400 invalid/missing task_id or completed drop, 404 unknown task)."""
+    task_completed: Dict[str, bool] = {
+        str(t.get("id")): bool(t.get("completed", False))
+        for t in ((plan_obj.get("tasks") or []) if isinstance(plan_obj, dict) else [])
+        if isinstance(t, dict) and t.get("id")
+    }
+    for act in (actions or []):
+        if not isinstance(act, dict):
+            raise SessionActionError("Each task_action must be a JSON object.", status_code=400)
+        op = str(act.get("op") or "").strip().lower()
+        if op not in _VALID_PLAN_ACTION_OPS:
+            raise SessionActionError(f"Unknown task action op '{op}'.", status_code=400)
+        explicit_tid = str(act.get("task_id") or "").strip()
+        if op in ("add", "update"):
+            if not explicit_tid:
+                raise SessionActionError(f"Task action '{op}' requires a 'task_id'.", status_code=400)
+            if op == "update":
+                if explicit_tid not in task_completed:
+                    raise SessionActionError(f"Task '{explicit_tid}' not found in active session plan.", status_code=404)
+            else:
+                task_completed.setdefault(explicit_tid, False)
+            continue
+        tid = (
+            explicit_tid
+            or str(
+                (plan_obj.get("pending_commit_task_id") if isinstance(plan_obj, dict) else None)
+                or (plan_obj.get("active_task_id") if isinstance(plan_obj, dict) else None)
+                or ""
+            ).strip()
+        )
+        if not tid or tid not in task_completed:
+            raise SessionActionError(f"Task '{tid}' not found in active session plan.", status_code=404)
+        if op == "complete":
+            task_completed[tid] = True
+        elif op == "reopen":
+            task_completed[tid] = False
+        elif op == "drop":
+            if task_completed[tid]:
+                raise SessionActionError(f"Completed task '{tid}' cannot be dropped.", status_code=400)
+            del task_completed[tid]
 
 
 def evaluate_ingested_reply_directives(
@@ -228,11 +297,15 @@ def evaluate_ingested_reply_directives(
     auto_complete: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str, str, List[str], str]:
     """
-    Pure pre-transaction gate for pasted/ingested replies: refuses invalid TASK_MANAGE kinds,
+    Pure pre-transaction gate for pasted/ingested replies: refuses invalid TASK_MANAGE kinds and URIs,
     collects session run pins (minus active targets) as read-only files, and runs `check_patch_against_step_scope`.
     Returns `(ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err)`.
     """
-    invalid_kinds = find_invalid_task_manage_kinds(raw_text)
+    extracted_all, _ = extract_task_manage_directives(raw_text or "")
+    invalid_uris = [a for a in extracted_all if a.get("invalid_uri") is not None]
+    if invalid_uris:
+        raise ValueError("; ".join(str(a["invalid_uri"]) for a in invalid_uris))
+    invalid_kinds = [dict(a) for a in extracted_all if a.get("invalid_kind") is not None]
     if invalid_kinds:
         return [], [], "", f"⛔ {format_invalid_kind_feedback(invalid_kinds)}", [], ""
     plan_arg = active_plan if (isinstance(active_plan, dict) and active_plan.get("tasks")) else None
@@ -241,10 +314,11 @@ def evaluate_ingested_reply_directives(
     )
     clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
     act_t = first_open_plan_task(plan_arg)
-    act_targets = set(canonicalize_plan_uris((act_t or {}).get("targets")))
+    act_targets = set(normalize_plan_uris((act_t or {}).get("targets"), strict=False))
     paste_ro_pins = [
-        u for u in canonicalize_plan_uris(
-            [w.get("filepath") for w in (working_set or []) if isinstance(w, dict) and w.get("run_pin") and w.get("filepath")]
+        u for u in normalize_plan_uris(
+            [w.get("filepath") for w in (working_set or []) if isinstance(w, dict) and w.get("run_pin") and w.get("filepath")],
+            strict=False,
         )
         if u not in act_targets
     ]
@@ -266,7 +340,7 @@ def reconcile_plan_file_ticks_on_disk(
 ) -> None:
     """Projects completed tasks from authoritative `plan_obj` onto the session's backing Markdown plan file via VFS."""
     allowed_plan_files = {
-        _canon_plan_uri(p)
+        normalize_plan_uri(p, strict=False)
         for p in (fallback_filepath, plan_obj.get("plan_filepath") if isinstance(plan_obj, dict) else None)
         if p
     }
@@ -276,14 +350,14 @@ def reconcile_plan_file_ticks_on_disk(
 
     ticks_by_file: Dict[str, Dict[str, Optional[str]]] = {}
     for target_f, tid, tx_val in (files_to_tick or []):
-        canon = _canon_plan_uri(target_f)
+        canon = normalize_plan_uri(target_f, strict=False)
         if canon in allowed_plan_files and tid:
             file_ticks = ticks_by_file.setdefault(canon, {})
             if tid not in file_ticks or (tx_val and not file_ticks[tid]):
                 file_ticks[tid] = tx_val
 
     if isinstance(plan_obj, dict):
-        primary_uri = _canon_plan_uri(plan_obj.get("plan_filepath") or fallback_filepath)
+        primary_uri = normalize_plan_uri(plan_obj.get("plan_filepath") or fallback_filepath, strict=False)
         if primary_uri in allowed_plan_files:
             file_ticks = ticks_by_file.setdefault(primary_uri, {})
             for t in (plan_obj.get("tasks") or []):
@@ -336,7 +410,7 @@ def ensure_plan_file_payload(ctx, data: Dict[str, Any]) -> Dict[str, Any]:
     """Resolves or creates a canonical Markdown plan file URI for the `/plan` routine."""
     explicit_uri = str(data.get("plan_uri") or "").strip()
     if explicit_uri and explicit_uri not in ("None", "null"):
-        canon = InSetuURI.canonicalize(explicit_uri)
+        canon = normalize_plan_uri(explicit_uri)
         existing = ctx.vfs.read(canon) or ""
         return {"plan_uri": canon, "existing_content": existing}
 

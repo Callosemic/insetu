@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.agent import session_ledger
 from insetu.core.agent.envelope import RoutineEnvelope
+from insetu.core.agent.session_json import heal_field_in_memory
 from insetu.core.agent.llm_contract import prepare_llm_prompt_and_system
 from insetu.core.agent.schemas import get_schema_directive
 from insetu.core.agent.step_state import resolve_and_check_node_tier
@@ -93,7 +94,12 @@ def build_web_chat_handoff_branch(
     if session_id:
         try:
             s_row = session_ledger.get_session_row(ctx, session_id)
-            wc_state = session_ledger.merge_web_chat_state(s_row.get("web_chat_state_json") if s_row else None)
+            wc_state, _ = heal_field_in_memory(
+                s_row,
+                "web_chat_state_json",
+                {},
+                lambda: session_ledger.list_live_session_messages(ctx, session_id, role="assistant"),
+            )
             since_ts, since_rid = float(wc_state.get("last_handoff_test_ts") or 0.0), str(wc_state.get("last_handoff_test_run_id") or "")
             runs_res = ctx.call("testing.runs", session_id=session_id, finished_after=since_ts, finished_after_run_id=since_rid, limit=20)
             fin_runs = [r for r in (runs_res.get("runs") or []) if (float(r.get("finished_at") or 0.0), str(r.get("run_id") or "")) > (since_ts, since_rid)]
@@ -235,7 +241,11 @@ def collect_wavefront_handoff_branches(
             except Exception:
                 target_info = {}
         is_wc_node = bool(is_manual_transport or target_info.get("is_web_chat"))
-        model_ctx_len = get_model_context_length(ctx.workspace_id, str(target_info.get("model") or ""))
+        model_ctx_len = (
+            int(target_info["context_length"])
+            if int(target_info.get("context_length") or 0) > 0
+            else get_model_context_length(ctx.workspace_id, str(target_info.get("model") or ""))
+        )
         ctx_75_ceiling = int(model_ctx_len * PER_CALL_CONTEXT_RATIO_LIMIT)
         if t_cand not in ("fast", "decision") or not has_api_thinking_llm_node:
             envelope.model_context_length = model_ctx_len

@@ -21,9 +21,19 @@ export function hasYomamaPatchBlocks(text) {
     return /^[ \t]*(?:<[ \t]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT)\b/m.test(text);
 }
 
-/** Renders a live user/assistant message bubble or a collapsible forward-rewind event group. */
+/** Renders a live user/assistant message bubble, a session-repair notice, or a collapsible forward-rewind event group. */
 export function renderAgentMessageItem(comp, m, mIdx) {
     if (m.role === 'event') {
+        if (m.event_kind === 'repair') {
+            return html`
+                <sutram-surface variant="tinted" intent="warning" padding="compact" gap="compact">
+                    <sutram-stack direction="row" align="center" gap="compact">
+                        <sutram-icon name="alert-triangle" size="xs" intent="warning"></sutram-icon>
+                        <sutram-label intent="warning" ?multiline=${true} .text=${m.content}></sutram-label>
+                    </sutram-stack>
+                </sutram-surface>
+            `;
+        }
         const supList = m.superseded_messages || [];
         const supCount = m.superseded_count || supList.length;
         return html`

@@ -1,12 +1,14 @@
 """
 insetu.core.agent.session_ledger
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Single SQL reader/writer for `chat_sessions` and `chat_messages` and owner of `BEGIN IMMEDIATE`
-transactions (`session_transaction`) on the agent database:
+Single SQL reader/writer for `chat_sessions`, `chat_messages`, and `session_json_quarantine`,
+and owner of `BEGIN IMMEDIATE` transactions (`session_transaction`) on the agent database:
 - Atomic monotonic sequence allocation (`next_session_seq`).
-- Named non-committing session and message ledger writers composed by `turn_settlement.py`.
-- Live/superseded message readers delegating view-model hydration to `session_views.py`.
+- Named non-committing session, message, and quarantine writers composed by `turn_settlement.py`,
+  `session_heal.py`, `session_rewind.py`, and `session_housekeeping.py`.
+- Live, superseded, and full-transcript message readers consumed by `session_views.py` and settlement paths.
 """
+
 
 from contextlib import contextmanager
 import json
@@ -14,7 +16,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from insetu.core.agent.session_views import hydrate_session_payload
+from insetu.core.agent.session_errors import SessionNotFoundError, SessionRewindError
 from insetu.core.agent.working_set import (
     build_message_receipt,
     capture_turn_context_hashes,
@@ -39,31 +41,33 @@ _ALLOWED_SESSION_COLUMNS = frozenset({
 })
 
 
-class SessionRewindError(LookupError):
-    """Raised when a forward-rewind target message is missing, superseded, mismatched, or invalid."""
-
-    def __init__(self, message: str, status_code: int = 404):
-        super().__init__(message)
-        self.message = message
-        self.status_code = status_code
-
-
 def merge_web_chat_state(existing_raw: Any, **updates: Any) -> Dict[str, Any]:
-    """Safely parses web_chat_state_json (treating None/'null'/corrupt JSON as {}) and merges updates."""
-    base: Dict[str, Any] = {}
-    if isinstance(existing_raw, dict):
+    """Parses web_chat_state_json strictly (None/''/'null' -> {}, corrupt/non-dict raises ValueError) and merges updates."""
+    if existing_raw is None or (isinstance(existing_raw, str) and existing_raw.strip() in ("", "null")):
+        base: Dict[str, Any] = {}
+    elif isinstance(existing_raw, dict):
         base = dict(existing_raw)
-    elif isinstance(existing_raw, str) and existing_raw.strip():
-        try:
-            parsed = json.loads(existing_raw)
-            if isinstance(parsed, dict):
-                base = dict(parsed)
-        except Exception:
-            base = {}
+    elif isinstance(existing_raw, str):
+        parsed = json.loads(existing_raw)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Corrupt web_chat_state_json: expected dict, got {type(parsed).__name__}")
+        base = dict(parsed)
+    else:
+        raise ValueError(f"Corrupt web_chat_state_json: expected dict or JSON string, got {type(existing_raw).__name__}")
     for k, v in updates.items():
         if v is not None:
             base[k] = v
     return base
+
+
+def insert_quarantine_record(ctx, session_id: str, column_name: str, raw_value: str, error_message: str, restored_from_msg_id: str = "", restored_from_seq: int = 0, now: Optional[float] = None) -> str:
+    """Inserts a corrupt JSON quarantine record into agent.db without committing."""
+    qid = f"q_{uuid.uuid4().hex[:12]}"
+    _agent_db(ctx).execute(
+        "INSERT INTO session_json_quarantine (quarantine_id, session_id, column_name, raw_value, error_message, restored_from_msg_id, restored_from_seq, quarantined_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (qid, session_id, column_name, raw_value, error_message, restored_from_msg_id, int(restored_from_seq or 0), float(now if now is not None else time.time())),
+    )
+    return qid
 
 
 def _agent_db(ctx):
@@ -155,257 +159,26 @@ def append_session_message(
     }
 
 
-def supersede_from_message(
-    ctx,
-    message_id: Optional[str] = None,
-    *,
-    session_id: Optional[str] = None,
-    restore_composer: bool = False,
-) -> Dict[str, Any]:
-    """
-    Append-only forward rewind (non-committing, called inside session_transaction):
-    - Marks the target live message and every later live message in the session with `superseded_by = <event_id>`.
-    - Appends a `role='event'` row with the restored `__envelope__` snapshot and monotonic `seq`.
-    - Invalidates overlapping cold compaction blocks and restores `working_set_json`, `active_plan_path`,
-      `active_plan_json`, `web_chat_state_json`, `last_transaction_id`, and clears `active_job_id` / `checkpoint_json`.
-    - Raises `SessionRewindError` on missing, superseded, mismatched, or event targets so the transaction rolls back.
-    """
-    agent_db = _agent_db(ctx)
-    req_mid = str(message_id or "").strip()
-    req_sid = str(session_id or "").strip()
-    target = None
-    if req_mid:
-        target = agent_db.execute(
-            "SELECT message_id, session_id, seq, role, content, context_hashes_json, timestamp, superseded_by "
-            "FROM chat_messages WHERE message_id=?",
-            (req_mid,),
-        ).fetchone()
-        if target and req_sid and target["session_id"] != req_sid:
-            raise SessionRewindError(
-                f"Message '{req_mid}' does not belong to session '{req_sid}'.",
-                status_code=400,
-            )
-    elif req_sid:
-        target = agent_db.execute(
-            "SELECT message_id, session_id, seq, role, content, context_hashes_json, timestamp, superseded_by "
-            "FROM chat_messages WHERE session_id=? AND COALESCE(superseded_by, '') = '' AND role='user' "
-            "ORDER BY seq DESC, timestamp DESC LIMIT 1",
-            (req_sid,),
-        ).fetchone()
-    if not target or (target.get("superseded_by") or ""):
-        err_msg = (
-            f"Message '{req_mid}' not found."
-            if req_mid
-            else f"No live user message found in session '{req_sid}'."
-        )
-        raise SessionRewindError(err_msg, status_code=404)
-    if target.get("role") == "event":
-        raise SessionRewindError(
-            f"Rewind event '{target['message_id']}' cannot itself be rewound.",
-            status_code=400,
-        )
-
-    message_id = target["message_id"]
-    session_id = target["session_id"]
-    target_seq = int(target["seq"] or 0)
-    target_ts = float(target["timestamp"] or 0.0)
-    raw_content_str = str(target["content"] or "")
-    target_snap: Dict[str, Any] = {}
-    if target.get("role") == "user":
-        try:
-            parsed_ch = json.loads(target["context_hashes_json"] or "{}")
-            if isinstance(parsed_ch, dict) and isinstance(parsed_ch.get("__envelope__"), dict):
-                target_snap = parsed_ch["__envelope__"]
-        except Exception:
-            target_snap = {}
-
-    ord_col, ord_val = ("seq", target_seq) if target_seq > 0 else ("timestamp", target_ts)
-    tail_rows = agent_db.execute(
-        f"SELECT message_id, seq FROM chat_messages "
-        f"WHERE session_id=? AND COALESCE(superseded_by, '') = '' AND {ord_col} >= ? ORDER BY {ord_col} ASC",
-        (session_id, ord_val),
-    ).fetchall()
-
-    superseded_ids = [r["message_id"] for r in tail_rows if r.get("message_id")]
-    if message_id not in superseded_ids:
-        superseded_ids.append(message_id)
-    superseded_set = set(superseded_ids)
-
-    s_row = agent_db.execute(
-        "SELECT compacted_view_json, summary, working_set_json, active_plan_json, web_chat_state_json "
-        "FROM chat_sessions WHERE session_id=?",
-        (session_id,),
-    ).fetchone()
-    new_summary = (s_row.get("summary") if s_row else "") or ""
-    c_view: Dict[str, Any] = {"compacted_up_to_seq": 0, "blocks": []}
-    if s_row and s_row.get("compacted_view_json"):
-        try:
-            loaded_cv = json.loads(s_row["compacted_view_json"] or "{}")
-            if isinstance(loaded_cv, dict):
-                c_view = loaded_cv
-        except Exception:
-            pass
-
-    blocks = list(c_view.get("blocks") or [])
-    hit_indexes = [
-        i for i, b in enumerate(blocks)
-        if any(mid in superseded_set for mid in (b.get("message_ids") or []))
-        or (target_seq > 0 and len(b.get("seq_range") or []) >= 2 and int(b["seq_range"][1]) >= target_seq)
-    ]
-    if hit_indexes:
-        first_hit = hit_indexes[0]
-        kept_blocks = blocks[:first_hit]
-        released_ids = [
-            mid for b in blocks[first_hit:] for mid in (b.get("message_ids") or [])
-        ]
-        new_watermark = max((int(b.get("seq_range", [0, 0])[1]) for b in kept_blocks), default=0)
-        new_summary = "\n".join(b.get("summary_text", "") for b in kept_blocks if b.get("summary_text")).strip()
-        c_view["blocks"] = kept_blocks
-        c_view["compacted_up_to_seq"] = new_watermark
-        ids_to_clear = list(dict.fromkeys(released_ids + superseded_ids))
-        if ids_to_clear:
-            ph_rel = ",".join(["?"] * len(ids_to_clear))
-            agent_db.execute(
-                f"UPDATE chat_messages SET compacted_into_id='' WHERE session_id=? AND message_id IN ({ph_rel})",
-                (session_id, *ids_to_clear),
-            )
-
-    prior_rows = agent_db.execute(
-        f"SELECT context_hashes_json FROM chat_messages "
-        f"WHERE session_id=? AND COALESCE(superseded_by, '') = '' AND {ord_col} < ? ORDER BY {ord_col} DESC",
-        (session_id, ord_val),
-    ).fetchall()
-    prior_snap: Dict[str, Any] = {}
-    for p_row in prior_rows:
-        raw_pch = p_row.get("context_hashes_json")
-        if not raw_pch:
-            continue
-        try:
-            p_ch = json.loads(raw_pch)
-            if isinstance(p_ch, dict) and isinstance(p_ch.get("__envelope__"), dict):
-                prior_snap = p_ch["__envelope__"]
-                break
-        except Exception:
-            continue
-
-    restored_ws = (
-        target_snap.get("working_set")
-        if isinstance(target_snap.get("working_set"), list)
-        else (prior_snap.get("working_set") if isinstance(prior_snap.get("working_set"), list) else [])
-    )
-    restored_plan = (
-        target_snap.get("active_plan")
-        if "active_plan" in target_snap
-        else prior_snap.get("active_plan")
-    )
-    valid_restored_plan = restored_plan if (isinstance(restored_plan, dict) and restored_plan.get("tasks")) else None
-    if "active_plan_path" in target_snap:
-        restored_plan_path = str(target_snap.get("active_plan_path") or "").strip()
-    elif valid_restored_plan and valid_restored_plan.get("plan_filepath"):
-        restored_plan_path = str(valid_restored_plan["plan_filepath"]).strip()
-    elif "active_plan" not in target_snap and "active_plan_path" in prior_snap:
-        restored_plan_path = str(prior_snap.get("active_plan_path") or "").strip()
-    else:
-        restored_plan_path = ""
-    plan_json_out = json.dumps(valid_restored_plan) if valid_restored_plan else "{}"
-
-    restored_wc_hashes = (
-        target_snap.get("sent_hashes")
-        if isinstance(target_snap.get("sent_hashes"), dict)
-        else (prior_snap.get("sent_hashes") if isinstance(prior_snap.get("sent_hashes"), dict) else {})
-    )
-    restored_wc_state = merge_web_chat_state(
-        s_row.get("web_chat_state_json") if s_row else None,
-        sent_hashes=restored_wc_hashes,
-    )
-    restored_wc_state.setdefault("window_mode", "same_window")
-    if "last_handoff_test_ts" in target_snap:
-        restored_wc_state["last_handoff_test_ts"] = float(target_snap["last_handoff_test_ts"] or 0.0)
-        restored_wc_state["last_handoff_test_run_id"] = str(target_snap.get("last_handoff_test_run_id") or "")
-    elif "last_handoff_test_ts" in prior_snap:
-        restored_wc_state["last_handoff_test_ts"] = float(prior_snap["last_handoff_test_ts"] or 0.0)
-        restored_wc_state["last_handoff_test_run_id"] = str(prior_snap.get("last_handoff_test_run_id") or "")
-    else:
-        restored_wc_state.pop("last_handoff_test_ts", None)
-        restored_wc_state.pop("last_handoff_test_run_id", None)
-
-    surviving_tx_row = agent_db.execute(
-        f"SELECT transaction_id FROM chat_messages "
-        f"WHERE session_id=? AND COALESCE(superseded_by, '') = '' AND {ord_col} < ? AND COALESCE(transaction_id, '') != '' "
-        f"ORDER BY {ord_col} DESC LIMIT 1",
-        (session_id, ord_val),
-    ).fetchone()
-    last_surviving_tx = surviving_tx_row["transaction_id"] if surviving_tx_row else None
-
-    restored_mode = str(target_snap.get("mode") or prior_snap.get("mode") or "auto")
-    restored_routine_id = str(target_snap.get("routine_id") or prior_snap.get("routine_id") or "workspace_turn")
-    restored_scope = str(target_snap.get("scope") or prior_snap.get("scope") or "")
-    clean_prompt_text = str(target_snap.get("prompt_clean") or raw_content_str)
-    now = time.time()
-
-    event_snapshot = {
-        "mode": restored_mode,
-        "routine_id": restored_routine_id,
-        "scope": restored_scope,
-        "working_set": restored_ws,
-        "active_plan": valid_restored_plan,
-        "active_plan_path": restored_plan_path,
-        "sent_hashes": restored_wc_hashes,
-        "rewound_to_message_id": message_id,
-        "superseded_count": len(superseded_ids),
-    }
-    event_row = append_session_message(
-        ctx,
-        session_id,
-        "event",
-        f"Rewound to before #{target_seq or 1}",
-        envelope_snapshot=event_snapshot,
-        now=now,
-    )
-    event_id = event_row["message_id"]
-
-    ph_sup = ",".join(["?"] * len(superseded_ids))
-    agent_db.execute(
-        f"UPDATE chat_messages SET superseded_by=? WHERE session_id=? AND message_id IN ({ph_sup})",
-        (event_id, session_id, *superseded_ids),
+def clear_messages_compacted_into(ctx, session_id: str, message_ids: List[str]) -> None:
+    """Clears compacted_into_id on the specified messages without committing."""
+    if not message_ids:
+        return
+    ph = ",".join(["?"] * len(message_ids))
+    _agent_db(ctx).execute(
+        f"UPDATE chat_messages SET compacted_into_id='' WHERE session_id=? AND message_id IN ({ph})",
+        (session_id, *message_ids),
     )
 
-    agent_db.execute(
-        "UPDATE chat_sessions SET active_job_id=NULL, checkpoint_json='null', last_transaction_id=?, "
-        "summary=?, compacted_view_json=?, working_set_json=?, active_plan_path=?, active_plan_json=?, "
-        "web_chat_state_json=?, updated_at=? WHERE session_id=?",
-        (
-            last_surviving_tx,
-            new_summary,
-            json.dumps(c_view),
-            json.dumps(restored_ws),
-            restored_plan_path,
-            plan_json_out,
-            json.dumps(restored_wc_state),
-            now,
-            session_id,
-        ),
-    )
 
-    result: Dict[str, Any] = {
-        "status": "success",
-        "session_id": session_id,
-        "event_id": event_id,
-        "event_seq": event_row["seq"],
-        "rewound_to_message_id": message_id,
-        "restore_composer": bool(restore_composer),
-        "superseded_count": len(superseded_ids),
-        "working_set": restored_ws,
-        "active_plan": valid_restored_plan,
-    }
-    if restore_composer:
-        result.update({
-            "prompt_text": clean_prompt_text,
-            "mode": restored_mode,
-            "routine_id": restored_routine_id,
-            "scope": restored_scope,
-        })
-    return result
+def mark_messages_superseded(ctx, session_id: str, event_id: str, message_ids: List[str]) -> None:
+    """Marks the specified messages as superseded by event_id without committing."""
+    if not message_ids:
+        return
+    ph = ",".join(["?"] * len(message_ids))
+    _agent_db(ctx).execute(
+        f"UPDATE chat_messages SET superseded_by=? WHERE session_id=? AND message_id IN ({ph})",
+        (event_id, session_id, *message_ids),
+    )
 
 
 def get_session_row(ctx, session_id: str) -> Optional[Dict[str, Any]]:
@@ -587,16 +360,14 @@ def find_unsettled_bridge_commit(
     )
 
 
-def load_session_messages_state(ctx, session_id: str) -> Dict[str, Any]:
-    """Queries chat_sessions and chat_messages for session_id and delegates view-model hydration to session_views.hydrate_session_payload."""
-    s_row = get_session_row(ctx, session_id)
+def list_all_session_messages(ctx, session_id: str) -> List[Dict[str, Any]]:
+    """Returns all chat_messages rows for session_id (including events and superseded rows) ordered by seq ASC."""
     cursor = _agent_db(ctx).execute(
         "SELECT message_id, session_id, seq, role, content, receipt, transaction_id, compacted_into_id, timestamp, turn_index, context_hashes_json, superseded_by "
         "FROM chat_messages WHERE session_id=? ORDER BY seq ASC, timestamp ASC",
         (session_id,),
     )
-    raw_rows = [dict(r) for r in cursor.fetchall()]
-    return hydrate_session_payload(ctx, session_id, s_row, raw_rows)
+    return [dict(r) for r in cursor.fetchall()]
 
 
 @contextmanager
@@ -626,31 +397,32 @@ def create_session_record(ctx, session_id: str, title: str, updated_at: Optional
     return {"session_id": session_id, "title": title, "updated_at": ts}
 
 
-def rename_session_record(ctx, session_id: str, title: str, updated_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """Updates chat_sessions.title for session_id without committing."""
+def rename_session_record(ctx, session_id: str, title: str, updated_at: Optional[float] = None) -> Dict[str, Any]:
+    """Updates chat_sessions.title for session_id without committing; raises SessionNotFoundError if missing."""
     row = get_session_row(ctx, session_id)
     if not row:
-        return None
+        raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
     ts = float(updated_at if updated_at is not None else time.time())
     _agent_db(ctx).execute("UPDATE chat_sessions SET title=?, updated_at=? WHERE session_id=?", (title, ts, session_id))
     return {"session_id": session_id, "title": title, "updated_at": ts}
 
 
-def archive_session_record(ctx, session_id: str, archived: Optional[bool] = None) -> Optional[Dict[str, Any]]:
-    """Toggles or sets chat_sessions.archived for session_id without committing."""
+def archive_session_record(ctx, session_id: str, archived: Optional[bool] = None) -> Dict[str, Any]:
+    """Toggles or sets chat_sessions.archived for session_id without committing; raises SessionNotFoundError if missing."""
     row = get_session_row(ctx, session_id)
     if not row:
-        return None
+        raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
     target_archived = 1 if (not bool(row.get("archived")) if archived is None else bool(archived)) else 0
     _agent_db(ctx).execute("UPDATE chat_sessions SET archived=? WHERE session_id=?", (target_archived, session_id))
     return {"session_id": session_id, "archived": target_archived}
 
 
 def delete_session_record(ctx, session_id: str) -> Dict[str, Any]:
-    """Deletes a chat session and all its messages without committing."""
+    """Deletes a chat session, its messages, and its quarantine rows without committing."""
     # Plain execute, never ctx.db.delete(): the wrapper commits after each call, so the messages would be gone
     # (committed) even if deleting the session row then failed.
     agent_db = _agent_db(ctx)
+    agent_db.execute("DELETE FROM session_json_quarantine WHERE session_id=?", (session_id,))
     agent_db.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
     agent_db.execute("DELETE FROM chat_sessions WHERE session_id=?", (session_id,))
     return {"status": "success", "deleted": session_id}

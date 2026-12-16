@@ -32,6 +32,8 @@ from insetu.core.utils_core import (
     InSetuURI,
 )
 from insetu.core.topology.engine_topology import is_conflict_artifact_path, resolve_file_bucket
+from .blueprint import GATHER_SETTINGS_SCHEMA, VFS_INDEX_SCHEMA, gather_bp
+from . import caller_search  # registers gather.caller_search route on gather_bp
 from .context_assemble import (
     ContextAssemblePayload,
     ContextAssembleResponse,
@@ -41,44 +43,7 @@ from .context_assemble import (
     resolve_query_context,
 )
 
-VFS_INDEX_SCHEMA = {
-    'manifest_ledger': {
-        'filepath': 'TEXT PRIMARY KEY',
-        'entry_json': 'TEXT',
-        'timestamp': 'REAL'
-    },
-    'sync_metadata': {
-        'key': 'TEXT PRIMARY KEY',
-        'value': 'TEXT'
-    },
-    'affinity_edges': {
-        'edge_id': 'TEXT PRIMARY KEY',
-        'file_a': 'TEXT NOT NULL',
-        'file_b': 'TEXT NOT NULL',
-        'commit_co_count': 'REAL DEFAULT 0.0',
-        'pin_co_count': 'REAL DEFAULT 0.0',
-        'chat_co_count': 'REAL DEFAULT 0.0',
-        'scout_miss_count': 'REAL DEFAULT 0.0',
-        'last_updated_at': 'REAL NOT NULL'
-    }
-}
 SCRIPT_DIR = Path(__file__).resolve().parent.as_posix()
-GATHER_SETTINGS_SCHEMA = [
-    {
-        "id": "max_context_size_kb", "label": "Max Context Size (KB)", "type": "number", "scope": "workspace", "default": 0,
-        "description": "Set to 0 to use the default 250 KB chunk limit. Context files exceeding this limit will be cleanly split into numbered parts."
-    },
-    {
-        "id": "domain_colors", "label": "Domain Intent Colors", "type": "intent_map", "scope": "workspace",
-        "default": {"primary": ["core", "workspace"], "success": [], "warning": ["quickpack"], "danger": [], "highlight": ["doc"], "neutral": []},
-        "description": "Map semantic intent colors to arrays of title keywords.",
-        "intent_legend": ["primary", "success", "warning", "danger", "highlight", "neutral"]
-    }
-]
-gather_bp = InSetuExtension(
-    'gather', __name__, core=True, settings_schema=GATHER_SETTINGS_SCHEMA, extra_schemas={'vfs_index': VFS_INDEX_SCHEMA},
-    volumes={'contexts': {'tier': 'cache', 'scheme': 'ctx', 'path_key': 'contexts_dir', 'legacy_dirs': ['ext/gather/data/contexts', 'cache/contexts']}},
-)
 __depends__ = ['topology']
 def _split_oversized_block(block: str, budget_bytes: int) -> List[str]:
     """Splits one block into pieces of at most budget_bytes (UTF-8), cutting after a newline where it can."""
@@ -1054,12 +1019,9 @@ def _register_gather_step(workspace_id=None, **kwargs):
     }]
 
 
-def _canonicalize_uri_str(raw_str: str, default_scheme_prefix: str = "ctx://contexts/") -> str:
-    return InSetuURI.canonicalize(raw_str, default_prefix=default_scheme_prefix)
-
-
 def _canonicalize_manifest_entry(filepath: str, entry: Any) -> tuple:
-    canon_fp = _canonicalize_uri_str(filepath, "ctx://contexts/")
+    """Upgrades pre-A2 scheme-less manifest_ledger row keys, chunks, files, and meta pointers to canonical URIs."""
+    canon_fp = InSetuURI.canonicalize(filepath, default_prefix="ctx://contexts/")
     if not isinstance(entry, dict):
         return canon_fp, entry
     scheme_vol = "ctx://contexts/"
@@ -1068,9 +1030,9 @@ def _canonicalize_manifest_entry(filepath: str, entry: Any) -> tuple:
         scheme_vol = f"{parsed_uri.scheme}://{parsed_uri.volume}/" if parsed_uri.volume else f"{parsed_uri.scheme}://"
 
     if isinstance(entry.get("chunks"), list):
-        entry["chunks"] = [_canonicalize_uri_str(c, scheme_vol) for c in entry["chunks"] if c]
+        entry["chunks"] = [InSetuURI.canonicalize(c, default_prefix=scheme_vol) for c in entry["chunks"] if c]
     if isinstance(entry.get("files"), list):
-        entry["files"] = [_canonicalize_uri_str(f, "vfs://") for f in entry["files"] if f]
+        entry["files"] = [InSetuURI.canonicalize(f, default_prefix="vfs://") for f in entry["files"] if f]
     if isinstance(entry.get("meta"), dict):
         for mk in ("file", "filename", "filepath", "out_file"):
             if entry["meta"].get(mk):
@@ -1222,11 +1184,11 @@ def _resolve_or_heal_compiled_ctx_artifact(filename=None, workspace_id=None, **k
     if not filename or not isinstance(filename, str):
         return None
     clean = filename.replace('\\', '/').strip()
-    if not (clean.startswith("ctx://") or clean.endswith(("_context.txt", "_diffs.txt")) or "_part" in clean):
+    if not clean.startswith("ctx://"):
         return None
     try:
-        canon_uri = InSetuURI.canonicalize(clean)
-        parsed = InSetuURI(canon_uri)
+        parsed = InSetuURI(clean)
+        canon_uri = str(parsed)
     except Exception:
         return None
     if parsed.scheme != "ctx" or parsed.volume not in ("contexts", "diffs"):
@@ -1292,11 +1254,7 @@ def hook_save_manifest(manifest_data=None, is_full_compile=False, workspace_id=N
     hooks.emit('manifest_mutated', workspace_id=workspace_id)
     try:
         if manifest_data:
-            normalized_data = {}
-            for k, v in manifest_data.items():
-                canon_k, canon_v = _canonicalize_manifest_entry(k, v)
-                normalized_data[canon_k] = canon_v
-            manifest_data = normalized_data
+            manifest_data = {str(InSetuURI(k)): v for k, v in manifest_data.items()}
         ctx = gather_bp.get_context(workspace_id)
         conn = ctx.get_db("vfs_index")
         now_ts = time.time()

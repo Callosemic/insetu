@@ -1,8 +1,8 @@
 """Checks that parsing a routine is remembered by its text, and that callers get their own copy."""
 import unittest
 
-from insetu.core.agent import routine_loader
-from insetu.core.agent.routine_loader import parse_routine_content
+from insetu.core.agent import routine_grammar
+from insetu.core.agent.routine_grammar import parse_routine_content
 
 ROUTINE = """---
 id: review
@@ -29,13 +29,13 @@ class TestRoutineParseCache(unittest.TestCase):
     """parse_routine_content parses each distinct routine text once and never shares a parsed object between callers."""
 
     def setUp(self):
-        routine_loader._parse_routine_text.cache_clear()
+        routine_grammar._parse_routine_text.cache_clear()
 
     def test_the_same_text_is_parsed_once(self):
         first = parse_routine_content(ROUTINE, fallback_id="review", is_markdown=True)
         second = parse_routine_content(ROUTINE, fallback_id="review", is_markdown=True)
         self.assertEqual(first, second)
-        info = routine_loader._parse_routine_text.cache_info()
+        info = routine_grammar._parse_routine_text.cache_info()
         self.assertEqual((info.misses, info.hits), (1, 1))
 
     def test_a_callers_changes_do_not_reach_the_next_caller(self):

@@ -1847,7 +1847,7 @@ def infer_target_repo(
         if not inc_str:
             continue
         try:
-            u_inc = InSetuURI(InSetuURI.canonicalize(inc_str))
+            u_inc = InSetuURI(inc_str)
             if u_inc.scheme == "vfs" and u_inc.repo in known_repo_dirs:
                 return u_inc.repo
             if u_inc.scheme == "ctx" and u_inc.volume == "prompts" and u_inc.path:

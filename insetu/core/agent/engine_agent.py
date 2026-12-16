@@ -15,6 +15,8 @@ from .commands import (
 )
 from .envelope import RoutineEnvelope
 from .plan_ledger import ensure_plan_file_payload as _ensure_plan_file_payload
+from .session_errors import SessionActionError, SessionNotFoundError
+from .session_json import heal_session_row_in_memory as _heal_session_row_in_memory
 from .session_ledger import (
     SessionRewindError,
     get_latest_live_user_message as _get_latest_live_user_message,
@@ -48,12 +50,14 @@ from .turn_settlement import (
 )
 from .schemas.plan import (
     format_active_plan_meta_projection as _format_active_plan_meta,
+    normalize_plan_uris as _normalize_plan_uris,
 )
 from insetu.core.llm.llm_telemetry import (
     resolve_session_budget_state as _resolve_session_budget_state,
     telemetry_session_scope as _telemetry_session_scope,
 )
 from .routine_loader import (
+    approve_routine_uri_fix_payload as _approve_routine_uri_fix_payload,
     delete_routine_override_payload as _delete_routine_override_payload,
     list_available_routines,
     load_routine_definition,
@@ -115,6 +119,11 @@ AGENT_SCHEMA = {
         "content": "TEXT", "raw_content": "TEXT", "receipt": "TEXT DEFAULT ''", "transaction_id": "TEXT DEFAULT ''",
         "compacted_into_id": "TEXT DEFAULT ''", "timestamp": "REAL", "turn_index": "INTEGER DEFAULT 0",
         "context_hashes_json": "TEXT DEFAULT '{}'", "superseded_by": "TEXT DEFAULT ''"
+    },
+    "session_json_quarantine": {
+        "quarantine_id": "TEXT PRIMARY KEY", "session_id": "TEXT NOT NULL", "column_name": "TEXT NOT NULL",
+        "raw_value": "TEXT", "error_message": "TEXT DEFAULT ''", "restored_from_msg_id": "TEXT DEFAULT ''",
+        "restored_from_seq": "INTEGER DEFAULT 0", "quarantined_at": "REAL NOT NULL"
     }
 }
 
@@ -177,7 +186,13 @@ def api_record_session_transaction(ctx):
     tx_id = str(data.get("transaction_id") or "").strip()
     if not session_id or not tx_id:
         return {"error": "session_id and transaction_id are required"}, 400
-    return settle_committed_transaction(ctx, session_id, tx_id, data.get("committed_files") or [])
+    raw_cf = data.get("committed_files")
+    if raw_cf is not None and (not isinstance(raw_cf, list) or not all(isinstance(f, str) for f in raw_cf)):
+        return {"error": "'committed_files' must be a list of file URI strings."}, 400
+    try:
+        return settle_committed_transaction(ctx, session_id, tx_id, raw_cf or [])
+    except SessionNotFoundError as exc:
+        return {"error": exc.message}, exc.status_code
 
 
 @agent_bp.route('plan_task', methods=['POST'], request_schema=AgentSessionActionPayload, risk="ui_only", mcp_expose=False, docstring="[sync] Marks an active plan task complete and advances to the next step, applies TASK_MANAGE directives, or promotes an ephemeral session plan into a canonical docs/plans/*.md file.")
@@ -187,15 +202,20 @@ def api_agent_plan_task(ctx):
     action = str(data.get("action") or "complete_and_advance").strip().lower()
     if not session_id:
         return {"error": "session_id is required"}, 400
-    return settle_plan_task_action(
-        ctx,
-        session_id=session_id,
-        action=action,
-        task_id=data.get("task_id"),
-        transaction_id=data.get("transaction_id"),
-        repo=data.get("repo"),
-        task_actions=data.get("task_actions"),
-    )
+    try:
+        return settle_plan_task_action(
+            ctx,
+            session_id=session_id,
+            action=action,
+            task_id=data.get("task_id"),
+            transaction_id=data.get("transaction_id"),
+            repo=data.get("repo"),
+            task_actions=data.get("task_actions"),
+        )
+    except (SessionNotFoundError, SessionActionError) as exc:
+        return {"error": exc.message}, exc.status_code
+    except (ValueError, TypeError) as exc:
+        return {"error": str(exc)}, 400
 
 
 @agent_bp.route('routines', methods=['GET'], docstring="[sync] Lists all available declarative Markdown-as-Code (.md) and YAML (.yaml) routines with wavefront metadata and available contexts/prompts.")
@@ -235,12 +255,25 @@ def api_delete_routine(ctx):
     return _delete_routine_override_payload(ctx, ctx.payload or {})
 
 
+RoutineApproveUriFixPayload = TypedDict("RoutineApproveUriFixPayload", {
+    "filepath": str, "field": str, "raw_uri": str, "proposed_fix": str, "expected_hash": str,
+}, total=False)
+
+
+@agent_bp.route('routines/approve_uri_fix', methods=['POST'], request_schema=RoutineApproveUriFixPayload, audience="human", risk="ui_only", mcp_expose=False, docstring="[sync] Human-only: applies an approved canonical URI fix to a refused routine file through bridge.sync after verifying expected_hash.")
+def api_approve_routine_uri_fix(ctx):
+    return _approve_routine_uri_fix_payload(ctx, ctx.payload or {})
+
+
 EnsurePlanFilePayload = TypedDict("EnsurePlanFilePayload", {"repo": Optional[str], "title": Optional[str], "plan_uri": Optional[str]}, total=False)
 
 
 @agent_bp.route('ensure_plan_file', methods=['POST'], request_schema=EnsurePlanFilePayload, docstring="[sync] Resolves or creates a canonical Markdown plan file URI for the /plan routine.")
 def api_ensure_plan_file(ctx):
-    return _ensure_plan_file_payload(ctx, ctx.payload or {})
+    try:
+        return _ensure_plan_file_payload(ctx, ctx.payload or {})
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
 
 
 
@@ -264,10 +297,10 @@ def api_rename_session(ctx):
     new_title = str(data.get("title") or "").strip()
     if not session_id or not new_title:
         return {"error": "session_id and title are required"}, 400
-    res = settle_rename_session(ctx, session_id, new_title)
-    if res is None:
-        return {"error": f"Session '{session_id}' not found."}, 404
-    return res
+    try:
+        return settle_rename_session(ctx, session_id, new_title)
+    except SessionNotFoundError as exc:
+        return {"error": exc.message}, exc.status_code
 
 
 @agent_bp.route('sessions/archive', methods=['POST'], request_schema=ChatSessionManagePayload, risk="ui_only", docstring="[sync] Archives or unarchives a chat session.")
@@ -277,10 +310,10 @@ def api_archive_session(ctx):
     if not session_id:
         return {"error": "session_id is required"}, 400
     archived_arg = data["archived"] if "archived" in data else None
-    res = settle_archive_session(ctx, session_id, archived=archived_arg)
-    if res is None:
-        return {"error": f"Session '{session_id}' not found."}, 404
-    return res
+    try:
+        return settle_archive_session(ctx, session_id, archived=archived_arg)
+    except SessionNotFoundError as exc:
+        return {"error": exc.message}, exc.status_code
 
 
 @agent_bp.route('sessions/<session_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Permanently deletes a chat session and its associated transcript messages.")
@@ -310,7 +343,12 @@ def api_ingest_reply(ctx):
         return {"error": f"role must be one of {sorted(INGEST_REPLY_ROLES)}."}, 400
     if session_id and not _get_session_row(ctx, session_id):
         return {"error": f"Session '{session_id}' not found."}, 404
-    return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text)
+    try:
+        return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text)
+    except SessionNotFoundError as exc:
+        return {"error": exc.message}, exc.status_code
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
 
 
 @agent_bp.route('messages/<message_id>', methods=['DELETE'], risk="ui_only", docstring="[sync] Forward-rewinds a session to before message_id (superseding message_id and later rows without deleting them or restoring the composer).")
@@ -319,7 +357,7 @@ def delete_chat_message(ctx, message_id):
         return {"error": "message_id is required"}, 400
     try:
         return settle_forward_rewind(ctx, message_id=message_id, restore_composer=False)
-    except SessionRewindError as exc:
+    except (SessionRewindError, SessionNotFoundError) as exc:
         return {"error": exc.message}, exc.status_code
 
 
@@ -336,7 +374,7 @@ def api_rewind_session(ctx):
     restore_comp = bool(data["restore_composer"]) if "restore_composer" in data else True
     try:
         return settle_forward_rewind(ctx, message_id=msg_id, session_id=ses_id, restore_composer=restore_comp)
-    except SessionRewindError as exc:
+    except (SessionRewindError, SessionNotFoundError) as exc:
         return {"error": exc.message}, exc.status_code
 
 
@@ -390,8 +428,11 @@ def submit_prompt(ctx):
     explicit_mode = str(data.get("mode") or "").strip().lower().lstrip("/")
     if explicit_mode == "undo" or raw_prompt.lower() == "/undo":
         return ctx.call("agent.undo", session_id=session_id, transaction_id=data.get("transaction_id"))
-    attached_files = data.get("attached_files", [])
-    read_only_files = data.get("read_only_files", [])
+    try:
+        attached_files = _normalize_plan_uris(data.get("attached_files"))
+        read_only_files = _normalize_plan_uris(data.get("read_only_files"))
+    except (ValueError, TypeError) as exc:
+        return {"error": str(exc)}, 400
     is_checkpoint_resume = bool(data.get("resume_checkpoint"))
     routine_id = str(data.get("routine_id") or "workspace_turn").strip()
     if not raw_prompt and routine_id and routine_id != "workspace_turn":
@@ -429,25 +470,17 @@ def submit_prompt(ctx):
         pre_ws, pre_plan, pre_hashes, pre_handoff_test_ts, pre_handoff_test_rid = [], None, {}, 0.0, ""
         pre_plan_path = str((pre_s_row.get("active_plan_path") if pre_s_row else "") or "").strip()
         if pre_s_row:
-            try:
-                pre_ws = [
-                    w for w in json.loads(pre_s_row.get("working_set_json") or "[]")
-                    if isinstance(w, dict) and w.get("filepath")
-                ]
-            except Exception:
-                pre_ws = []
-            try:
-                p_loaded = json.loads(pre_s_row.get("active_plan_json") or "{}")
-                pre_plan = p_loaded if (isinstance(p_loaded, dict) and p_loaded.get("tasks")) else None
-            except Exception:
-                pre_plan = None
-            try:
-                wc_loaded = json.loads(pre_s_row.get("web_chat_state_json") or "{}")
-                pre_hashes = wc_loaded.get("sent_hashes") or {}
-                pre_handoff_test_ts = float(wc_loaded.get("last_handoff_test_ts") or 0.0)
-                pre_handoff_test_rid = str(wc_loaded.get("last_handoff_test_run_id") or "")
-            except Exception:
-                pre_hashes, pre_handoff_test_ts, pre_handoff_test_rid = {}, 0.0, ""
+            healed_pre = _heal_session_row_in_memory(
+                pre_s_row,
+                lambda: _list_live_session_messages(ctx, session_id, role="assistant"),
+            )
+            pre_ws = [w for w in healed_pre["working_set"] if isinstance(w, dict) and w.get("filepath")]
+            p_loaded = healed_pre["active_plan"]
+            pre_plan = p_loaded if (isinstance(p_loaded, dict) and p_loaded.get("tasks")) else None
+            wc_loaded = healed_pre["web_chat_state"]
+            pre_hashes = wc_loaded.get("sent_hashes") or {}
+            pre_handoff_test_ts = float(wc_loaded.get("last_handoff_test_ts") or 0.0)
+            pre_handoff_test_rid = str(wc_loaded.get("last_handoff_test_run_id") or "")
         prev_by_fp = {w["filepath"]: w for w in pre_ws if isinstance(w, dict) and w.get("filepath")}
         reconciled_pre_ws: List[Dict[str, Any]] = []
         seen_pre_fp = set()
@@ -595,25 +628,20 @@ def _execute_agent_turn(
             "artifact": {"session_id": session_id, "status": "superseded", "superseded": True, "message_id": "", "unapplied_patches": ""},
         }
     s_row = _get_session_row(ctx, session_id or "")
-    existing_summary = (s_row.get("summary") if s_row else "") or ""
-    existing_compacted_view = {}
-    existing_web_chat_state = {}
+    raw_rows = _list_live_session_messages(ctx, session_id or "", include_events=False)
+    healed_turn = _heal_session_row_in_memory(s_row, raw_rows) if s_row else {}
+    cv_repaired = "compacted_view_json" in (healed_turn.get("repaired_columns") or [])
+    existing_summary = "" if cv_repaired else ((s_row.get("summary") if s_row else "") or "")
+    existing_compacted_view = dict(healed_turn.get("compacted_view") or {})
+    existing_web_chat_state = dict(healed_turn.get("web_chat_state") or {})
+    existing_token_ledger: Dict[str, Any] = dict(healed_turn.get("token_ledger") or {})
     saved_checkpoint = None
     if s_row:
-        for attr_fn, raw_col in (
-            (lambda v: existing_compacted_view.update(v if isinstance(v, dict) else {}), s_row.get("compacted_view_json")),
-            (lambda v: existing_web_chat_state.update(v if isinstance(v, dict) else {}), s_row.get("web_chat_state_json")),
-        ):
-            try:
-                attr_fn(json.loads(raw_col or "{}"))
-            except Exception:
-                pass
         try:
             saved_checkpoint = json.loads(s_row.get("checkpoint_json") or "null")
         except Exception:
             saved_checkpoint = None
 
-    raw_rows = _list_live_session_messages(ctx, session_id or "", include_events=False)
     latest_user_msg_id = turn_message_id or next(
         (str(r["message_id"]) for r in reversed(raw_rows) if r.get("role") == "user" and r.get("message_id")),
         "",
@@ -628,13 +656,6 @@ def _execute_agent_turn(
     def _is_cancelled() -> bool:
         with _CANCEL_LOCK:
             return (ctx.workspace_id, session_id) in _CANCELLED_SESSIONS
-
-    existing_token_ledger: Dict[str, Any] = {}
-    if s_row and s_row.get("token_ledger_json"):
-        try:
-            existing_token_ledger = json.loads(s_row["token_ledger_json"] or "{}")
-        except Exception:
-            existing_token_ledger = {}
 
     first_ts = _get_session_first_message_ts(ctx, session_id or "")
     since_ts = (first_ts - 1.0) if first_ts else -1.0
@@ -675,20 +696,11 @@ def _execute_agent_turn(
         routine_inputs["web_chat_sent_hashes"] = existing_web_chat_state["sent_hashes"]
     if "web_chat_window_mode" not in routine_inputs and existing_web_chat_state.get("window_mode"):
         routine_inputs["web_chat_window_mode"] = existing_web_chat_state["window_mode"]
-    existing_ws_list: List[Dict[str, Any]] = []
-    if s_row and s_row.get("working_set_json"):
-        try:
-            existing_ws_list = json.loads(s_row["working_set_json"] or "[]")
-        except Exception:
-            existing_ws_list = []
-    if s_row and s_row.get("active_plan_json"):
-        try:
-            saved_plan = json.loads(s_row["active_plan_json"] or "{}")
-            if isinstance(saved_plan, dict) and saved_plan.get("tasks"):
-                routine_inputs["active_plan"] = saved_plan
-                routine_inputs["active_plan_prompt_block"] = _format_active_plan_meta(saved_plan)
-        except Exception:
-            pass
+    existing_ws_list: List[Dict[str, Any]] = list(healed_turn.get("working_set") or [])
+    saved_plan = healed_turn.get("active_plan")
+    if isinstance(saved_plan, dict) and saved_plan.get("tasks"):
+        routine_inputs["active_plan"] = saved_plan
+        routine_inputs["active_plan_prompt_block"] = _format_active_plan_meta(saved_plan)
     if "run_pinned_files" not in routine_inputs and existing_ws_list:
         hydrated_rp = [
             str(w["filepath"])

@@ -26,7 +26,8 @@ from insetu.core.agent.engine_agent import (
     agent_bp,
     _handle_routine_response_pre_save,
 )
-from insetu.core.agent.routine_loader import parse_routine_content, load_routine_definition
+from insetu.core.agent.routine_grammar import parse_routine_content
+from insetu.core.agent.routine_loader import load_routine_definition
 from akasa.vfs import sync_vfs_barrier
 from akasa.vfs import VFSTransaction
 from flask import Flask
@@ -261,23 +262,47 @@ class TestCanonicalURIs(unittest.TestCase):
         addr = BucketAddress("alpha", "docs")
         self.assertEqual(addr.context_uri, "ctx://contexts/alpha_docs_context.txt")
         self.assertEqual(addr.diff_uri, "ctx://diffs/alpha_docs_diffs.txt")
-    def test_routine_content_parser_canonicalizes_uri_fields(self):
-        """parse_routine_content upgrades bare paths in includes, show_if_exists, include_prompt, and nodes[].prompt_uri to canonical URIs."""
-        raw_md = (
+    def test_routine_content_parser_refuses_scheme_less_uri_fields(self):
+        """A scheme-less URI in includes, show_if_* or response_path is not resolved silently; the loader refuses it naming the full URI to write, while canonical URIs and prompt refs load."""
+        bad_inc_md = (
             "---\n"
             "id: review\n"
             "title: Review\n"
             "includes:\n"
-            "  - alpha_context.txt\n"
-            "  - alpha_diffs.txt\n"
-            "  - prompts/system_review.md\n"
-            "  - alpha/main.py\n"
+            "  - contexts/alpha_context.txt\n"
+            "---\n"
+        )
+        with self.assertRaises(ValueError) as inc_err:
+            parse_routine_content(bad_inc_md, fallback_id="review", is_markdown=True)
+        self.assertIn("ctx://contexts/alpha_context.txt", str(inc_err.exception))
+
+        bad_show_md = (
+            "---\n"
+            "id: review\n"
+            "title: Review\n"
             "show_if_exists:\n"
-            "  - alpha_diffs.txt\n"
+            "  - diffs/alpha_diffs.txt\n"
+            "---\n"
+        )
+        with self.assertRaises(ValueError) as show_err:
+            parse_routine_content(bad_show_md, fallback_id="review", is_markdown=True)
+        self.assertIn("ctx://diffs/alpha_diffs.txt", str(show_err.exception))
+
+        canon_md = (
+            "---\n"
+            "id: review\n"
+            "title: Review\n"
+            "includes:\n"
+            "  - ctx://contexts/alpha_context.txt\n"
+            "  - ctx://diffs/alpha_diffs.txt\n"
+            "  - ctx://prompts/system_review.md\n"
+            "  - vfs://alpha/main.py\n"
+            "show_if_exists:\n"
+            "  - ctx://diffs/alpha_diffs.txt\n"
             "include_prompt: review_guide.md\n"
             "---\n"
         )
-        loaded = parse_routine_content(raw_md, fallback_id="review", is_markdown=True)
+        loaded = parse_routine_content(canon_md, fallback_id="review", is_markdown=True)
         self.assertEqual(
             loaded["includes"],
             [
