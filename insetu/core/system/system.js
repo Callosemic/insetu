@@ -1,6 +1,6 @@
 import { AppStore, StatusStore } from '/static/extensions/system/store.js';
 import { CORE_UI_SCRIPTS, SutramDB, bootSutramServiceWorker, purgeSutramCaches, initShortcutRouter, createJobPoller, getBackendAdapter, ensureDefaultWorkspaceLayout } from '/static/extensions/system/insetu_sdk.js';
-import { updateApp, resetApp, appShellMenuItems, probeServer } from '/static/extensions/system/app_update.js';
+import { updateApp, resetApp, appShellMenuItems, probeServer, moduleAssetsFromShell } from '/static/extensions/system/app_update.js';
 import { checkManifestVersion, refreshManifest, importModuleWithRetry, classifyBootModuleFailure, collectOfflineBootModuleUrls } from '/static/extensions/system/manifest_sync.js';
 const _collectOfflineBootModuleUrls = () => collectOfflineBootModuleUrls(CORE_UI_SCRIPTS);
 export { importModuleWithRetry, classifyBootModuleFailure, _collectOfflineBootModuleUrls, ensureDefaultWorkspaceLayout };
@@ -978,6 +978,7 @@ async function _hydrateWorkspaceEnvironment(targetWs, previousExts = []) {
                 staticPathPrefix: '/static/',
                 excludePathPrefix: '/api/',
                 additionalAssets: _collectOfflineBootModuleUrls,
+                assetsFromShell: moduleAssetsFromShell,
                 onUpdateReady: (id) => window.inSetu?.ui?.setGlobalStatus?.(`Update ready (${id}), reload to apply.`, 10000)
             }).catch(() => {});
             if (window.BOOT_COMPLETE) syncShell();
@@ -1346,6 +1347,12 @@ async function simulatePanic() {
     const panicMsg = "This will intentionally crash the server to test the Immutable Recovery Bootloader. The page will reload automatically. Continue?";
     const confirmed = window.inSetu?.ui?.confirmModal ? await window.inSetu.ui.confirmModal({ title: 'Simulate Kernel Panic', message: panicMsg, confirmLabel: 'Trigger Panic', intent: 'danger' }) : confirm(panicMsg);
     if (!confirmed) return;
+    // #151: a wiped app cannot start again offline, so the server must answer first (the panic needs it anyway).
+    // Asked before anything is touched, so a refusal changes nothing.
+    if (!(await probeServer())) {
+        setGlobalStatus("Can't reach the inSetu server, so the panic test did not run. The offline copy is unchanged.", 10000, true);
+        return;
+    }
     // Keep the saved token: the session token is durable, and the lifeboat (same origin) accepts it.
     const savedToken = sessionStorage.getItem('insetu_boot_token') || localStorage.getItem('insetu_boot_token');
     sessionStorage.clear();
@@ -1358,13 +1365,6 @@ async function simulatePanic() {
     // Declarative UI State Transition
     AppStore.setState({ isRebooting: true, rebootType: 'panic' });
 
-    // #151: a wiped app cannot start again offline, so the server must answer first (the panic needs it anyway).
-    if (!(await probeServer())) {
-        AppStore.setState({ isRebooting: false, rebootType: null });
-        if (btn) btn.innerText = "Can't reach the server: nothing was wiped.";
-        setGlobalStatus("Can't reach the inSetu server, so the panic test did not run. The offline copy is unchanged.", 10000, true);
-        return;
-    }
     await purgeSutramCaches({ forceWhenOffline: true });
     try {
         // Raw fetch bypasses tenant injection, hitting the global app.py route natively

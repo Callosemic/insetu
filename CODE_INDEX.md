@@ -213,7 +213,7 @@ insetu/
 │   │   ├── def favicon()           # Serves the application favicon asset.
 │   │   ├── def api_system_panic()  # Initiates a hard OS process shutdown and leaves a panic breadcrumb for external supervisors.
 │   │   ├── def recovery_ui()       # Zero-JS escape hatch in case the frontend bundle is completely bricked.
-│   │   ├── def resolve_frontend_build_manifest() # Single Source of Truth for frontend build identity and offline module discovery: 1.
+│   │   ├── def resolve_frontend_build_manifest() # [stale?] Single Source of Truth for frontend build identity and offline module discovery: 1.
 │   │   ├── def compute_build_id()  # Returns a deterministic build ID by resolving the current frontend asset manifest.
 │   │   ├── def index()             # Renders the main SPA index with injection of instance settings, extension blueprints, and dynamic module assets.
 │   │   ├── def inject_bypassed_extensions(cfg, workspace_id, **kwargs) # Injects quarantined and bypassed extension diagnostic metadata into the workspace config payload.
@@ -731,7 +731,7 @@ insetu/
 │   │   │       ├── function injectTextToBuffer(filepath, text, isMarkdown, isFS...) # Loads raw text into an active buffer, applying 200KB display truncation when needed.
 │   │   │       ├── function prepareBufferSavePayload(buf, filepath) # Validates JSON syntax and builds the normalized fs/save request payload with OCC base_hash.
 │   │   │       ├── function rebaseConcurrentText(baseText, localText, remoteText) # Performs a 3-way line merge between base, local buffer, and remote disk text.
-│   │   │       ├── function saveBufferFile(filepath, autoSave = false) # Commits a dirty VFS buffer to disk with 3-way OCC merge handling and offline outbox pinning.
+│   │   │       ├── function saveBufferFile(filepath, autoSave = false) # [stale?] Commits a dirty VFS buffer to disk with 3-way OCC merge handling and offline outbox pinning.
 │   │   │       ├── function reconcileBufferWithDisk(filepath, forceBaselineSync = fa...) # Fetches the latest disk state and rebases or updates the in-memory editor buffer.
 │   │   │       ├── function flushAllDirtyBuffers(useKeepalive = false) # Flushes all uncommitted non-protected VFS buffers on window blur, workspace swap, or unload.
 │   │   │       ├── function renameFileTracking(oldPath, newPath) # Migrates active buffers, auto-save timers, and layout projections when a file or folder is renamed.
@@ -990,12 +990,14 @@ insetu/
 │   │   │   └── class StepTimer     # Records how long each step took, in milliseconds, measured from the previous mark (or from creation).
 │   │   ├── system/                 # System lifecycle, settings, and recovery controllers.
 │   │   │   ├── api.js              # Centralized API fetch wrapper and token injector.
-│   │   │   │   ├── class SSEPipeline # Manages real-time telemetry stream connection, network state reconciliation, and VFS mutation event dispatching.
-│   │   │   │   └── function attemptReconciliation() # Synchronizes local pending mutations with the backend when network connectivity is restored.
+│   │   │   │   └── class SSEPipeline # [stale?] Manages real-time telemetry stream connection, network state reconciliation, and VFS mutation event dispatching.
 │   │   │   ├── app_update.js       # Update app and Reset app (#151): ask the server before touching the offline copy, and replace it only with a complete new one.
 │   │   │   │   ├── function probeServer({ fetchImpl = (...args) => fetch...) # Whether insetu's own server answers right now.
-│   │   │   │   ├── function fetchNewModuleAssets({ fetchImpl = (...args) => fetch...) # The new version's own module list, read from the server's current page.
-│   │   │   │   ├── function updateApp({ probe = probeServer, buildShel...) # Update app: probe the server, build the complete new app shell beside the current one, and reload only once it is complete.
+│   │   │   │   ├── function fetchNewModuleAssets({ fetchImpl = (...args) => fetch...) # [stale?] The new version's own module list, read from the server's current page.
+│   │   │   │   ├── function parseModuleAssets(html) # The INSETU_MODULE_ASSETS map in a page's HTML, or null.
+│   │   │   │   ├── function moduleAssetsFromShell(html) # sutram's assetsFromShell hook: the boot modules the new page lists, so a new build's offline copy holds its own modules rather than the runn...
+│   │   │   │   ├── function reportBootedBuild() # Tells the service worker this build started, which retires the previous build it kept as a fallback (sutram keeps a newly promoted build on...
+│   │   │   │   ├── function updateApp({ probe = probeServer, buildShel...) # [stale?] Update app: probe the server, build the complete new app shell beside the current one, and reload only once it is complete.
 │   │   │   │   ├── function resetApp({ probe = probeServer, confirmFn...) # Reset app: asks first, then wipes only while the server answers, so the app can start again straight after.
 │   │   │   │   └── function appShellMenuItems() # The gear menu's Update app and Reset app entries.
 │   │   │   ├── blueprint.py        # Shared `system_bp` InSetuExtension blueprint and `SYSTEM_SETTINGS_SCHEMA` for the `insetu.core.system` package.
@@ -1141,6 +1143,9 @@ insetu/
 │   │   │   │   └── def collect_process_memory_telemetry(action) # Inspects backend RAM usage, internal caches, top Python object types, and optionally triggers GC/malloc_trim or tracemalloc.
 │   │   │   ├── openapi.py          # OpenAPI 3.0 specification builder for mounted Akasa and inSetu extension routes.
 │   │   │   │   └── def build_system_openapi_spec(app) # Generates a real-time OpenAPI 3.0 specification dictionary from mounted SDK routes on `app`.
+│   │   │   ├── outbox_sync.js      # When the offline outbox is sent (audit S2): after reconnecting and whenever the app is online with edits queued.
+│   │   │   │   ├── function rebaseKeptSave(keptBody, sentBody, response) # sutram's rebaseKeptRow hook for fs/save: a kept save starts from what landed, never overwriting a server merge.
+│   │   │   │   └── function createOutboxSync({ getState, setState, activeWork...) # Returns attemptReconciliation(): call it on the browser's online event and on every maintenance tick.
 │   │   │   ├── protected_routes.py # The human-only routes for pending protected changes (list, confirm, discard), split out of engine_system.py.
 │   │   │   │   ├── class ProtectedChangeConfirmPayload(TypedDict) # change_id and the result_hash of the content the person reviewed.
 │   │   │   │   ├── class ProtectedChangeDiscardPayload(TypedDict) # change_id of the change to drop.
@@ -1792,6 +1797,7 @@ insetu/
     │   │   ├── def strip_lit_expressions(line) # Replaces every Lit ${...} expression on a line with an empty '${}' (brace-balanced, so arrow functions and object literals inside bindings a...
     │   │   ├── def check_vendor_manifest_paths() # Validates that local vendor manifest assets exist and ensures remote CDN usage is banned.
     │   │   ├── def check_tier0_domain_purity() # Enforces strict domain boundaries by flagging leaks between Tier 0 (Sutram/yenVUI) and Tier 2 source files.
+    │   │   ├── def check_destructive_cache_purge_confinement(insetu_root) # #151: cache and service-worker wipes only in Reset app and the panic test, which ask the server first.
     │   │   └── def check_javascript_files() # [stale?] Sweeps JS files for architectural compliance, deprecations, and security violations via AST and regex.
     │   ├── rules_python.py         # Python AST linter enforcing async barriers and context accessors.
     │   │   ├── def count_direct_settings_access(source) # [stale?] Number of direct configuration accesses in one file's source (the unit SETTINGS_ACCESS_RATCHET counts).
@@ -1883,7 +1889,8 @@ insetu/
         │   ├── def test_crash_and_boot_screen_wipes_ask_the_server_first() # Every wipe in index.html is guarded by the server probe.
         │   ├── def test_the_service_worker_precaches_the_update_module() # sw.js precaches app_update.js, which system.js imports.
         │   ├── def test_the_crash_screen_guard_wipes_only_when_the_server_answers() # insetuIfServer, run in Node as the page defines it.
-        │   └── def test_the_panic_test_does_not_wipe_while_the_server_cannot_be_reached() # simulatePanic asks the server before it purges.
+        │   ├── def test_the_panic_test_does_not_wipe_while_the_server_cannot_be_reached() # [stale?] simulatePanic asks the server before it purges.
+        │   └── def test_the_crash_screen_shows_the_error_as_text_and_reset_waits_for_its_wipe() # The crash message is text, never markup; Reset reloads after its wipe.
         ├── test_attestations.py    # S8: the attestation store holds every standing human approval, refuses machine origins, and is written only by itself.
         │   ├── class TestAttestationStore(_StoreCase) # Tests attestation store lifecycle, human-origin requirement, and VFS access restrictions.
         │   ├── class TestDispatchersMarkMachineOrigins(_StoreCase) # Ensures MCP and routines are correctly identified by their origin.
@@ -2028,10 +2035,20 @@ insetu/
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
         │   └── class TestMacroEscapes(unittest.TestCase) # The namespaced transport macro always expands, even in files that document it, and both bridges agree.
         ├── test_offline_resilience.py # Behavioral and contract unit tests for Sutram Offline Micro-Kernel resilience and host policy inversion.
-        │   └── class TestOfflineResilienceContracts(unittest.TestCase) # Verifies offline boot invariants across system.js, api.js, index.html, and executes Sutram offline kernel in Node.js.
+        │   ├── class TestOfflineResilienceContracts(unittest.TestCase) # [stale?] Verifies offline boot invariants across system.js, api.js, index.html, and executes Sutram offline kernel in Node.js.
+        │   └── class TestOfflineBootCompleteness(unittest.TestCase) # Audit G5: every module the app imports while it starts is in a list the offline copy is built from.
         ├── test_outbound_fetch.py  # S4 tests: schemes, private and metadata addresses, person-allowed hosts, redirects into private addresses or other schemes, the connected-ad...
         │   ├── class TestOutboundFetch(unittest.TestCase) # fetch_url() against a local server: schemes, address policy, redirects, caps and error bodies.
         │   └── class TestIngestUsesThePolicy(unittest.TestCase) # Ingest refuses file:// and private hosts in both parser modes, unless a person allowed the host.
+        ├── test_outbox_sync.py     # Audit S2, S6, S8: queued edits go out while online, a save during a save is kept, insetu wires sutram's offline hooks.
+        │   ├── def test_queued_edits_go_out_when_the_app_is_already_online() # Online with edits queued: they are sent without waiting for a reconnect.
+        │   ├── def test_after_a_failed_drain_online_it_waits_before_trying_again() # A halted drain waits before retrying; a 'kept' one goes out on the next check.
+        │   ├── def test_reconnecting_still_drains_through_the_stability_check() # The reconnect path still runs through the hysteresis check.
+        │   ├── def test_api_js_uses_the_outbox_sync_and_the_worker_precaches_it() # api.js uses createOutboxSync and sw.js precaches the module.
+        │   ├── def test_an_edit_saved_while_its_file_is_saving_is_saved_afterwards() # A save requested mid-save goes out once that save settles.
+        │   ├── def test_a_kept_save_is_moved_onto_what_landed() # rebaseKeptSave moves a kept save's base onto the server's hash and text.
+        │   ├── def test_insetu_wires_the_offline_hooks_sutram_offers() # Boot report, new-page module list, rebase hook, sign-in notice once, rollback that answers, split modules precached.
+        │   └── def test_the_offline_copy_always_includes_the_vendored_startup_modules() # The 'vendor' list reaches the offline copy whatever the active extensions.
         ├── test_parallel_logic_parity.py # Parallel Python and JavaScript logic: every pair registered in tests/parity/ runs its shared cases through both implementations.
         │   ├── def load_pairs()    # Reads every registry entry in tests/parity/, keeping its file name for messages.
         │   ├── def resolve_python(spec) # Resolves "module:attr.path" to the Python callable it names.

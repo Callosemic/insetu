@@ -324,7 +324,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
 
     "insetu/core/utils_core.py": 1497,  # Dec 8 (was 1495): +1, the repeater secret writer checks write_secret before encrypting (which can create the key); +1, the repeater secret writer holds the vault lock; Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
-    "insetu/core/system/system.js": 1397,  # Dec 17 (was 1439): UI Refresh moved to app_update.js, panic test guarded (#151); Nov 17 (was 1467): Migrated to AkasaBackendAdapter
+    "insetu/core/system/system.js": 1397,  # Dec 17 (was 1439): UI Refresh moved to app_update.js, panic test guarded (#151), new builds list their own modules (offline round); Nov 17 (was 1467): Migrated to AkasaBackendAdapter
     "insetu/core/gather/engine_gather.py": 1368,  # Dec 14 (was 1398): Extracted gather_bp & schemas into blueprint.py
     "insetu/core/bridge/bridge.js": 1237,  # Nov 15 (was 1275)
     "insetu/extensions/git/ext_git.js": 1085,  # Dec 12 (was 1270): branch and remote modals and branch card actions to git_branch_ui.js, the Commit & Push window to git_push_view.js

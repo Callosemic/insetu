@@ -33,7 +33,8 @@ export function collectOfflineBootModuleUrls(fallbackScripts = [], moduleAssets 
     const urls = new Set(['/static/vendor/codemirror/languages.json', ...(fallbackScripts || [])]);
     if (assetMap) {
         Object.entries(assetMap).forEach(([mod, list]) => {
-            const isCoreMod = Boolean(window.inSetu?.CORE_MODULES?.has?.(mod) || (window.inSetu?.isCore && window.inSetu.isCore(mod)));
+            // 'vendor': the vendored modules the app imports while it starts, always needed offline.
+            const isCoreMod = mod === 'vendor' || Boolean(window.inSetu?.CORE_MODULES?.has?.(mod) || (window.inSetu?.isCore && window.inSetu.isCore(mod)));
             if ((isCoreMod || activeExts.includes(mod)) && Array.isArray(list)) {
                 list.forEach(u => urls.add(u));
             }

@@ -121,6 +121,10 @@ for py in $PYTHONS; do
         record "$py" setup fail "$setup_log"
         continue
     fi
+    # Test-only Node packages (sutram's fake-indexeddb), installed once per repository from its lock file.
+    if [ -f "$repo/package-lock.json" ] && [ ! -d "$repo/node_modules" ]; then
+        (cd "$repo" && npm ci --no-audit --no-fund --silent) || true
+    fi
     for suite in run_unit_tests fitness_functions; do
         suite_args=""
         [ "$suite" = run_unit_tests ] && [ "$name" = insetu ] && suite_args="--no-fitness"

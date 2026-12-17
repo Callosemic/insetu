@@ -219,3 +219,13 @@ def test_the_panic_test_does_not_wipe_while_the_server_cannot_be_reached():
     system = (REPO_ROOT / "insetu" / "core" / "system" / "system.js").read_text(encoding="utf-8")
     panic = system[system.index("export async function simulatePanic") if "export async function simulatePanic" in system else system.index("async function simulatePanic"):]
     assert panic.index("await probeServer()") < panic.index("purgeSutramCaches(")
+    assert panic.index("await probeServer()") < panic.index("sessionStorage.clear()"), "a refusal touches nothing"
+
+
+def test_the_crash_screen_shows_the_error_as_text_and_reset_waits_for_its_wipe():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "${e.message}" not in html, "an error can quote a file's contents: never as markup"
+    assert "crashMessage.textContent = String(e.message" in html
+    reset = next(h for h in re.findall(r'onclick="([^"]*)"', html) if "localStorage.clear()" in h)
+    assert "Promise.all(jobs)" in reset and reset.index("Promise.all(jobs)") < reset.index("window.location.reload()"), \
+        "the page reloads only after the caches are deleted, or a reload can cancel the wipe" 

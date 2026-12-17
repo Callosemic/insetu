@@ -8,6 +8,9 @@ self.HOST_ASSETS = [
     '/static/vendor/lucide/icons.js',
     '/static/vendor/sutram/js/sutram-boot.js',
     '/static/vendor/sutram/js/index.js',
+    // Modules sutram split out of offline.js: the page that stages the first build with them does not know them.
+    '/static/vendor/sutram/js/shell_vault.js',
+    '/static/vendor/sutram/js/net_timeouts.js',
     '/static/vendor/yenvui/js/index.js',
     '/static/js/app.js',
     '/static/extensions/system/system.js',
@@ -18,6 +21,7 @@ self.HOST_ASSETS = [
     '/static/extensions/system/uri.js',
     '/static/extensions/system/manifest_sync.js',
     '/static/extensions/system/app_update.js',
+    '/static/extensions/system/outbox_sync.js',
     '/static/icon-192.png',
     '/static/icon-512.png'
 ];

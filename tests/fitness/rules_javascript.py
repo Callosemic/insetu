@@ -145,9 +145,39 @@ def _collect_exported_vfs_symbols() -> set:
     return symbols - non_callable_exports
 
 
+# #151: a cache or service-worker wipe leaves nothing to start the app from offline, so wipes live only where they ask
+# the server first: Reset app (app_update.js) and the panic test (system.js, probeServer before purgeSutramCaches).
+# The frontend SDK membrane (docs/01): the only files that import sutram directly. manifest_sync.js and
+# ui_schema_repeater.js are leaves insetu_sdk.js re-exports, so importing the SDK would be a cycle (BARREL_CYCLE_BAN).
+SUTRAM_MEMBRANE_FILES = {"insetu_sdk.js", "insetu_element.js", "manifest_sync.js", "ui_schema_repeater.js"}
+DESTRUCTIVE_CACHE_PURGE_ALLOWED = {"insetu/core/system/app_update.js", "insetu/core/system/system.js"}
+_DESTRUCTIVE_CACHE_PURGE = re.compile(r"\bpurgeSutramCaches\s*\(|\bcaches\.delete\s*\(|\.unregister\s*\(\s*\)")
+
+
+def check_destructive_cache_purge_confinement(insetu_root: Path = BACKEND_DIR):
+    for sub in ("core", "extensions"):
+        base = Path(insetu_root) / sub
+        if not base.is_dir():
+            continue
+        for js_fp in sorted(base.rglob("*.js")):
+            if "vendor" in js_fp.parts or "node_modules" in js_fp.parts:
+                continue
+            rel = f"insetu/{js_fp.relative_to(insetu_root).as_posix()}"
+            if rel in DESTRUCTIVE_CACHE_PURGE_ALLOWED:
+                continue
+            code = strip_js_comments(js_fp.read_text(encoding="utf-8", errors="replace"))
+            for line_num, line in enumerate(code.splitlines(), start=1):
+                if _DESTRUCTIVE_CACHE_PURGE.search(line):
+                    report_violation(
+                        "DESTRUCTIVE_CACHE_PURGE_CONFINEMENT", js_fp, line_num,
+                        "Cache or service-worker wipe outside Reset app. Offline, a wipe leaves nothing to start the app from (#151): call window.inSetu.sys.resetApp(), which asks the server first.",
+                    )
+
+
 def check_javascript_files():
     check_vendor_manifest_paths()
     check_tier0_domain_purity()
+    check_destructive_cache_purge_confinement()
     print("🔍 Sweeping JavaScript Frontend (Hybrid AST + Regex Analysis)...")
     exported_vfs_symbols = _collect_exported_vfs_symbols()
     vfs_member_call_pattern = re.compile(r'\b(?:this\.vfs|window\.inSetu\.vfs)(?:\?\.)?\.([A-Za-z0-9_]+)\s*\(')
@@ -1000,12 +1030,13 @@ def check_javascript_files():
                     line_num,
                     f"Leaf module '{file}' is re-exported by or sits beneath 'insetu_sdk.js' and must not import from 'insetu_sdk.js'. Import directly from 'sutram' or the peer leaf module instead."
                 )
-            if not ("core" in filepath.parts and "system" in filepath.parts) and sutram_membrane_leak_pattern.search(line):
+            # Exactly the membrane files; the rest of core/system used to be exempt as well.
+            if filepath.name not in SUTRAM_MEMBRANE_FILES and sutram_membrane_leak_pattern.search(line):
                 report_violation(
                     "SUTRAM_MEMBRANE_ISOLATION",
                     filepath,
                     line_num,
-                    "Direct import from 'vendor/sutram', 'vendor/yenvui', or 'sutram' outside 'insetu/core/system/'. Import from '/static/extensions/system/insetu_sdk.js' instead."
+                    "Direct import from 'vendor/sutram', 'vendor/yenvui', or 'sutram' outside the frontend SDK membrane (insetu_sdk.js, insetu_element.js and the two leaves it re-exports). Import from '/static/extensions/system/insetu_sdk.js' instead."
                 )
             if raw_dialog_pattern.search(line) and '@cancel' not in line:
                 report_violation("RAW_DIALOG_OVERLAY_BAN", filepath, line_num, "Unwrapped <dialog> element detected without an explicit @cancel handler. Wrap in <sutram-modal> or supply an @cancel listener to prevent unhandled backdrop escape loops.")

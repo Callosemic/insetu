@@ -6,7 +6,7 @@
  * for real breakage: it asks first and refuses while the server cannot be reached, because a wiped app cannot start
  * again until the server answers.
  */
-import { CORE_UI_SCRIPTS, purgeSutramCaches, ensureAppShellCached, getBackendAdapter } from '/static/extensions/system/insetu_sdk.js';
+import { CORE_UI_SCRIPTS, purgeSutramCaches, ensureAppShellCached, getBackendAdapter, reportSutramBuildBooted } from '/static/extensions/system/insetu_sdk.js';
 import { collectOfflineBootModuleUrls } from '/static/extensions/system/manifest_sync.js';
 
 export const REFETCH_TIMEOUT_MS = 15000;
@@ -63,7 +63,12 @@ async function _refetchModules(urls) {
     const all = Promise.allSettled((urls || []).map(u => (
         adapter ? adapter.fetchRaw(u, { cache: 'reload', credentials: 'same-origin' }) : fetch(u, { cache: 'reload', credentials: 'same-origin' })
     )));
-    await Promise.race([all, new Promise(resolve => setTimeout(resolve, REFETCH_TIMEOUT_MS))]);
+    let refetchTimer = null;
+    try {
+        await Promise.race([all, new Promise(resolve => { refetchTimer = setTimeout(resolve, REFETCH_TIMEOUT_MS); })]);
+    } finally {
+        clearTimeout(refetchTimer);
+    }
 }
 
 /** The new version's own module list, read from the server's current page. The running page only knows the old
@@ -72,13 +77,38 @@ async function _refetchModules(urls) {
 export async function fetchNewModuleAssets({ fetchImpl = (...args) => fetch(...args) } = {}) {
     try {
         const res = await fetchImpl(`/?assets=${Date.now()}`, { cache: 'no-store', credentials: 'same-origin', headers: { 'X-Sutram-Revalidate': '1' } });
-        if (!res?.ok) return null;
-        const match = (await res.text()).match(/window\.INSETU_MODULE_ASSETS\s*=\s*(\{.*\});\s*$/m);
+        return res?.ok ? parseModuleAssets(await res.text()) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+/** The INSETU_MODULE_ASSETS map in a page's HTML, or null. */
+export function parseModuleAssets(html) {
+    try {
+        const match = String(html || '').match(/window\.INSETU_MODULE_ASSETS\s*=\s*(\{.*\});\s*$/m);
         const map = match ? JSON.parse(match[1]) : null;
         return map && typeof map === 'object' && !Array.isArray(map) ? map : null;
     } catch (_) {
         return null;
     }
+}
+
+/** sutram's assetsFromShell hook: the boot modules the new page lists, so a new build's offline copy holds its own
+ * modules rather than the running page's guesses. */
+export function moduleAssetsFromShell(html) {
+    const map = parseModuleAssets(html);
+    return map ? collectOfflineBootModuleUrls(CORE_UI_SCRIPTS, map) : [];
+}
+
+/** Tells the service worker this build started, which retires the previous build it kept as a fallback (sutram keeps
+ * a newly promoted build on probation until a page of it reports a boot). */
+export function reportBootedBuild() {
+    return reportSutramBuildBooted({ buildId: window.INSETU_BUILD_ID || getBackendAdapter()?.getBuildId?.() || null });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    if (window.BOOT_COMPLETE) reportBootedBuild();
+    else window.addEventListener('insetu:boot-complete', reportBootedBuild, { once: true });
 }
 
 /**
@@ -115,6 +145,7 @@ export async function updateApp({
             staticPathPrefix: '/static/',
             excludePathPrefix: '/api/',
             additionalAssets: assets,
+            assetsFromShell: moduleAssetsFromShell,
         });
     } catch (_) {
         result = null;

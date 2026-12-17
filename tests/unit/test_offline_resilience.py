@@ -146,6 +146,12 @@ process.exit(0);
             "localStorage.getItem('insetu_boot_token')" in index_html,
             "index.html must read insetu_boot_token from localStorage",
         )
+        # Every handler that clears storage puts the token back afterwards (audit S10: Reset app used to drop it, and
+        # an offline boot needs the saved token).
+        for handler in re.findall(r'onclick="([^"]*localStorage\.clear\(\)[^"]*)"', index_html):
+            cleared = handler.index("localStorage.clear()")
+            self.assertIn("getItem('insetu_boot_token')", handler[:cleared])
+            self.assertIn("setItem('insetu_boot_token'", handler[cleared:])
 
     def test_api_wires_ioc_offline_policies_and_gateway_fallback(self):
         """api.js must wire probeUrl, shouldCacheGet (with per-repo offline_capable check), and 502/503/504 handling."""
@@ -386,7 +392,9 @@ console.log('SW_GATEWAY_FALLBACK_OK');
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             (tmp_path / "package.json").write_text(json.dumps({"type": "module"}), encoding="utf-8")
-            shutil.copy2(offline_path, tmp_path / "offline.mjs")
+            # offline.js imports its sibling modules (net_timeouts.js), so the whole directory is copied.
+            shutil.copytree(offline_path.parent, tmp_path, dirs_exist_ok=True)
+            (tmp_path / "offline.mjs").write_text("export * from './offline.js';\n", encoding="utf-8")
 
             node_script = """
 import assert from 'node:assert/strict';
@@ -420,6 +428,9 @@ SutramDB._db = {
         const tx = {
             oncomplete: null,
             onerror: null,
+            // A real transaction completes once, after its last request: settle on a later turn, once.
+            _settled: false,
+            _settle() { if (this._settled) return; this._settled = true; setTimeout(() => { if (this.oncomplete) this.oncomplete(); }, 0); },
             objectStore: (name) => {
                 if (name === 'vfs_cache' || name === 'manifest_cache') {
                     const map = storesData[name];
@@ -429,17 +440,17 @@ SutramDB._db = {
                             queueMicrotask(() => {
                                 req.result = map.get(key);
                                 if (req.onsuccess) req.onsuccess({ target: req });
-                                if (tx.oncomplete) tx.oncomplete();
+                                tx._settle();
                             });
                             return req;
                         },
                         put: (val, key) => {
                             map.set(key, val);
-                            queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+                            queueMicrotask(() => { tx._settle(); });
                         },
                         delete: (key) => {
                             map.delete(key);
-                            queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+                            queueMicrotask(() => { tx._settle(); });
                         },
                         openKeyCursor: () => {
                             const req = {};
@@ -453,7 +464,7 @@ SutramDB._db = {
                                 } else {
                                     req.result = null;
                                     if (req.onsuccess) req.onsuccess({ target: req });
-                                    if (tx.oncomplete) tx.oncomplete();
+                                    tx._settle();
                                 }
                             };
                             queueMicrotask(step);
@@ -465,7 +476,7 @@ SutramDB._db = {
                     return {
                         add: (rec) => {
                             storesData.sutram_outbox.push(rec);
-                            queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+                            queueMicrotask(() => { tx._settle(); });
                         },
                         index: () => ({
                             openCursor: (range) => {
@@ -485,7 +496,7 @@ SutramDB._db = {
                                     }
                                     req.result = null;
                                     if (req.onsuccess) req.onsuccess({ target: req });
-                                    if (tx.oncomplete) tx.oncomplete();
+                                    tx._settle();
                                 };
                                 queueMicrotask(step);
                                 return req;
@@ -611,3 +622,71 @@ console.log('OFFLINE_RESILIENCE_NODE_OK');
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_STATIC_IMPORT = re.compile(r"""(?:\bimport|\bexport)\s*(?:[\w*{}\s,$]*?\bfrom\s*)?["']([^"']+)["']""")
+
+
+def _resolve_static_url(url, base_url, import_map):
+    if url in import_map:
+        return import_map[url]
+    if url.startswith(("./", "../")):
+        base = base_url.rsplit("/", 1)[0]
+        parts = []
+        for seg in (base + "/" + url).split("/"):
+            if seg == "..":
+                parts.pop()
+            elif seg not in (".", ""):
+                parts.append(seg)
+        return "/" + "/".join(parts)
+    return url if url.startswith("/static/") else None
+
+
+def _static_url_file(url):
+    if url.startswith("/static/extensions/"):
+        mod, rest = url[len("/static/extensions/"):].split("/", 1)
+        for root in ("core", "extensions"):
+            fp = REPO_ROOT / "insetu" / root / mod / rest
+            if fp.is_file():
+                return fp
+        return None
+    fp = REPO_ROOT / "insetu" / url.lstrip("/")
+    return fp if fp.is_file() else None
+
+
+class TestOfflineBootCompleteness(unittest.TestCase):
+    """Audit G5: every module the app imports while it starts is in a list the offline copy is built from. The vendored
+    sutram, yenvui and CodeMirror internals used to reach the offline copy only through the browser's resource-timing
+    buffer, which keeps 250 entries and also records API calls."""
+
+    def test_the_boot_import_graph_is_in_the_declared_offline_lists(self):
+        from insetu.app import resolve_frontend_build_manifest as _resolve_manifest
+
+        vendor = json.loads((REPO_ROOT / "insetu" / "static" / "vendor.json").read_text(encoding="utf-8"))
+        import_map = {spec: f"/static/{meta['path']}" for spec, meta in vendor.get("imports", {}).items()}
+        sw = (REPO_ROOT / "insetu" / "static" / "sw.js").read_text(encoding="utf-8")
+        host_assets = set(re.findall(r"'(/static/[^']+\.js)'", sw.split("self.HOST_BYPASS_PATTERNS")[0]))
+        sdk = (REPO_ROOT / "insetu" / "core" / "system" / "insetu_sdk.js").read_text(encoding="utf-8")
+        core_ui = set(re.findall(r"'(/static/extensions/[^']+\.js)'", sdk.split("export const CORE_UI_SCRIPTS")[1].split("];")[0]))
+        module_assets = _resolve_manifest()["module_assets"]
+        self.assertIn("vendor", module_assets)
+        declared = host_assets | core_ui | {u for urls in module_assets.values() for u in urls} | set(import_map.values())
+
+        roots = [u for u in host_assets if u.endswith(".js")] + sorted(core_ui)
+        seen, todo, missing_files = set(), list(roots), []
+        while todo:
+            url = todo.pop()
+            if url in seen:
+                continue
+            seen.add(url)
+            fp = _static_url_file(url)
+            if fp is None:
+                missing_files.append(url)
+                continue
+            for spec in _STATIC_IMPORT.findall(fp.read_text(encoding="utf-8", errors="replace")):
+                target = _resolve_static_url(spec, url, import_map)
+                if target and target.endswith(".js"):
+                    todo.append(target)
+        self.assertGreater(len(seen), 60, "the walk reaches the vendored modules")
+        self.assertEqual(missing_files, [], "every boot import resolves to a file")
+        self.assertEqual(sorted(seen - declared), [], "boot modules missing from every offline list")

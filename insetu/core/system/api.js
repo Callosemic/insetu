@@ -9,6 +9,7 @@ import {
     InSetuURI
 } from '/static/extensions/system/insetu_sdk.js';
 import { AppStore } from '/static/extensions/system/store.js';
+import { createOutboxSync, rebaseKeptSave } from '/static/extensions/system/outbox_sync.js';
 
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {} };
 const _telemetryChannel = new BroadcastChannel('insetu_telemetry');
@@ -62,6 +63,8 @@ const backendAdapter = new AkasaBackendAdapter({
     streamUrl: '/api/system/stream',
     probeUrl: '/auth/bootstrap',
     probeMethod: 'POST',
+    // Offline, the boot handshake runs twice before falling back to the offline copy: 5 s each, not sutram's 15 s.
+    bootstrapTimeoutMs: 5000,
     initialBuildId: (typeof window !== 'undefined' && window.INSETU_BUILD_ID) || null,
     getActiveScope: () => (window.inSetu?.utils?.getActiveWorkspace ? window.inSetu.utils.getActiveWorkspace() : 'default'),
     isExtensionEnabled: (extName) => {
@@ -363,6 +366,11 @@ class SSEPipeline {
                 if (window.inSetu?.stores?.Offline?.getState()?.fetchOfflineState) {
                     window.inSetu.stores.Offline.getState().fetchOfflineState();
                 }
+            } else if (type === 'outbox_reconciled') {
+                // Another tab sent the shared outbox (audit S8): this tab's count and pending marks are stale.
+                if (this._shouldDrop(data?.scopeId)) return;
+                window.inSetu.stores.App.setState({ outboxCount: 0, pendingMutations: new Set(), deletedMutations: new Set() });
+                window.dispatchEvent(new CustomEvent('sutram-sync-complete'));
             } else if (type === 'network_state') {
                 const isOff = Boolean(data?.isOffline);
                 if (window.inSetu.stores.App.getState().isOffline !== isOff) {
@@ -575,53 +583,45 @@ window.addEventListener('sutram-outbox-item-synced', async (e) => {
 
 const networkManager = new NetworkHysteresisManager(null, 3, { adapter: backendAdapter });
 let lastCacheCheck = 0;
-const attemptReconciliation = async () => {
-    const appState = window.inSetu?.stores?.App?.getState();
-    if (appState && appState.isOffline && !appState.isReconciling) {
-        await networkManager.check(async () => {
-            window.inSetu.stores.App.setState({ isOffline: false, isReconciling: true });
-            window.inSetu?.offlineLog?.('Network stability verified. Beginning outbox reconciliation...', 'info');
-
+// Outbox sending: after reconnecting, and also whenever the app is online with edits still queued (outbox_sync.js).
+const attemptReconciliation = createOutboxSync({
+    getState: () => window.inSetu?.stores?.App?.getState(),
+    setState: (patch) => window.inSetu.stores.App.setState(patch),
+    activeWorkspace: () => window.inSetu.utils.getActiveWorkspace(),
+    countOutbox: (ws) => SutramDB.getOutboxCount(ws),
+    networkManager,
+    log: (msg, type) => window.inSetu?.offlineLog?.(msg, type),
+    drain: (ws) => OutboxReconciler.drain(ws, async (path, fetchOptions, scopeId) => {
+        // Route through adapter.fetchRaw to bypass OfflineHttpProvider re-queuing while
+        // preserving auth headers, 401 single-flight re-authentication, and build-ID sniffing.
+        const res = await backendAdapter.fetchRaw(path, fetchOptions, scopeId);
+        // Trigger soft refreshes if the backend demands it
+        if (res.ok && fetchOptions.method !== 'GET') {
             try {
-                const activeWs = window.inSetu.utils.getActiveWorkspace();
-                await OutboxReconciler.drain(activeWs, async (path, fetchOptions, scopeId) => {
-                    // Route through adapter.fetchRaw to bypass OfflineHttpProvider re-queuing while
-                    // preserving auth headers, 401 single-flight re-authentication, and build-ID sniffing.
-                    const res = await backendAdapter.fetchRaw(path, fetchOptions, scopeId);
+                const data = await res.clone().json();
+                if (data?.requires_refresh && window.inSetu.sys.performSoftRefresh) window.inSetu.sys.performSoftRefresh();
+            } catch (e) {}
+        }
+        return res;
+    }, { rebaseKeptRow: rebaseKeptSave }),
+    onReconciled: (ws) => {
+        if (window.inSetu.ui?.setGlobalStatus) window.inSetu.ui.setGlobalStatus('✅ System Synced', 3000);
+        // Clear the ephemeral tracking sets once the queue is fully drained and notify pop-out peers
+        window.inSetu.stores.App.setState({ pendingMutations: new Set(), deletedMutations: new Set() });
+        _telemetryChannel.postMessage({ type: 'outbox_reconciled', data: { scopeId: ws } });
+        window.dispatchEvent(new CustomEvent('sutram-sync-complete'));
+    },
+});
 
-                    // Trigger soft refreshes if the backend demands it
-                    if (res.ok && fetchOptions.method !== 'GET') {
-                        try {
-                            const clone = res.clone();
-                            const data = await clone.json();
-                            if (data?.requires_refresh && window.inSetu.sys.performSoftRefresh) {
-                                window.inSetu.sys.performSoftRefresh();
-                            }
-                        } catch (e) {}
-                    }
-
-                    return res;
-                });
-            } catch (e) {
-                window.inSetu.stores.App.setState({ isOffline: true });
-            } finally {
-                window.inSetu.stores.App.setState({ isReconciling: false });
-                const remaining = await SutramDB.getOutboxCount(window.inSetu.utils.getActiveWorkspace());
-                window.inSetu.stores.App.setState({ outboxCount: remaining });
-                if (remaining === 0) {
-                    window.inSetu?.offlineLog?.('Outbox fully reconciled.', 'success');
-                    if (window.inSetu.ui?.setGlobalStatus) window.inSetu.ui.setGlobalStatus('✅ System Synced', 3000);
-                    // Clear the ephemeral tracking sets once the queue is fully drained and notify pop-out peers
-                    window.inSetu.stores.App.setState({ pendingMutations: new Set(), deletedMutations: new Set() });
-                    _telemetryChannel.postMessage({ type: 'outbox_reconciled', data: { scopeId: window.inSetu.utils.getActiveWorkspace() } });
-                    window.dispatchEvent(new CustomEvent('sutram-sync-complete'));
-                }
-            }
-        });
-    } else if (appState && !appState.isOffline) {
-        networkManager.reset();
-    }
-};
+// sutram holds queued edits (never dead-letters them) when the server answers 401: say so, since a reload signs in again.
+// Said once until edits go out again (every retry answers 401 too).
+let _authNoticeShown = false;
+window.addEventListener('sutram-outbox-auth-required', () => {
+    if (_authNoticeShown) return;
+    _authNoticeShown = true;
+    window.inSetu?.ui?.setGlobalStatus?.('Your sign-in expired, so queued edits are waiting. Reload to sign in again; they are kept.', 15000, true);
+});
+window.addEventListener('sutram-outbox-reconciled', () => { _authNoticeShown = false; });
 
 // Trigger instantly on native online events
 window.addEventListener('online', () => {

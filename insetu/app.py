@@ -758,6 +758,9 @@ def recovery_ui():
 
 
 _BUILD_MANIFEST_STATE = {"stat_sig": None, "build_id": "dev", "module_assets": {}}
+# Vendored libraries whose modules the app imports while it starts; listed under module_assets["vendor"].
+BOOT_VENDOR_LIBRARIES = ("sutram", "yenvui", "codemirror", "lit", "zustand", "js-yaml", "lucide")
+BOOT_VENDOR_EXCLUDED = ("codemirror/lang/", "codemirror/legacy/", "codemirror/lezer/")
 _BUILD_MANIFEST_LOCK = threading.Lock()
 
 
@@ -803,6 +806,17 @@ def resolve_frontend_build_manifest() -> dict:
                         candidates[f"ws_extensions/{ws_ext}/{rel_ws}"] = fp
                         if fp.suffix == ".js" and "vendor" not in fp.relative_to(ws_dir).parts:
                             module_assets.setdefault(ws_ext, []).append(f"/static/extensions/{ws_ext}/{rel_ws}")
+
+    # Vendored modules the app imports while it starts (audit G5): the offline copy used to get them only through the
+    # browser's resource-timing buffer. CodeMirror's language packs load on demand, so they stay out.
+    vendor_dir = root / "static" / "vendor"
+    for lib in BOOT_VENDOR_LIBRARIES:
+        lib_dir = vendor_dir / lib
+        if lib_dir.is_dir():
+            for fp in lib_dir.rglob("*.js"):
+                rel_vendor = fp.relative_to(vendor_dir).as_posix()
+                if not rel_vendor.startswith(BOOT_VENDOR_EXCLUDED):
+                    module_assets.setdefault("vendor", []).append(f"/static/vendor/{rel_vendor}")
 
     for mod_name, urls in module_assets.items():
         module_assets[mod_name] = sorted(set(urls))

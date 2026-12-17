@@ -163,6 +163,13 @@ jobs:
         working-directory: stack/akasa
         run: python tests/fitness_functions.py
 
+      - name: sutram · test tools
+        # sutram's offline tests run against a real IndexedDB stand-in (fake-indexeddb, a dev dependency).
+        if: matrix.role == 'canary' || inputs.trigger_repo == 'sutram'
+        working-directory: stack/sutram
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; fi
+
       - name: sutram · unit
         if: matrix.role == 'canary' || inputs.trigger_repo == 'sutram'
         working-directory: stack/sutram

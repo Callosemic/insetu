@@ -65,6 +65,7 @@ export const FsStore = createExtensionStore('Fs', {
     shareCacheTimestamps: new Map(),
     reconcilingPaths: new Set(),
     savingPaths: new Set(),
+    resavePaths: new Set(), // edited again while their save was in flight: saved once it settles (audit S6)
     hydratingPromises: {},
     autoSaveTimers: new Map(),
     clearPayload: () => {
@@ -290,7 +291,7 @@ export async function saveBufferFile(filepath, autoSave = false) {
     const { content, base_hash: baseHash, base_content: baseContent } = payload;
 
     const savingSet = FsStore.getState().savingPaths;
-    if (savingSet.has(normPath)) return;
+    if (savingSet.has(normPath)) { FsStore.getState().resavePaths.add(normPath); return; }
     savingSet.add(normPath);
     FsStore.getState().updateBuffer(normPath, {
         saveStatus: 'saving',
@@ -384,6 +385,10 @@ export async function saveBufferFile(filepath, autoSave = false) {
         }
     } finally {
         savingSet.delete(normPath);
+        if (FsStore.getState().resavePaths.delete(normPath)) {
+            const latest = FsStore.getState().activeBuffers[normPath] || FsStore.getState().activeBuffers[filepath];
+            if (latest && (latest.docRevision || 0) > saveRev) setTimeout(() => saveBufferFile(normPath, autoSave), 0);
+        }
     }
 }
 
