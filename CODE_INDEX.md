@@ -2347,7 +2347,8 @@ insetu/
         │   ├── def test_a_long_profile_may_declare_up_to_an_hour() # A profile across environments takes longer than a scoped run; the cap is an hour (it was 600 s).
         │   ├── def test_the_commands_route_lists_a_repositorys_profiles(testing_workspace, testing_client) # testing/commands lists shared and local profiles with approval, timeout and selection support.
         │   ├── def test_the_commands_route_refuses_an_unknown_repository(testing_workspace, testing_client) # testing/commands refuses a repository outside the workspace.
-        │   ├── def test_insetu_declares_its_release_check_as_a_profile() # insetu's testing.md declares the release profile.
+        │   ├── def test_insetu_declares_its_release_check_as_a_profile() # [stale?] insetu's testing.md declares the release profile.
+        │   ├── def test_insetu_profiles_name_a_program_the_runner_can_find() # The runner (akasa's execute_binary) looks the first word up on PATH from the server's folder, not the run's, and otherwise tries `python -m...
         │   ├── def test_the_tests_tab_runs_the_profile_picked_for_the_selected_repository() # The Tests tab lists the selected repository's profiles and runs the one picked.
         │   ├── def test_the_selected_runs_log_opens_in_place_of_its_card() # The log used to render below every run card, at the foot of the tab; it now opens where the run is.
         │   ├── def test_release_check_reports_each_step_and_keeps_the_logs(tmp_path) # End to end: a failing suite and a version that cannot be set up are each a result; logs are kept beside the JUnit.

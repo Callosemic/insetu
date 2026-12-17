@@ -7,6 +7,8 @@ and suite, from a phone, with no terminal.
 import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -100,7 +102,19 @@ def test_the_commands_route_refuses_an_unknown_repository(testing_workspace, tes
 def test_insetu_declares_its_release_check_as_a_profile():
     text = (REPO_ROOT / ".insetu-data" / "settings" / "testing.md").read_text(encoding="utf-8")
     assert "release:" in text
-    assert "scripts/release_check.sh --junitxml={junit_xml}" in text
+    assert "bash scripts/release_check.sh --junitxml={junit_xml}" in text
+
+
+def test_insetu_profiles_name_a_program_the_runner_can_find():
+    """The runner (akasa's execute_binary) looks the first word up on PATH from the server's folder, not the run's, and
+    otherwise tries `python -m <word>`. A bare `scripts/release_check.sh` therefore ran as `python -m scripts/...` and
+    failed at once, so each profile must start with a program name (bash, python3, pytest), not a relative path."""
+    text = (REPO_ROOT / ".insetu-data" / "settings" / "testing.md").read_text(encoding="utf-8")
+    templates = re.findall(r'template:\s*"([^"]+)"', text)
+    assert len(templates) >= 2
+    for template in templates:
+        first = shlex.split(template)[0]
+        assert "/" not in first, f"{template!r} starts with a path the runner cannot resolve"
 
 
 def test_the_tests_tab_runs_the_profile_picked_for_the_selected_repository():
