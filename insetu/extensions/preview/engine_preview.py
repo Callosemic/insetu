@@ -15,7 +15,7 @@ from insetu.core.remote.engine_remote import set_tailscale_https_serve
 from insetu.core.sdk import (
     InSetuExtension,
     allocate_ephemeral_port as _allocate_ephemeral_port,
-    approve_command,
+    approve_command, authorize_vfs_read,
     can_bind_port as _can_bind_port,
     child_env,
     get_repo_path,
@@ -195,12 +195,12 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=directory, **kwargs)
 
     def _refused(self):
-        # Dotfiles (.git, .env) and anything a symlink points outside the served folder are never served.
+        # Dotfiles (.git, .env), and anything a link points at outside the served folder or into a dotfile, are never served.
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if any(seg.startswith(".") for seg in path.split("/") if seg):
             return True
-        real = os.path.realpath(self.translate_path(self.path))
-        return not (real == directory or real.startswith(directory + os.sep))
+        rel = os.path.relpath(os.path.realpath(self.translate_path(self.path)), directory)
+        return any(seg.startswith(".") and seg != "." for seg in rel.split(os.sep))  # ".." is outside it
 
     def send_head(self):
         if self._refused():
@@ -352,6 +352,7 @@ def _build_launch_command(
     work_dir = (base / clean_sub).resolve() if clean_sub and clean_sub != "." else base
     if not work_dir.exists() or not work_dir.is_dir() or not is_subpath(work_dir, base):
         work_dir = base
+    authorize_vfs_read(work_dir.as_posix())  # served outside the VFS: no machine serves itself .git (#145)
 
     py_bin = _resolve_repo_python(repo_path)
     _, inferred_target = _detect_repo_mode(ctx, repo_dir, repo_path, serve_dir=clean_sub)
@@ -365,7 +366,7 @@ def _build_launch_command(
 
     cors_flag = "1" if static_cors else "0"
     if effective_mode == "static":
-        cmd = [py_bin, "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]
+        cmd = [py_bin, "-I", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]  # -I: no repo module shadows the stdlib
         return cmd, base.as_posix(), env
 
     if effective_mode == "uvicorn":
@@ -434,7 +435,7 @@ def _build_launch_command(
         cmd = shlex.split(formatted)
         return cmd, work_dir.as_posix(), env
 
-    cmd = [py_bin, "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]
+    cmd = [py_bin, "-I", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]
     return cmd, base.as_posix(), env
 
 

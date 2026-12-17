@@ -165,3 +165,20 @@ class TestExtPreviewUnit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_every_static_server_launch_runs_isolated():
+    """#145 (Fable, check 2; Gemini's session close found the second launch): the static server runs with python -I,
+    so a module a machine wrote into the repository can't shadow its standard library. Every launch of the script
+    carries the flag, the fall-through at the end of _build_launch_command included."""
+    import ast as _ast
+    import insetu.extensions.preview.engine_preview as _preview
+
+    tree = _ast.parse(Path(_preview.__file__).read_text(encoding="utf-8"))
+    launches = [node for node in _ast.walk(tree) if isinstance(node, _ast.List)
+                and any(isinstance(el, _ast.Name) and el.id == "_STATIC_SERVER_SCRIPT" for el in node.elts)]
+    assert len(launches) >= 2
+    for node in launches:
+        flags = [el.value for el in node.elts if isinstance(el, _ast.Constant)]
+        assert "-I" in flags, f"line {node.lineno}: the static server launches without -I"
+

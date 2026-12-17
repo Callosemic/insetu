@@ -132,7 +132,7 @@ from akasa.vfs import (
     register_protected_vfs_targets,
     set_protected_write_handler,
     execute_confirmed_protected_write,
-    is_protected_vfs_target, authorize_vfs_write,
+    is_protected_vfs_target, authorize_vfs_read, authorize_vfs_write,
     mount_volume,
     set_mount_authorizer,
     resolve_physical_path,

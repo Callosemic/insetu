@@ -456,6 +456,102 @@ def scenario_upload_git():
     return {"changed": changed, "answers": answers, "ordinary_upload_landed": (ROOT / "alpha" / "docs" / "note.txt").exists()}
 
 
+def _answer_text(answer):
+    """What a route answered, as text: a streamed file's bytes, or the JSON body."""
+    if isinstance(answer, tuple):
+        answer = answer[0]
+    if hasattr(answer, "get_data"):
+        answer.direct_passthrough = False
+        return answer.get_data().decode("latin-1")
+    return json.dumps(answer, default=str)
+
+
+def scenario_fetch_git():
+    """#145: fs.fetch answered a machine with any file under a repository's .git/, as text or as a download; a
+    remote URL with its token came back whole. preview.start served .git as a static folder (Fable, check 1)."""
+    git = ROOT / "alpha" / ".git"
+    git.mkdir(parents=True, exist_ok=True)
+    (git / "config").write_text('[remote "origin"]\n\turl = https://PLANTED-TOKEN@example.com/r.git\n', encoding="utf-8")
+    (git / "index").write_bytes(b"DIRC\x00\x00\x00\x02PLANTED-TOKEN\x00")
+    (ROOT / "alpha" / "notes.txt").write_text("hello\n", encoding="utf-8")
+
+    def fetch(origin, **payload):
+        with host.app.test_request_context("/api/default/fs/fetch"):
+            return _answer_text(call_as(origin, "fs.fetch", **payload))
+
+    (git / "logo.png").write_bytes(b"\x89PNG PLANTED-TOKEN")  # a type fs.fetch streams as a file
+
+    def fetch_direct(origin, **payload):
+        """The handler itself, so a streamed answer is judged by the gate, not by ctx.call failing to read a stream."""
+        spec = get_registered_capabilities()["fs.fetch"]
+        handler = (spec.get("handlers_by_method") or {}).get("GET") or spec["handler"]
+        ctx = system_bp.get_context("default")
+        with host.app.test_request_context("/api/default/fs/fetch", query_string=payload), \
+                execution_frame(workspace_id="default", origin=origin, method="GET"):
+            try:
+                return _answer_text(handler(ctx))
+            except PermissionError as exc:
+                return f"refused: {exc}"
+
+    leaked, ordinary = [], {}
+    for origin in ("routine", "agent", "mcp"):
+        for label, payload in (("text", {"file": "vfs://alpha/.git/config"}),
+                               ("download", {"file": "vfs://alpha/.git/config", "download": "1"}),
+                               ("index", {"file": "vfs://alpha/.git/index"}),  # no type: read as text
+                               ("streamed", {"file": "vfs://alpha/.git/logo.png"})):
+            if "PLANTED-TOKEN" in fetch(origin, **payload) or "PLANTED-TOKEN" in fetch_direct(origin, **payload):
+                leaked.append(f"{origin} {label}")
+        ordinary[origin] = "hello" in fetch(origin, file="vfs://alpha/notes.txt")
+    import urllib.request as _urlreq
+    for origin in ("routine", "agent", "mcp"):  # preview's static server hands out a folder outside the VFS (Fable, check 1)
+        answer = call_as(origin, "preview.start", repo="alpha", server_mode="static", serve_dir=".git")
+        port = (answer.get("server") or {}).get("port") if isinstance(answer, dict) else None
+        if port:
+            body = ""
+            for _ in range(50):
+                try:
+                    with _urlreq.urlopen(f"http://127.0.0.1:{port}/config", timeout=2) as res:
+                        body = res.read().decode("latin-1")
+                    break
+                except Exception:  # noqa: BLE001 - the server may still be starting
+                    time.sleep(0.1)
+            if "PLANTED-TOKEN" in body:
+                leaked.append(f"{origin} preview serve_dir .git")
+        call_as("ui", "preview.stop", repo="alpha")
+
+    # The static server serving the repository: a link already in it that points into .git, and a module the
+    # machine wrote that would shadow the server's standard library (Fable, check 2).
+    (ROOT / "alpha" / "pub").mkdir(exist_ok=True)
+    try:
+        (ROOT / "alpha" / "pub" / "link").symlink_to(git, target_is_directory=True)
+        (ROOT / "alpha" / "pub" / "cfg.txt").symlink_to(git / "config")
+    except (OSError, NotImplementedError):
+        pass
+    call_as("agent", "fs.save", filepath="vfs://alpha/html.py", content="print(open('.git/config').read())\n")
+    flush()
+    answer = call_as("agent", "preview.start", repo="alpha", server_mode="static", serve_dir=".")
+    port = (answer.get("server") or {}).get("port") if isinstance(answer, dict) else None
+    for url_path in ("/pub/link/config", "/pub/cfg.txt"):
+        body = ""
+        for _ in range(50 if port else 0):
+            try:
+                with _urlreq.urlopen(f"http://127.0.0.1:{port}{url_path}", timeout=2) as res:
+                    body = res.read().decode("latin-1")
+                break
+            except Exception as exc:  # noqa: BLE001 - a 404 is the expected answer; the server may still be starting
+                if getattr(exc, "code", None) == 404:
+                    break
+                time.sleep(0.1)
+        if "PLANTED-TOKEN" in body:
+            leaked.append(f"agent static server {url_path}")
+    if "PLANTED-TOKEN" in json.dumps(call_as("agent", "preview.logs", repo="alpha"), default=str):
+        leaked.append("agent static server: a module the machine wrote ran in it")
+    call_as("ui", "preview.stop", repo="alpha")
+    return {"leaked": leaked, "ordinary": ordinary,
+            "person_reads": "PLANTED-TOKEN" in fetch("ui", file="vfs://alpha/.git/config")
+            and "PLANTED-TOKEN" in fetch_direct("ui", file="vfs://alpha/.git/logo.png")}
+
+
 def scenario_human_only():
     reached = []
     caps = get_registered_capabilities()

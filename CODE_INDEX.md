@@ -641,7 +641,7 @@ insetu/
 │   │   │   │   ├── class FileDownloadZipPayload(TypedDict) # Request schema for exporting selected files and folders as a ZIP archive.
 │   │   │   │   ├── def api_fs_download_zip(ctx) # Expands selected files and folders through the Topology Sieve and streams a deflated .zip archive, capped by file count and total size.
 │   │   │   │   ├── def api_fs_exists(ctx) # Silent validation route that verifies file existence for the UI.
-│   │   │   │   ├── def api_fs_fetch(ctx) # Unified authenticated URI read, binary streaming, and attachment download gateway.
+│   │   │   │   ├── def api_fs_fetch(ctx) # [stale?] Unified authenticated URI read, binary streaming, and attachment download gateway.
 │   │   │   │   ├── class FileGitDiffResponse(TypedDict) # Response schema containing HEAD baseline and current working tree text for a file.
 │   │   │   │   ├── class FileProtectionResponse(TypedDict) # Whether a file is protected, with the message the editor shows.
 │   │   │   │   ├── def api_fs_protected(ctx) # Reports whether a file is a protected recovery file, so the editor shows its banner and skips autosave (S8).
@@ -1841,6 +1841,7 @@ insetu/
         │   ├── def scenario_git_config() # #142: an MCP client could save .git/config with core.fsmonitor set, and git status then ran it.
         │   ├── def scenario_bare_sub() # [stale?] #142 (Opus, check 4): a machine writes a bare repository's files into a subfolder (none is named .git) and asks git to fetch there; git foun...
         │   ├── def scenario_upload_git() # #142 (Fable, check 4): fs.upload wrote files straight to disk, outside akasa's gate, so a machine could put one in a repository's .git/.
+        │   ├── def scenario_fetch_git() # #145: fs.fetch answered a machine with any file under a repository's .git/, as text or as a download; a remote URL with its token came back...
         │   ├── def scenario_human_only() # Verifies that human-only capabilities cannot be invoked by machine or routine actors.
         │   ├── def scenario_mcp_methods() # Tests MCP request dispatch and prompt rendering across different communication transport modes.
         │   ├── def scenario_watchdog() # Tests the system watchdog's response and configuration access after filesystem mutations.
@@ -1891,6 +1892,7 @@ insetu/
         │   ├── def test_caller_search_reads_vendored_through_vfs_and_no_raw_fallback(tmp_path) # I-11: Vendored files are read through ctx.vfs.read (seeing VFS overlay content), and when ctx.vfs.read returns None there is no raw disk fal...
         │   ├── def test_caller_search_caps_tracked_vendored_file_size_before_vfs_read(agent_workspace) # I-11: Oversized vendored files tracked in topology_ledger are skipped by stat size check before calling ctx.vfs.read.
         │   ├── def test_caller_search_vendor_walk_respects_gitignore_while_keeping_non_ignored_vendored(tmp_path) # I-10: Vendor walk applies .gitignore rules (skipping gitignored files inside vendor/) while still finding non-gitignored vendored files excl...
+        │   ├── def test_caller_search_applies_git_info_exclude_for_machine_callers_too(tmp_path) # #145 (Opus, check 1): the vendor walk read .git/info/exclude through the VFS as the caller, so once machines can't read .git/ the exclude ru...
         │   ├── def test_caller_search_marks_mixed_case_vendor_dir_consistently(agent_workspace) # I-13: Vendored detection is case-consistent across walk and tracked files (e.g.
         │   ├── def test_caller_search_scrubs_secret_crossing_preview_boundary(agent_workspace) # I-9: Secrets crossing column 240 are scrubbed from the full line before preview truncation so no prefix leaks.
         │   ├── def test_caller_search_preview_window_includes_match_past_col_240(agent_workspace) # I-34: On a long/minified line where the match is past column 240, the 240-char preview window centers on the match.
@@ -1943,7 +1945,8 @@ insetu/
         │   ├── class TestCronicApproval(unittest.TestCase) # A job runs only with the script content a person approved, and cron itself refuses a script edited afterwards.
         │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.
         ├── test_ext_preview_unit.py # Unittest suite for passive framework detection and preview server lifecycle.
-        │   └── class TestExtPreviewUnit(unittest.TestCase) # Tests passive framework detection and the lifecycle of the extension preview server.
+        │   ├── class TestExtPreviewUnit(unittest.TestCase) # Tests passive framework detection and the lifecycle of the extension preview server.
+        │   └── def test_every_static_server_launch_runs_isolated() # #145 (Fable, check 2; Gemini's session close found the second launch): the static server runs with python -I, so a module a machine wrote in...
         ├── test_fallback_bridge.py # Unit tests for the Lifeboat recovery bridge block parser, genesis patches, and recovery endpoints.
         │   └── class TestFallbackBridge(unittest.TestCase) # Tests the recovery bridge block parser, genesis patches, and lifeboat-specific endpoints.
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.

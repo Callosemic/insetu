@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
+from insetu.core.sdk import execution_frame
 from insetu.core.gather.blueprint import gather_bp
 from insetu.core.system import security_io
 from insetu.core.topology.engine_topology import get_topology_files_for_repo, matches_gitignore_patterns
@@ -44,10 +45,16 @@ def _is_vendored_rel_path(rel_posix: str) -> bool:
     return "/vendor/" in norm
 
 
-def _read_gitignore_patterns_via_vfs(ctx, repo_dir: str, rel_gitignore: str) -> List[str]:
-    """Reads gitignore patterns through the VFS, returning non-comment pattern lines."""
+def _read_gitignore_patterns_via_vfs(ctx, repo_dir: str, rel_gitignore: str, as_upkeep: bool = False) -> List[str]:
+    """Reads gitignore patterns through the VFS, returning non-comment pattern lines. With as_upkeep the read runs as
+    the host's own upkeep ('system'): .git/info/exclude is under .git, which machines may not read (#145), and only
+    its patterns are used, never returned to the caller."""
     try:
-        raw = ctx.vfs.read(f"vfs://{repo_dir}/{rel_gitignore}")
+        if as_upkeep:
+            with execution_frame(workspace_id=ctx.workspace_id, origin="system"):
+                raw = ctx.vfs.read(f"vfs://{repo_dir}/{rel_gitignore}")
+        else:
+            raw = ctx.vfs.read(f"vfs://{repo_dir}/{rel_gitignore}")
     except (PermissionError, ValueError):
         return []
     if not raw:
@@ -68,7 +75,7 @@ def _walk_vendor_files(ctx, repo_dir: str, repo_root: Path) -> List[str]:
         return found
     resolved_root = repo_root.resolve()
     root_patterns = (
-        _read_gitignore_patterns_via_vfs(ctx, repo_dir, ".git/info/exclude")
+        _read_gitignore_patterns_via_vfs(ctx, repo_dir, ".git/info/exclude", as_upkeep=True)
         + _read_gitignore_patterns_via_vfs(ctx, repo_dir, ".gitignore")
     )
 

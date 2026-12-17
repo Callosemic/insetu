@@ -332,7 +332,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/config/config.js": 1110,
     "insetu/extensions/update/ext_update.js": 1120,
     "insetu/extensions/update/engine_update.py": 957,
-    "insetu/extensions/preview/engine_preview.py": 939,  # Dec 8 (was 931): +3, a machine run takes Tailscale and CORS as off; +5, a machine's start uses its overrides for that run and may not widen exposure; Dec 7 (was 928): +3 for origins (a machine's start keeps no port; the lease timer carries its context)
+    "insetu/extensions/preview/engine_preview.py": 940,  # Dec 17 (was 939): +1, the read gate on the served folder (#145; an exception to ceilings only going down, by your call, with a proper cut earmarked); Dec 8 (was 931): +3, a machine run takes Tailscale and CORS as off; +5, a machine's start uses its overrides for that run and may not widen exposure; Dec 7 (was 928): +3 for origins (a machine's start keeps no port; the lease timer carries its context)
     "insetu/extensions/skills/ext_skills.js": 828,
     "insetu/core/bridge/engine_bridge.py": 867,  # Dec 4 (was 920): Removed bridge/test routes
     "insetu/core/bridge/bridge_fuzzy.py": 754,  # Nov 17 (was 974): Extracted bridge_sandwich.py

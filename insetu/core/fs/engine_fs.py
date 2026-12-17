@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypedDict, Optional, List, Dict, Any, Tuple, Union
 import werkzeug.utils
 from flask import request, send_file
-from insetu.core.sdk import InSetuExtension, authorize_vfs_write, hooks, is_protected_vfs_target
+from insetu.core.sdk import InSetuExtension, authorize_vfs_read, authorize_vfs_write, hooks, is_protected_vfs_target
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
@@ -220,7 +220,8 @@ def api_fs_exists(ctx):
 
 @fs_bp.route('fetch', methods=['GET'], request_schema=FileTargetPayload, docstring="Fetches or streams the content of a target canonical VFS/CTX/WS URI or workspace artifact.")
 def api_fs_fetch(ctx):
-    """Unified authenticated URI read, binary streaming, and attachment download gateway."""
+    """Unified authenticated URI read, binary streaming, and attachment download gateway. A file it streams is
+    read outside the VFS, so it asks akasa's read gate first (#145: no machine reads under .git/)."""
     workspace_id = ctx.workspace_id
     filename = str(ctx.payload.get('file') or '').strip()
 
@@ -256,6 +257,8 @@ def api_fs_fetch(ctx):
     as_download = dl_param in ('1', 'true', 'yes')
     inline_param = str(ctx.payload.get('inline') or '').lower() in ('1', 'true')
 
+    if resolved_path:
+        authorize_vfs_read(resolved_path)
     if resolved_path and Path(resolved_path).is_file():
         guessed_mime, _ = mimetypes.guess_type(resolved_path)
         is_binary = _is_binary_file(resolved_path, guessed_mime)

@@ -252,6 +252,30 @@ def test_caller_search_vendor_walk_respects_gitignore_while_keeping_non_ignored_
         teardown()
 
 
+def test_caller_search_applies_git_info_exclude_for_machine_callers_too(tmp_path):
+    """#145 (Opus, check 1): the vendor walk read .git/info/exclude through the VFS as the caller, so once machines
+    can't read .git/ the exclude rules silently dropped for every machine caller. It reads them as the host's own
+    upkeep: only the patterns are used, never returned."""
+    ws, teardown = _build_vendor_excluded_workspace(tmp_path)
+    try:
+        alpha = ws["repos"]["alpha"]
+        (alpha / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (alpha / ".git" / "info" / "exclude").write_text("static/vendor/private/\n", encoding="utf-8")
+        (alpha / "static" / "vendor" / "pkg").mkdir(parents=True, exist_ok=True)
+        (alpha / "static" / "vendor" / "private").mkdir(parents=True, exist_ok=True)
+        (alpha / "static" / "vendor" / "pkg" / "vendored.js").write_text("const target_sym = 1;\n", encoding="utf-8")
+        (alpha / "static" / "vendor" / "private" / "secret.js").write_text("const target_sym = 2;\n", encoding="utf-8")
+        with execution_frame(workspace_id="default", origin="cli"):
+            force_topology_scan("default")
+        for origin in ("cli", "agent", "mcp", "routine"):
+            with execution_frame(workspace_id="default", origin=origin):
+                res = gather_bp.get_context("default").call("gather.caller_search", terms=["target_sym"], repos=["alpha"])
+            paths = [h["path"] for h in res["results"][0]["hits"]]
+            assert paths == ["vfs://alpha/static/vendor/pkg/vendored.js"], f"{origin}: {paths}"
+    finally:
+        teardown()
+
+
 def test_caller_search_marks_mixed_case_vendor_dir_consistently(agent_workspace):
     """I-13: Vendored detection is case-consistent across walk and tracked files (e.g. Vendor/pkg/lib.py is marked vendored=True)."""
     alpha = agent_workspace["repo"]

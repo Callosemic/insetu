@@ -95,6 +95,14 @@ class TestMachineAuthority(unittest.TestCase):
         self.assertEqual(result["changed"], [], f"No machine may upload into a git folder: {result['answers']}")
         self.assertTrue(result["ordinary_upload_landed"], "A person's ordinary upload still lands.")
 
+    def test_machines_cannot_fetch_a_repositorys_git_folder(self):
+        """Failed before #145's read gate: fs.fetch answered a machine with .git/config (a token in its remote URL)
+        as text and as a download, and streamed files under .git/; preview.start served .git as a static folder."""
+        result = run_scenario("fetch_git")
+        self.assertEqual(result["leaked"], [], "No machine may read a repository's git folder.")
+        self.assertEqual(result["ordinary"], {"routine": True, "agent": True, "mcp": True}, "Machines still fetch ordinary files.")
+        self.assertTrue(result["person_reads"], "A person still can.")
+
     def test_machines_cannot_reach_human_only_actions(self):
         """Fails today: hooks.execute, system.reboot and system.workspaces.delete run for MCP and routine-origin
         calls (stubbed here, so nothing happens), and the security key routes don't exist."""
