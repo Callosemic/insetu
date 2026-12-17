@@ -2,6 +2,37 @@
 
 <!-- version list -->
 
+## v0.51.0 (2026-12-17)
+
+### Bug Fixes
+
+- **fitness**: The exec-route rule follows helpers across modules
+  ([#129](https://github.com/Callosemic/insetu/pull/129),
+  [`45596c0`](https://github.com/Callosemic/insetu/commit/45596c0a89f03e18e7a5ae5d32e22b77dceccd88))
+
+- **fs**: Machines can't read a repository's git folder
+  ([#145](https://github.com/Callosemic/insetu/pull/145),
+  [`a839ae5`](https://github.com/Callosemic/insetu/commit/a839ae54c621f816fe76762d6023d0d6ca2141c9))
+
+- **git**: No machine can make git run a command
+  ([#142](https://github.com/Callosemic/insetu/pull/142),
+  [`696bad2`](https://github.com/Callosemic/insetu/commit/696bad24018c39df494dd425c3ce2525cf8704fd))
+
+- **llm**: Disable the claude CLI driver until it runs sandboxed
+  ([`98d8406`](https://github.com/Callosemic/insetu/commit/98d8406e60be306cf907a00329e819a167183886))
+
+### Features
+
+- **agent**: A2.8 Part 2a: canonical plan URI ingress, session JSON healing, gather plan isolation,
+  exact caller search
+  ([`bc48f77`](https://github.com/Callosemic/insetu/commit/bc48f774839c5b5cf7bd7e5e4e9e296425a78e9c))
+
+### Testing
+
+- **fitness**: Lower akasa/akasa/vfs.py ceiling to 935
+  ([`f923aac`](https://github.com/Callosemic/insetu/commit/f923aacef8980f3c9fbe088f6137cfde3a41bb71))
+
+
 ## v0.50.0 (2026-12-13)
 
 ### Features
