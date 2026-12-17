@@ -39,8 +39,8 @@ imports; a bare `import insetu.x.y` with no alias; a module object another modul
 where `a` only imports `mod`); `os.exec*`. These do hide routes in the tree (paired checks, 2026-12-14). Through
 events: `fs.fetch` and `fs.upload` reach #20's `git init` and the hooks extension's runner of approved commands;
 `system.workspaces` and the plain `/api/system/panic` reach `tailscale serve ... off` through shutdown and preview
-cleanup; `system.config` reaches only #20. Through `ctx.call` to `llm.complete`: `llm.decide`,
-`gather.context.assemble`, `cartographer.enrich`, `bridge.sync` and the agent's turn reach the claude CLI driver.
+cleanup; `system.config` reaches only #20. (Through `ctx.call` to `llm.complete`, five routes reached the claude CLI
+driver until it was disabled on 2026-12-14.)
 `os.exec*` appears only in the human-only restarts (the lifeboat's and `system.reboot`). Also not followed: git
 settings passed in `env=` (`GIT_CONFIG_COUNT` and the like; only a fixed `GIT_SSH_COMMAND` is set today), `os.spawn*`,
 `subprocess.getoutput`, `asyncio.create_subprocess_*` and `pty.spawn`. A bare `run(...)` in a module that imports
@@ -75,7 +75,6 @@ _STDLIB_SINK = "<stdlib>"  # a sink alias that stands for subprocess.run, os.sys
 # reports them as stale and they come off.
 _GIT_INIT_20 = "#20: reaches a command only through topology's listing, whose git init runs in a configured folder that isn't a repository; machines can't aim it."
 _NODE_CHECK = "Runs node -c on a patched JavaScript file to check its syntax: the text goes on stdin and -c parses it without running it; also reaches #20's git init through topology's listing."
-_CLAUDE_CLI = "Runs the claude CLI when a tier resolves to that driver: the command and model come from the endpoint profile, which machines can't write; the caller's prompt goes on stdin, never the command line."
 EXEC_ROUTE_REVIEWED: Dict[str, str] = {
     "insetu/core/agent/engine_agent.py::routines": _GIT_INIT_20 + " Recheck after A2.8 Parts 2b and 3.",
     "insetu/core/agent/engine_agent.py::messages/<session_id>": _GIT_INIT_20 + " Through the session view's constitution files.",
@@ -91,8 +90,6 @@ EXEC_ROUTE_REVIEWED: Dict[str, str] = {
     "insetu/core/gather/engine_gather.py::context/assemble": _GIT_INIT_20 + " Through the topology clamp.",
     "insetu/core/gather/caller_search.py::caller_search": _GIT_INIT_20 + " Through the topology file list it searches.",
     "insetu/core/gather/engine_gather.py::context/query": _GIT_INIT_20 + " Through the code index filename tree.",
-    "insetu/core/llm/engine_llm.py::complete": _CLAUDE_CLI,
-    "insetu/core/llm/engine_llm.py::chat/completions": _CLAUDE_CLI,
     "insetu/core/mcp/engine_mcp.py::/api/<workspace_id>/mcp": _GIT_INIT_20 + " The MCP endpoint itself, a plain Flask route: every call runs as origin mcp and reaches only machine-callable capabilities and MCP-exposed routines, each labelled on its own (test_machine_authority.py).",
     "insetu/core/prompts/engine_prompts.py::resolve": _GIT_INIT_20 + " Resolves {{ sys.* }} landmarks; the caller picks the prompt, not the command.",
     "insetu/core/topology/engine_topology.py::overview": _GIT_INIT_20,

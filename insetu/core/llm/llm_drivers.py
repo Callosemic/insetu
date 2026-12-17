@@ -1,18 +1,14 @@
 """Physical admission control semaphores and streaming/decision protocol drivers extracted from engine_llm.py (God-Objects Wave 3.5)."""
 
 import json
-import re
-import subprocess
 import threading
 import urllib.request
 from typing import Any, Dict, Generator, Optional, Tuple, Union
 
-from insetu.core.system.security_io import child_env, fetch_url
-from insetu.core.utils_core import execute_binary
+from insetu.core.system.security_io import fetch_url
 
 _PROVIDER_SEMAPHORES: Dict[Tuple[str, int], threading.BoundedSemaphore] = {}
 _SEMAPHORE_LOCK = threading.Lock()
-_ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07')
 
 
 def get_provider_semaphore(provider: str, max_parallel: int = 4, endpoint_id: str = "") -> threading.BoundedSemaphore:
@@ -261,67 +257,16 @@ def stream_openai_compatible(base_url: str, api_key: str, model: str, messages: 
         yield f"data: {json.dumps({'error': f'OpenAI-compatible endpoint error ({url}): {str(e)}'})}\n\n"
 
 
+# The claude CLI driver is off (decided 2026-12-14): `claude -p` acts with the person's Claude Code tools, so it isn't
+# a plain LLM call. It stays off until a driver runs it sandboxed: no tools, no MCP servers, no skills, an empty
+# working folder, its command line pinned by a test (notes: Pre-existing issues and Decisions, 2026-12-14).
+CLAUDE_CLI_DISABLED = ("The Claude CLI driver is disabled until it can run as a sandboxed LLM call (no tools); "
+                       "choose another provider for this endpoint.")
+
+
 def stream_claude_cli(model: str, messages: list, system_prompt: str) -> Generator[str, None, None]:
-    """
-    Hardened subprocess adapter for the Claude CLI binary:
-    - Pipes prompt payload over stdin to avoid OS ARG_MAX limits on large Gather context packs.
-    - Isolates stderr from stdout so CLI warnings never corrupt JSON or Yomama patches.
-    - Strips ANSI escape sequences and disables color output.
-    """
-    full_prompt = ""
-    if system_prompt:
-        full_prompt += f"System Instructions:\n{system_prompt}\n\n"
-    for m in messages:
-        full_prompt += f"{m.get('role', 'user').upper()}:\n{m.get('content', '')}\n\n"
-
-    cmd = ["claude", "-p", "--output-format", "text"]
-    if model and model.strip():
-        cmd.extend(["--model", model.strip()])
-
-    cli_env = child_env("tool")
-    cli_env["NO_COLOR"] = "1"
-    cli_env["TERM"] = "dumb"
-
-    try:
-        process = execute_binary(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=cli_env,
-            popen=True,
-        )
-
-        if process.stdin:
-            try:
-                process.stdin.write(full_prompt)
-                process.stdin.close()
-            except BrokenPipeError:
-                pass
-
-        if process.stdout:
-            for line in iter(process.stdout.readline, ''):
-                if line:
-                    clean_line = _ANSI_ESCAPE_RE.sub('', line)
-                    if clean_line:
-                        yield f"data: {json.dumps({'text': clean_line})}\n\n"
-            process.stdout.close()
-
-        stderr_text = ""
-        if process.stderr:
-            stderr_text = _ANSI_ESCAPE_RE.sub('', process.stderr.read() or "").strip()
-            process.stderr.close()
-
-        process.wait()
-
-        if process.returncode != 0:
-            err_detail = f": {stderr_text}" if stderr_text else ""
-            yield f"data: {json.dumps({'error': f'Claude CLI exited with code {process.returncode}{err_detail}'})}\n\n"
-
-    except Exception as e:
-        yield f"data: {json.dumps({'error': f'Failed to execute Claude CLI: {str(e)}'})}\n\n"
+    """Disabled: answers with one error event and starts nothing (CLAUDE_CLI_DISABLED)."""
+    yield f"data: {json.dumps({'error': CLAUDE_CLI_DISABLED})}\n\n"
 
 
 def run_decisions_inference(

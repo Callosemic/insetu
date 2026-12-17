@@ -849,7 +849,7 @@ insetu/
 │   │   │       └── class RustLanguageProvider(BaseLanguageProvider) # Rust language provider for AST inspection and interface extraction.
 │   │   ├── llm/                    # Universal multi-provider LLM gateway and streaming proxy.
 │   │   │   ├── __init__.py         # Module initialization.
-│   │   │   ├── engine_llm.py       # Multi-model inference orchestrator (Anthropic, Gemini, Claude CLI).
+│   │   │   ├── engine_llm.py       # Multi-model inference orchestrator (Anthropic, Gemini, OpenRouter, OpenAI-compatible).
 │   │   │   │   ├── class ChatMessage(TypedDict) # Schema representing a single role/content chat turn message.
 │   │   │   │   ├── class ChatCompletionPayload(TypedDict) # [stale?] Request schema for semantic-tier LLM completion or streaming inference.
 │   │   │   │   ├── class LlmDecidePayload(TypedDict) # Request schema for fast decision-tier classification calls.
@@ -877,7 +877,7 @@ insetu/
 │   │   │   │   ├── def run_audio_transcription(provider, api_key, model, audio_base64, ...) # Executes multimodal audio transcription via the configured provider driver.
 │   │   │   │   ├── def stream_gemini(api_key, model, messages, system_prompt) # Streams SSE inference chunks from the Google Gemini API with preview model fallback and Python 3.10-safe error formatting.
 │   │   │   │   ├── def stream_openai_compatible(base_url, api_key, model, messages, ...) # Streams inference from any OpenAI-compatible /v1/chat/completions endpoint (Ollama, LM Studio, vLLM, llama.cpp, OpenAI).
-│   │   │   │   ├── def stream_claude_cli(model, messages, system_prompt) # Hardened subprocess adapter for the Claude CLI binary: - Pipes prompt payload over stdin to avoid OS ARG_MAX limits on large Gather context...
+│   │   │   │   ├── def stream_claude_cli(model, messages, system_prompt) # Disabled: answers with one error event and starts nothing (CLAUDE_CLI_DISABLED).
 │   │   │   │   ├── def run_decisions_inference(base_url, api_key, model, messages, ...) # Executes a TypeSafe Jev / System-One decision call against POST /api/alpha/decisions (supported natively by OpenRouter and TypeSafe endpoint...
 │   │   │   │   └── def run_single_inference(provider, api_key, model, messages, ...) # Acquires the endpoint admission semaphore and aggregates a complete inference response from the active driver.
 │   │   │   ├── llm_pool.py         # Compute endpoint pool, cognitive profile normalization, and semantic tier-to-target resolution extracted from engine_llm.py.
@@ -994,7 +994,7 @@ insetu/
 │   │   │   │   └── function attemptReconciliation() # Synchronizes local pending mutations with the backend when network connectivity is restored.
 │   │   │   ├── blueprint.py        # Shared `system_bp` InSetuExtension blueprint and `SYSTEM_SETTINGS_SCHEMA` for the `insetu.core.system` package.
 │   │   │   ├── cli_commands.py     # Modular CLI command implementations (init, daemon service, GUI, shortcuts).
-│   │   │   │   ├── def handle_init(cwd, args) # Interactive and headless onboarding wizard for initializing an inSetu workspace.
+│   │   │   │   ├── def handle_init(cwd, args) # [stale?] Interactive and headless onboarding wizard for initializing an inSetu workspace.
 │   │   │   │   ├── def handle_service(action, cwd) # Manages the background systemd daemon for inSetu.
 │   │   │   │   ├── def scaffold_extension(ext_name, bundled) # Scaffolds a new extension from the default templates.
 │   │   │   │   ├── def check_daemon_alive(port) # Pings localhost to check if an inSetu daemon is already running.
@@ -1911,6 +1911,8 @@ insetu/
         │   ├── class TestChildEnvPurposes(_EnvCase) # Validates environment inheritance and credential filtering based on command purpose.
         │   ├── class TestRepositoryProcesses(_EnvCase) # Preview servers and test runners use repo_code, and a real child sees neither the token nor a key.
         │   └── class TestChildEnvAndFetchRules(unittest.TestCase) # CHILD_ENV_MANDATE, OUTBOUND_FETCH_MANDATE and REMOTE_CODE_URL_BAN flag the raw patterns outside their homes.
+        ├── test_claude_cli_disabled.py # The claude CLI driver starts nothing and no setup offers it.
+        │   └── class TestClaudeCliDriverIsDisabled(unittest.TestCase) # [comment required]
         ├── test_codemirror_bundle.py # Genesis unit test suite verifying the CodeMirror bundle manifest, absence of stale files or CDN specifiers, and Node.js parser execution acr...
         │   └── class TestCodeMirrorBundle(unittest.TestCase) # Every file in static/vendor/codemirror/ is accounted for, free of CDN shims, and parses samples in Node.
         ├── test_column_band_rule.py # Unit coverage for RAW_BAND_WIDTH_BAN (fails against the rule as it was).

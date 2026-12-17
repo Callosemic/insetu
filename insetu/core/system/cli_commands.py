@@ -151,8 +151,8 @@ def handle_init(cwd, args):
             else:
                 selected_exts = default_exts
 
-            inp_llm = input("5. LLM Provider (anthropic / gemini / claude_cli / skip) [skip]: ").strip().lower()
-            if inp_llm in ("anthropic", "gemini", "claude_cli"):
+            inp_llm = input("5. LLM Provider (anthropic / gemini / skip) [skip]: ").strip().lower()
+            if inp_llm in ("anthropic", "gemini"):
                 llm_provider = inp_llm
                 default_m = "gemini-2.5-pro" if inp_llm == "gemini" else "claude-3-5-sonnet-latest"
                 inp_model = input(f"   Model Name [{default_m}]: ").strip()

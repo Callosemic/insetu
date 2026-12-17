@@ -87,7 +87,6 @@ LLM_SETTINGS_SCHEMA = [
                     {"value": "openrouter", "label": "OpenRouter (REST + Decisions)"},
                     {"value": "decisions", "label": "TypeSafe / Native Decisions API (/alpha/decisions)"},
                     {"value": "openai_compatible", "label": "Local / OpenAI-Compatible (Ollama, LM Studio, vLLM)"},
-                    {"value": "claude_cli", "label": "Claude CLI (Local Subscription Binary)"},
                     {"value": "web_chat", "label": "External Web Chatbot (Copy Context + Prompt Handoff)"}
                 ]
             },
