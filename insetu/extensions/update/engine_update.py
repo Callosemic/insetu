@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TypedDict, Optional
 from insetu.core.protected_changes import save_from_ui_tool_or_raise
 from insetu.core.sdk import InSetuExtension, child_env, execute_binary, fetch_url, get_repo_path
-from insetu.extensions.git.engine_git import execute_git
+from insetu.extensions.git.engine_git import configured_repo, execute_git
 # Declarative schema for Semantic Release parameters
 UPDATE_SETTINGS_SCHEMA = [
     {
@@ -321,9 +321,9 @@ def _background_preview_first_release_task(ctx, repo: str):
 def api_update_preview_first_release(ctx):
     """Evaluates a dry-run of an initial semantic release and PyPI distribution."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     if not repo:
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("preview_first_release_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -435,10 +435,10 @@ def _background_preview_bump_task(ctx, repo: str, prerelease: bool = False):
 def api_update_preview_bump(ctx):
     """Evaluates a dry-run semantic version bump based on commit logs."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     prerelease = bool(data.get('prerelease', False))
     if not repo: 
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("preview_bump_task", repo=repo, prerelease=prerelease, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -446,10 +446,10 @@ def api_update_preview_bump(ctx):
 def api_update_bump(ctx):
     """Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     prerelease = bool(data.get('prerelease', False))
     if not repo: 
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("bump_task", repo=repo, prerelease=prerelease, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -507,9 +507,9 @@ def _background_preview_publish_task(ctx, repo: str):
 def api_update_preview_publish(ctx):
     """Evaluates a dry-run distribution publish sequence."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     if not repo: 
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("preview_publish_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -517,9 +517,9 @@ def api_update_preview_publish(ctx):
 def api_update_first_release(ctx):
     """Builds and distributes the initial baseline release and pushes Git tags."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     if not repo:
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("first_release_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -527,9 +527,9 @@ def api_update_first_release(ctx):
 def api_update_publish(ctx):
     """Distributes the compiled package to configured registries (e.g. PyPI)."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     if not repo: 
-        return {"error": "Repository target is required."}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("publish_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -729,13 +729,13 @@ class UpdateTomlPayload(TypedDict, total=False):
 def api_update_toml_config(ctx):
     """Updates semantic release configuration natively in pyproject.toml."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     build_command = data.get('build_command')
     vcs_release = data.get('vcs_release')
     prerelease_token = data.get('prerelease_token')
     commit_parser = data.get('commit_parser')
     if not repo:
-        return {"error": "Repo required"}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("update_toml_config_task", repo=repo, build_command=build_command, vcs_release=vcs_release, prerelease_token=prerelease_token, commit_parser=commit_parser, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -772,10 +772,10 @@ class UpdateManualBuildPayload(TypedDict):
 def api_update_manual_build(ctx):
     """Executes a manual packaging build via the configured build command."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     build_command = data.get('build_command')
     if not repo:
-        return {"error": "Repo required"}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("manual_build_task", repo=repo, build_command=build_command, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -783,9 +783,9 @@ def api_update_manual_build(ctx):
 def api_update_status(ctx):
     """Retrieves the current semantic versioning and build status of a repository."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     if not repo: 
-        return {"error": "Repo required"}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("status_task", repo=repo, job_category="system_background", coalesce="args")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -822,10 +822,10 @@ class UpdateForceVersionPayload(TypedDict):
 def api_update_force_version(ctx):
     """Forces an explicit version bump and Git tag."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     version = data.get('version')
     if not repo or not version: 
-        return {"error": "Repo and version required"}, 400
+        return {"error": "A configured repo and a version are required"}, 400
 
     job_id = ctx.jobs.submit("force_version_task", repo=repo, new_version=version, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -927,9 +927,9 @@ class UpdateInitPayload(TypedDict, total=False):
 def api_update_create_dummy_toml(ctx):
     """Creates a basic pyproject.toml to establish semantic versioning baseline."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     initial_version = data.get('initial_version', '0.1.0')
-    if not repo: return {"error": "Repo required"}, 400
+    if not repo: return {"error": "A configured repo is required"}, 400
     job_id = ctx.jobs.submit("create_dummy_toml_task", repo=repo, initial_version=initial_version, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
 @update_bp.route('eligible_repos', methods=['GET'], docstring="Returns a mapping of repositories eligible for semantic updates based on the presence of a pyproject.toml file.")
@@ -947,10 +947,10 @@ def api_update_eligible_repos(ctx):
 def api_update_scaffold(ctx):
     """Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     initial_version = data.get('initial_version', '0.1.0')
     if not repo: 
-        return {"error": "Repo required"}, 400
+        return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("scaffold_task", repo=repo, initial_version=initial_version, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202

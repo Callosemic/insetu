@@ -24,8 +24,9 @@ sets one of _GIT_SAFE_SETTINGS and no `--config-env` or `--exec-path` appears (m
 `core.fsmonitor`, `include.path`, `filter.*`, `alias.*`); every other git call counts, including one with any argument
 built from a variable. `git diff` (external diff and textconv drivers) and `git fetch` (network)
 count, so routes that use them stay review entries. Caveat (#142): a repository's own `.git/config` can name a
-command that `status`, `ls-files` and `check-ignore` run; that is closed where `.git/` is written and where git runs,
-not here.
+command that `status`, `ls-files` and `check-ignore` run; that is closed where `.git/` is written (akasa refuses machine
+writes there) and where git runs (`-c core.fsmonitor=false -c safe.bareRepository=explicit` at every call,
+test_git_fsmonitor_off.py), not here.
 
 Routes registered outside the capability system (`<name>_bp.bp.route(...)` straight on Flask, a websocket's
 `sock.route(...)`) can't declare `risk`; one that reaches a command gets its own message and must be listed
@@ -60,8 +61,10 @@ HIDING_RISKS = frozenset({"exec", "ui_only"})
 READ_ONLY_GIT_SUBCOMMANDS = frozenset({"rev-parse", "ls-files", "check-ignore", "status"})
 _GIT_OPTIONS_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace"})
 # Many settings make even a read-only subcommand run a command (core.fsmonitor, include.path, filter.*, alias.*; #142),
-# so a -c keeps a git call read only only when its setting is one of these.
-_GIT_SAFE_SETTINGS = ("core.quotepath=",)
+# so a -c keeps a git call read only only when it sets exactly one of these (core.fsmonitor=false turns the monitor
+# off, where any other value is a command to run; safe.bareRepository=explicit refuses a planted bare repository).
+_GIT_SAFE_SETTINGS = frozenset({"core.quotepath=false", "core.quotepath=true", "core.fsmonitor=false",
+                                "safe.barerepository=explicit"})
 # Options that hand git a setting or a program from outside the call.
 _GIT_UNSAFE_OPTIONS = ("--config-env", "--exec-path")
 _STDLIB_SINK = "<stdlib>"  # a sink alias that stands for subprocess.run, os.system and the like
@@ -126,7 +129,7 @@ def _git_subcommand(items: List[ast.expr]) -> Optional[str]:
         if item.value.startswith(_GIT_UNSAFE_OPTIONS):
             return None
         if item.value in _GIT_OPTIONS_WITH_VALUE:
-            if item.value == "-c" and not (idx + 1 < len(items) and items[idx + 1].value.lower().startswith(_GIT_SAFE_SETTINGS)):
+            if item.value == "-c" and not (idx + 1 < len(items) and items[idx + 1].value.lower() in _GIT_SAFE_SETTINGS):
                 return None
             idx += 2
             continue

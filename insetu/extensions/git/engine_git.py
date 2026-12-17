@@ -269,7 +269,7 @@ class GitRepoPayload(TypedDict):
 @git_bp.route('changelogs', methods=['GET'], request_schema=GitRepoPayload, docstring="Queries the tracking index to populate recent commit/changelog suggestions.")
 def api_git_changelogs(ctx):
     """Queries the rapid SQLite tracking index to populate recent commit suggestions."""
-    repo = str(ctx.payload.get('repo') or '')
+    if not (repo := configured_repo(ctx, ctx.payload.get('repo'))): return {"error": "A configured repo is required"}, 400
     changelogs = []
     # Abstracted horizontal cross-talk using the Event Bus
     try:
@@ -403,11 +403,11 @@ class GitPushPayload(TypedDict, total=False):
 def api_git_push(ctx):
     """Commits and pushes staged changes to the remote repository. Supports single or bulk diff targets."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     targets = data['targets'] if 'targets' in data else None
     message = data.get('message')
     if (not repo and not targets) or not message:
-        return {"error": "Repo (or targets) and message required"}, 400
+        return {"error": "A configured repo (or targets) and a message are required"}, 400
 
     job_id = ctx.jobs.submit(
         "push_task", 
@@ -472,7 +472,7 @@ def _background_resolve_state(ctx, repo: str, action: str):
                 env = get_headless_git_env()
                 # GIT_EDITOR=true bypasses the interactive text editor prompt during a headless rebase
                 env['GIT_EDITOR'] = 'true'
-                ctx.exec.run(['git', '--no-optional-locks', 'rebase', '--continue'], cwd=repo_path, check=True, env=env)
+                ctx.exec.run(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '--no-optional-locks', 'rebase', '--continue'], cwd=repo_path, check=True, env=env)
             elif is_merge:
                 execute_git(repo_path, ['commit', '--no-edit'])
             else:
@@ -488,9 +488,9 @@ class GitResolveStatePayload(TypedDict):
 def api_git_resolve_state(ctx):
     """Continues or aborts an active rebase/merge state."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     action = data.get('action')
-    if not repo or action not in ('continue', 'abort'): return {"error": "Invalid payload"}, 400
+    if not repo or action not in ('continue', 'abort'): return {"error": "A configured repo and an action (continue or abort) are required"}, 400
 
     job_id = ctx.jobs.submit("resolve_state_task", repo=repo, action=action, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -510,9 +510,9 @@ class GitInitPayload(TypedDict, total=False):
 def api_git_init(ctx):
     """Initializes a new Git repository locally on a specified branch."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     branch = data.get('branch', 'main')
-    if not repo: return {"error": "Repo required"}, 400
+    if not repo: return {"error": "A configured repo is required"}, 400
 
     job_id = ctx.jobs.submit("init_task", repo=repo, branch=branch, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -531,8 +531,8 @@ def _background_git_fetch_preview(ctx, repo: str):
 def api_git_fetch_preview(ctx):
     """Fetches the remote repository and previews incoming commits and changes without pulling."""
     data = ctx.payload or {}
-    repo = data.get('repo')
-    if not repo: return {"error": "Repo required"}, 400
+    repo = configured_repo(ctx, data.get('repo'))
+    if not repo: return {"error": "A configured repo is required"}, 400
     job_id = ctx.jobs.submit("fetch_preview_task", repo=repo, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
 @git_bp.worker("pull_task")
@@ -576,9 +576,9 @@ class GitPullPayload(TypedDict, total=False):
 def api_git_pull(ctx):
     """Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only)."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     strategy = data.get('strategy')
-    if not repo: return {"error": "Repo required"}, 400
+    if not repo: return {"error": "A configured repo is required"}, 400
     job_id = ctx.jobs.submit("pull_task", repo=repo, strategy=strategy, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
 @git_bp.worker("add_remote_task")
@@ -600,11 +600,11 @@ class GitRemoteAddPayload(TypedDict, total=False):
 def api_git_remote_add(ctx):
     """Connects a local repository to a remote Git URL and pushes."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     url = data.get('url')
     resolution = data.get('resolution')
     ok, publish_as = _payload_str(data, 'publish_as')
-    if not repo or not url: return {"error": "Repo and URL required"}, 400
+    if not repo or not url: return {"error": "A configured repo and a URL are required"}, 400
     if not ok: return {"error": "publish_as must be a branch name"}, 400
     job_id = ctx.jobs.submit("add_remote_task", repo=repo, remote_url=url, resolution=resolution, publish_as=publish_as, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
@@ -626,15 +626,15 @@ class GitCheckoutPayload(TypedDict, total=False):
 def api_git_checkout(ctx):
     """Checks out an existing branch or creates a new one."""
     data = ctx.payload or {}
-    repo = data.get('repo')
+    repo = configured_repo(ctx, data.get('repo'))
     branch = data.get('branch')
     create_new = bool(data.get('create_new', False))
-    if not repo or not branch: return {"error": "Repo and branch required"}, 400
+    if not repo or not branch: return {"error": "A configured repo and a branch are required"}, 400
 
     job_id = ctx.jobs.submit("checkout_task", repo=repo, branch=branch, create_new=create_new, job_category="ui_blocking")
     return {"status": "accepted", "job_id": job_id}, 202
-def _configured_repo(ctx, repo) -> Optional[str]:
-    """`repo` when it names one of the workspace's configured repositories, else None."""
+def configured_repo(ctx, repo) -> Optional[str]:
+    """`repo` when it names one of the workspace's configured repositories, else None (#142: no other path is a repo)."""
     return repo if isinstance(repo, str) and repo in get_sister_repos(ctx.workspace_id) else None
 def _payload_str(data: Dict[str, Any], key: str):
     """(ok, value): an absent or blank field is (True, None); a non-string one is (False, None)."""
@@ -659,7 +659,7 @@ class GitTrackDefaultPayload(TypedDict, total=False):
 def api_git_track_default(ctx):
     """Renames the current branch to the remote's default branch (or a named one) and tracks it, keeping local commits."""
     data = ctx.payload or {}
-    repo = _configured_repo(ctx, data.get('repo'))
+    repo = configured_repo(ctx, data.get('repo'))
     ok, branch = _payload_str(data, 'branch')
     if not repo: return {"error": "A configured repo is required"}, 400
     if not ok: return {"error": "branch must be a branch name"}, 400
@@ -682,7 +682,7 @@ class GitDeleteStalePayload(TypedDict, total=False):
 def api_git_delete_stale(ctx):
     """Deletes a local branch whose upstream is gone; one with commits of its own needs confirm_unmerged."""
     data = ctx.payload or {}
-    repo, (ok, branch) = _configured_repo(ctx, data.get('repo')), _payload_str(data, 'branch')
+    repo, (ok, branch) = configured_repo(ctx, data.get('repo')), _payload_str(data, 'branch')
     confirm = data.get('confirm_unmerged')
     confirm = [] if confirm is None else confirm
     if not repo or not ok or not branch: return {"error": "A configured repo and a branch are required"}, 400
@@ -714,7 +714,7 @@ def api_git_refresh_remotes(ctx):
     named = [] if named is None else named
     if not isinstance(named, list) or not all(isinstance(r, str) for r in named):
         return {"error": "repos must be a list of repository names"}, 400
-    repos = [r for r in dict.fromkeys(named) if _configured_repo(ctx, r)]  # configured repositories only, once each
+    repos = [r for r in dict.fromkeys(named) if configured_repo(ctx, r)]  # configured repositories only, once each
     force = (ctx.payload or {}).get('force', False)
     if not isinstance(force, bool): return {"error": "force must be true or false"}, 400
     if not repos: return {"status": "success", "message": "No configured repositories named."}

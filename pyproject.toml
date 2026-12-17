@@ -28,7 +28,7 @@ dependencies = [
     "cryptography>=41.0.0",  # Tier 1 Kernel: Fernet encryption for secrets.json
     "watchdog>=3.0.0",      # Tier 1 VFS: Native filesystem event observer
     "ruamel.yaml>=0.18.0",   # Tier 2 Core: Round-trip YAML frontmatter parser
-    "akasa>=0.15.0,<0.16",    # Tier 1 Kernel: 0.15 adds write tickets (sync_vfs_barrier(seqs=), VFSWriteError); 0.14 added origins and authority (origin classes, per-method audience, is_machine_callable, AuthorityRefusal, the master key's describe/reveal/rotate, register_secret_file_name, register_template_vocabulary); bump the upper bound when akasa breaks it
+    "akasa>=0.15.1,<0.16",    # Tier 1 Kernel: 0.15.1 adds authorize_vfs_write and gates git paths as configuration (#142); 0.15 adds write tickets (sync_vfs_barrier(seqs=), VFSWriteError); 0.14 added origins and authority (origin classes, per-method audience, is_machine_callable, AuthorityRefusal, the master key's describe/reveal/rotate, register_secret_file_name, register_template_vocabulary); bump the upper bound when akasa breaks it
 ]
 
 [project.urls]

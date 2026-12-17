@@ -1105,18 +1105,17 @@ def get_available_contexts(workspace_id=None, exclusion_flags=None, exclude_type
     return expected_contexts
 
 
-def get_repo_path(repo_dir, workspace_id=None):
-    """SSOT for resolving a repository's physical override or logical path."""
-    cfg = load_config(workspace_id)
-    for c in cfg.get("target_repos", []):
-        if c.get("repo_dir") == repo_dir and c.get("physical_path"):
-            return os.path.abspath(os.path.expanduser(c.get("physical_path")))
+class UnknownRepository(ValueError):
+    """A name that isn't a configured repository (#142: no path under the workspace may pass for one)."""
 
-    resolved = _vfs_resolve_physical_path(f"vfs://{repo_dir}", workspace_id)
-    if not resolved:
-        _, ws_root = get_workspace_physics(workspace_id)
-        return Path(ws_root).joinpath(repo_dir).as_posix()
-    return resolved
+def get_repo_path(repo_dir, workspace_id=None):
+    """SSOT for a configured repository's folder: its physical override, else its VFS path. Other names raise."""
+    for c in load_config(workspace_id).get("target_repos") or []:
+        if repo_dir and c.get("repo_dir") == repo_dir:
+            if c.get("physical_path"):
+                return os.path.abspath(os.path.expanduser(c.get("physical_path")))
+            return _vfs_resolve_physical_path(f"vfs://{repo_dir}", workspace_id) or Path(get_workspace_physics(workspace_id)[1]).joinpath(repo_dir).as_posix()
+    raise UnknownRepository(f"'{repo_dir}' is not a configured repository; add it to the workspace's repositories first.")
 
 
 def get_sister_repos(workspace_id=None):

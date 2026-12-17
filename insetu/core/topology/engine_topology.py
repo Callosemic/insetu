@@ -171,7 +171,7 @@ def _get_repo_git_status_map(repo_path):
     if not repo_path or not os.path.exists(repo_path):
         return status_map
     try:
-        res = execute_binary(['git', '-c', 'core.quotepath=false', 'status', '--porcelain'], capture_output=True, text=True, cwd=repo_path)
+        res = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotepath=false', 'status', '--porcelain'], capture_output=True, text=True, cwd=repo_path)
         if res.returncode == 0:
             for line in res.stdout.splitlines():
                 if len(line) < 4:
@@ -743,7 +743,7 @@ def _git_ignored_paths(repo_path, rel_paths, repo_cfg, live_cfg):
         return set()
     try:
         res = execute_binary(
-            ["git", "-c", "core.quotepath=false", "check-ignore", "--stdin", "-z"],
+            ["git", "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "core.quotepath=false", "check-ignore", "--stdin", "-z"],
             cwd=repo_path, capture_output=True, text=True, input="\0".join(candidates) + "\0",
         )
     except Exception:
@@ -1247,16 +1247,16 @@ def get_valid_workspace_files(repo_path, config, workspace_id=None):
     if archive_type == "repo":
         if os.path.exists(repo_path):
             try:
-                check_tree = execute_binary(['git', 'rev-parse', '--is-inside-work-tree'], 
+                check_tree = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'rev-parse', '--is-inside-work-tree'], 
                                             capture_output=True, text=True, cwd=repo_path)
                 if check_tree.returncode != 0 or 'true' not in check_tree.stdout.lower():
-                    execute_binary(['git', 'init'], capture_output=True, cwd=repo_path)
+                    execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'init'], capture_output=True, cwd=repo_path)
                     if not os.listdir(repo_path) or (len(os.listdir(repo_path)) == 1 and '.git' in os.listdir(repo_path)):
                         execute_vfs_save(workspace_id, f"vfs://{config.get('repo_dir')}/.gitkeep", "", data={"ignore_ledger": True})
             except Exception:
                 pass
         try:
-            result = execute_binary(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], 
+            result = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'ls-files', '--cached', '--others', '--exclude-standard'], 
                                     capture_output=True, text=True, check=True, cwd=repo_path)
             git_files = set(result.stdout.splitlines())
         except Exception:

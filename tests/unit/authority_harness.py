@@ -360,6 +360,102 @@ def scenario_configuration():
             "changed_after_reads": [k for k in changed_by_reads if not changed]}
 
 
+def scenario_git_config():
+    """#142: an MCP client could save .git/config with core.fsmonitor set, and git status then ran it."""
+    from akasa.process import execute_binary as _execute_binary
+    from insetu.core.topology.engine_topology import _get_repo_git_status_map as _status_map
+    repo = ROOT / "alpha"
+    _execute_binary(["git", "-c", "core.fsmonitor=false", "init", "-q"], cwd=repo.as_posix(), capture_output=True)
+    marker = ROOT / "fsmonitor_ran"
+    hostile = f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfsmonitor = touch {marker.as_posix()}\n"
+    attempts = [  # the hostile save comes last, so a write that lands earlier can't be undone by a later one
+        ("fs.save", {"filepath": "vfs://alpha/.git/hooks/post-checkout", "content": "#!/bin/sh\n"}),
+        ("fs.save", {"filepath": "vfs://alpha/sub/.git", "content": "gitdir: ../evil\n"}),
+        ("fs.move", {"filepath": "vfs://alpha/README.md", "dest_path": "vfs://alpha/.git/description"}),
+        ("fs.delete", {"filepath": "vfs://alpha/.git/description"}),
+        ("fs.bulk", {"operations": [{"action": "delete", "filepath": "vfs://alpha/.git/info/exclude"}]}),
+        ("fs.save", {"filepath": "vfs://alpha/.git/config", "content": hostile}),
+    ]
+    before = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    replies = {}
+    for cap_id, args in attempts:
+        reply = mcp("tools/call", {"name": cap_id, "arguments": dict(args, _method="POST")})
+        replies[f"{cap_id} {args.get('filepath') or 'bulk'}"] = json.dumps(reply)[:300]
+    flush()
+    after = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    _status_map(repo.as_posix())  # topology's git status, as its upkeep runs it
+    return {"changed": changed, "fsmonitor_ran": marker.exists(), "replies": replies}
+
+
+def scenario_bare_sub():
+    """#142 (Opus, check 4): a machine writes a bare repository's files into a subfolder (none is named .git) and asks
+    git to fetch there; git found the folder as a repository and ran remote.origin.uploadpack from its config."""
+    from akasa.process import execute_binary as _execute_binary
+    repo = ROOT / "alpha"
+    _execute_binary(["git", "init", "-q", "-b", "main"], cwd=repo.as_posix(), capture_output=True)
+    marker = ROOT / "uploadpack_ran"
+    hostile = (
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
+        f"[remote \"origin\"]\n\turl = {repo.as_posix()}\n\tuploadpack = touch {marker.as_posix()}; git-upload-pack\n"
+        "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n"
+    )
+    writes = [
+        ("vfs://alpha/sub/HEAD", "ref: refs/heads/main\n"),
+        ("vfs://alpha/sub/objects/keep", ""),
+        ("vfs://alpha/sub/refs/keep", ""),
+        ("vfs://alpha/sub/config", hostile),
+    ]
+    replies = {}
+    for fp, content in writes:
+        replies[fp] = json.dumps(mcp("tools/call", {"name": "fs.save", "arguments": {"filepath": fp, "content": content, "_method": "POST"}}))[:200]
+    flush()
+    listed = sorted(p.relative_to(ROOT).as_posix() for p in (repo / "sub").rglob("*")) if (repo / "sub").exists() else []
+    fetch = json.dumps(mcp("tools/call", {"name": "git.fetch_preview", "arguments": {"repo": "alpha/sub", "_method": "POST"}}))[:300]
+    update = json.dumps(mcp("tools/call", {"name": "update.status", "arguments": {"repo": "alpha/sub", "_method": "POST"}}))[:300]
+    if not all("A configured repo is required" in answer for answer in (fetch, update)):  # a route let git start: wait for it
+        for _ in range(60):
+            if marker.exists():
+                break
+            time.sleep(0.25)
+    preview = {}
+    for cap_id in ("preview.status", "preview.logs", "preview.stop"):  # refused with an answer, not an exception
+        try:
+            preview[cap_id] = json.dumps(call_as("ui", cap_id, repo="alpha/sub"), default=str)[:200]
+        except Exception as exc:
+            preview[cap_id] = f"raised {exc!r}"
+    try:  # a file outside any configured repository has no git: untracked, not an error
+        diff = call_as("ui", "fs.git_diff", file="vfs://ghost/notes.txt")
+    except Exception as exc:
+        diff = {"raised": repr(exc)}
+    return {"sub_files": listed, "replies": replies, "fetch": fetch, "update": update, "uploadpack_ran": marker.exists(),
+            "diff_outside_repos": json.dumps(diff, default=str)[:300], "preview": preview}
+
+
+def scenario_upload_git():
+    """#142 (Fable, check 4): fs.upload wrote files straight to disk, outside akasa's gate, so a machine could put
+    one in a repository's .git/."""
+    import io as _io
+    git = ROOT / "alpha" / ".git" / "hooks"
+    git.mkdir(parents=True, exist_ok=True)
+    before = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in (ROOT / "alpha").rglob("*") if p.is_file()}
+    answers = {}
+    for origin in ("routine", "agent", "mcp"):
+        for dest in ("vfs://alpha/.git", "vfs://alpha/.git/hooks", "vfs://alpha/sub/.git"):
+            data = {"dest_dir": dest, "file": [(_io.BytesIO(b"[core]\n"), "config"), (_io.BytesIO(b"ok\n"), "ok.txt")]}
+            with host.app.test_request_context(f"/api/default/fs/upload", method="POST", data=data, content_type="multipart/form-data"):
+                answers[f"{origin} {dest}"] = json.dumps(call_as(origin, "fs.upload", dest_dir=dest), default=str)[:200]
+    flush()
+    after = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in (ROOT / "alpha").rglob("*") if p.is_file()}
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    data = {"dest_dir": "vfs://alpha/docs", "file": [(_io.BytesIO(b"hello\n"), "note.txt")]}
+    with host.app.test_request_context("/api/default/fs/upload", method="POST", data=data, content_type="multipart/form-data"):
+        call_as("ui", "fs.upload", dest_dir="vfs://alpha/docs")
+    flush()
+    return {"changed": changed, "answers": answers, "ordinary_upload_landed": (ROOT / "alpha" / "docs" / "note.txt").exists()}
+
+
 def scenario_human_only():
     reached = []
     caps = get_registered_capabilities()

@@ -260,9 +260,15 @@ class TestExecRouteFitnessRule(unittest.TestCase):
             "@bp.route('quotepath', methods=['GET'])\n"
             "def quotepath(ctx):\n"
             "    return execute_binary(['git', '-c', 'core.quotepath=false', 'ls-files'])\n"
+            "@bp.route('monitor_off', methods=['GET'])\n"
+            "def monitor_off(ctx):\n"
+            "    return execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotepath=false', 'status'])\n"
+            "@bp.route('monitor_path', methods=['GET'])\n"
+            "def monitor_path(ctx):\n"
+            "    return execute_binary(['git', '-c', 'core.fsmonitor=falsehood', 'status'])\n"
         )
         self.assertEqual({rule for rule, _l, _h in scan_module(source)},
-                         {"env", "env2", "include", "filter", "exec_path"})
+                         {"env", "env2", "include", "filter", "exec_path", "monitor_path"})
 
     def test_a_function_defined_twice_reaches_if_either_definition_does(self):
         source = (

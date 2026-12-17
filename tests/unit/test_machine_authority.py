@@ -67,6 +67,34 @@ class TestMachineAuthority(unittest.TestCase):
         self.assertEqual(result["reads_failed"], [], "The reads must succeed, not just avoid the write branch (fix review).")
         self.assertEqual(result["changed_after_reads"], [], "A read with a write payload changes no file.")
 
+    def test_machines_cannot_write_a_repositorys_git_folder(self):
+        """Failed before #142: fs.save accepted vfs://alpha/.git/config from an MCP client, and git status then ran
+        the core.fsmonitor command it named."""
+        result = run_scenario("git_config")
+        self.assertEqual(result["changed"], [], f"No machine may change a repository's git folder: {result['replies']}")
+        self.assertFalse(result["fsmonitor_ran"])
+
+    def test_machines_cannot_plant_a_bare_repository_for_git_to_find(self):
+        """Failed before safe.bareRepository=explicit (#142, check 4): a bare repository written into alpha/sub, then
+        git.fetch_preview on alpha/sub, ran the uploadpack command its config named."""
+        result = run_scenario("bare_sub")
+        self.assertFalse(result["uploadpack_ran"], f"git ran a command from a planted repository: {result['fetch']}")
+        # Refused before git starts, whatever its version (safe.bareRepository needs git 2.38): alpha/sub isn't configured.
+        for answer in (result["fetch"], result["update"]):
+            self.assertIn("configured repo", answer)
+            self.assertNotIn("accepted", answer)
+        self.assertNotIn("raised", result["diff_outside_repos"])  # answered without git, not refused
+        self.assertIn('"head_content": ""', result["diff_outside_repos"])
+        for cap_id, answer in result["preview"].items():
+            with self.subTest(cap_id=cap_id):
+                self.assertIn("A configured repo is required", answer)
+
+    def test_machines_cannot_upload_into_a_repositorys_git_folder(self):
+        """Failed before #142's upload gate (check 4): fs.upload wrote straight to disk, outside akasa's gate."""
+        result = run_scenario("upload_git")
+        self.assertEqual(result["changed"], [], f"No machine may upload into a git folder: {result['answers']}")
+        self.assertTrue(result["ordinary_upload_landed"], "A person's ordinary upload still lands.")
+
     def test_machines_cannot_reach_human_only_actions(self):
         """Fails today: hooks.execute, system.reboot and system.workspaces.delete run for MCP and routine-origin
         calls (stubbed here, so nothing happens), and the security key routes don't exist."""

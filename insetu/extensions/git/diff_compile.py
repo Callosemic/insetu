@@ -22,7 +22,7 @@ def _batch_read_git_head_blobs(git_root: Path, lookup_paths: List[str]) -> Dict[
     stdin_payload = "".join(f"HEAD:{p}\n" for p in unique_paths).encode("utf-8")
     try:
         proc = execute_binary(
-            ["git", "--no-optional-locks", "cat-file", "--batch"],
+            ["git", "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "--no-optional-locks", "cat-file", "--batch"],
             cwd=str(git_root),
             input=stdin_payload,
             capture_output=True,

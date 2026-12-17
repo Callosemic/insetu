@@ -20,6 +20,9 @@ from insetu.core.sdk import SettingsManager, decrypt_secret, get_current_origin,
 CHILD_ENV_PURPOSES = ("shell", "tool", "repo_code")
 # insetu's own process-private variables; no child needs them. (akasa also strips AKASA_BOOT_TOKEN itself.)
 HOST_PRIVATE_ENV_VARS = frozenset({"AKASA_BOOT_TOKEN", "INSETU_BOOT_TOKEN", "INSETU_PANIC_DETAILS"})
+# Git settings every git a tool starts inherits (#142): no core.fsmonitor command from a repository's config, and no
+# bare repository git finds by itself (one a machine could plant in a plain folder). insetu's own git calls pass them as -c.
+TOOL_GIT_CONFIG = (("core.fsmonitor", "false"), ("safe.bareRepository", "explicit"))
 # Variable names that look like credentials. Stripped from processes that run repository code, unless allowed per repo.
 _SECRET_ENV_NAME_RE = re.compile(
     r"(?:^|_)(?:API_?KEY|ACCESS_?KEY|SECRET|SECRET_?KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY|CREDENTIALS?|AUTH)(?:$|_)",
@@ -138,7 +141,8 @@ def child_env(
 
     'shell' is the person's interactive terminal: their full environment, minus insetu's own variables.
     'tool' covers commands insetu or the person configured (git, release tooling, tailscale, hooks, CLIs);
-    it matches 'shell', because these tools legitimately need GH_TOKEN, TWINE_PASSWORD and similar.
+    it matches 'shell', because these tools legitimately need GH_TOKEN, TWINE_PASSWORD and similar, plus
+    TOOL_GIT_CONFIG for any git they run (#142).
     'repo_code' covers processes that run a repository's own code (preview servers, test runners) and also
     drops credential-like variables, except the names a person allowed for that repository (system setting
     'child_env_passthrough'). That prevents accidental leaks through debug pages, error reporters and logs;
@@ -150,9 +154,24 @@ def child_env(
     if purpose == "repo_code":
         allowed = get_child_env_passthrough(workspace_id, repo) if workspace_id and repo else set()
         env = {key: value for key, value in env.items() if key in allowed or not is_secret_env_name(key)}
+    if purpose == "tool":
+        _add_git_config(env, TOOL_GIT_CONFIG)
     for key, value in (extra or {}).items():
         env[str(key)] = str(value)
     return env
+
+
+def _add_git_config(env: Dict[str, str], settings) -> None:
+    """Appends settings to the GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n list git reads, after any
+    already given (a malformed count starts the list again)."""
+    try:
+        count = max(int(env.get("GIT_CONFIG_COUNT", "0")), 0)
+    except ValueError:
+        count = 0
+    for key, value in settings:
+        env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, value
+        count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
 
 class FetchRefused(Exception):
     """A URL was refused before or during the fetch: wrong scheme, a non-public address, or a body over the cap."""

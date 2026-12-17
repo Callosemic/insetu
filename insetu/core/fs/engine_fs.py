@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import TypedDict, Optional, List, Dict, Any, Tuple, Union
 import werkzeug.utils
 from flask import request, send_file
-from insetu.core.sdk import InSetuExtension, hooks, is_protected_vfs_target
+from insetu.core.sdk import InSetuExtension, authorize_vfs_write, hooks, is_protected_vfs_target
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
     get_repo_path,
+    get_sister_repos,
     execute_binary,
     compute_vfs_sha256 as _compute_sha256,
     record_vfs_ancestor as _record_ancestor,
@@ -334,11 +335,11 @@ def api_fs_git_diff(ctx):
     head_content = ""
     is_untracked = False
 
-    if repo_dir:
+    if repo_dir and repo_dir in get_sister_repos(workspace_id):  # a volume that isn't a configured repo has no git
         repo_path = get_repo_path(repo_dir, workspace_id)
         if repo_path and os.path.exists(repo_path):
             try:
-                res = execute_binary(['git', 'show', f'HEAD:{rel_path}'], capture_output=True, text=True, cwd=repo_path)
+                res = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'show', f'HEAD:{rel_path}'], capture_output=True, text=True, cwd=repo_path)
                 if res.returncode == 0:
                     head_content = res.stdout
                 else:
@@ -562,28 +563,30 @@ class FileUploadResponse(TypedDict):
     filepaths: List[str]
 @fs_bp.route('upload', methods=['POST'], request_schema=FileUploadRequest, response_schema=FileUploadResponse, docstring="[sync] Uploads multiple files via multipart/form-data to a specified directory.")
 def api_fs_upload(ctx):
-    """Native multipart/form-data uploader for robust binary handling."""
+    """Native multipart/form-data uploader that asks authorize_vfs_write for every destination before writing any."""
     workspace_id = ctx.workspace_id
     if 'file' not in request.files:
             return {"error": "No files provided"}, 400
     files = request.files.getlist('file')
     dest_dir = str(ctx.payload.get('dest_dir') or '').strip()
 
-    db_conn = ctx.get_db("workers")
-    uploaded_paths = []
-    mutations = []
+    planned = []  # (file, logical path, physical path), all checked before any is written
     for file in files:
             if file.filename == '':
                     continue
             filename = werkzeug.utils.secure_filename(file.filename)
             target_path = f"{dest_dir.rstrip('/')}/{filename}" if dest_dir else f"vfs://{filename}"
-
-            uri = InSetuURI(target_path)
-            filepath = str(uri)
-
+            filepath = str(InSetuURI(target_path))
             resolved_path = ctx.resolve_path(filepath)
-            if not resolved_path:
-                continue
+            if resolved_path:
+                planned.append((file, filepath, resolved_path))
+    # Uploads are written outside the VFS, so they ask the gate every VFS write passes (#142: no machine in .git/).
+    authorize_vfs_write(*(resolved for _f, _p, resolved in planned))
+
+    db_conn = ctx.get_db("workers")
+    uploaded_paths = []
+    mutations = []
+    for file, filepath, resolved_path in planned:
             is_new = not os.path.exists(resolved_path)
             os.makedirs(Path(resolved_path).parent, exist_ok=True)
 

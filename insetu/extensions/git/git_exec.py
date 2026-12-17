@@ -43,7 +43,7 @@ def execute_git(*args_tuple, **kwargs):
                 break
             frame = frame.f_back
     check = kwargs.pop('check', True)
-    cmd = ['git', '--no-optional-locks'] + args
+    cmd = ['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '--no-optional-locks'] + args
 
     target_str = str(target)
     if ctx:

@@ -600,7 +600,7 @@ insetu/
 │   │   ├── cartographer/           # Autonomous topology mapping and CODE_INDEX generation.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── cartographer.py     # [VFS Topology Mapper]
-│   │   │   │   ├── def extract_existing_comments(index_path, repo_path, vfs_content) # Pass 1: Extracts path-scoped and basename comments from VFS content, falling back to Git history only if empty.
+│   │   │   │   ├── def extract_existing_comments(index_path, repo_path, vfs_content) # [stale?] Pass 1: Extracts path-scoped and basename comments from VFS content, falling back to Git history only if empty.
 │   │   │   │   ├── def render_ascii_tree(node, comment_map, managed_dirs, prefix, ...) # Pass 2: Builds the new tree and injects the 3-tier waterfall comments and shallow AST symbol children.
 │   │   │   │   ├── class CartographerExtractPayload(TypedDict) # Request schema for AST symbol source slice extraction.
 │   │   │   │   ├── def api_cartographer_extract(ctx) # Slices and returns the exact AST source block for a target class, method, or function.
@@ -645,7 +645,7 @@ insetu/
 │   │   │   │   ├── class FileGitDiffResponse(TypedDict) # Response schema containing HEAD baseline and current working tree text for a file.
 │   │   │   │   ├── class FileProtectionResponse(TypedDict) # Whether a file is protected, with the message the editor shows.
 │   │   │   │   ├── def api_fs_protected(ctx) # Reports whether a file is a protected recovery file, so the editor shows its banner and skips autosave (S8).
-│   │   │   │   ├── def api_fs_git_diff(ctx) # Retrieves the Git HEAD baseline and current working tree text for a file.
+│   │   │   │   ├── def api_fs_git_diff(ctx) # [stale?] Retrieves the Git HEAD baseline and current working tree text for a file.
 │   │   │   │   ├── class FileSearchPayload(TypedDict) # Request schema for full-text workspace search queries.
 │   │   │   │   ├── def api_fs_search(ctx) # Searches workspace files matching a text query and returns line snippets.
 │   │   │   │   ├── class FileMovePayload(TypedDict) # Request schema naming source and destination URIs for a VFS move/rename.
@@ -658,7 +658,7 @@ insetu/
 │   │   │   │   ├── def api_fs_bulk(ctx) # Executes an atomic multi-item VFS move, archive, or delete batch off-thread.
 │   │   │   │   ├── class FileUploadRequest(TypedDict) # Multipart upload schema for binary files into a target VFS directory.
 │   │   │   │   ├── class FileUploadResponse(TypedDict) # Response schema returning the saved canonical URI of an uploaded file.
-│   │   │   │   ├── def api_fs_upload(ctx) # Native multipart/form-data uploader for robust binary handling.
+│   │   │   │   ├── def api_fs_upload(ctx) # Native multipart/form-data uploader that asks authorize_vfs_write for every destination before writing any.
 │   │   │   │   ├── class FileSavePayload(TypedDict) # Request schema for VFS file writes with optional OCC base_hash.
 │   │   │   │   └── def api_fs_save(ctx) # Universal save-back endpoint with 3-way OCC merge and explicit path routing guardrails.
 │   │   │   ├── fs.js               # [Virtual File System Modals & UI]
@@ -1247,7 +1247,7 @@ insetu/
 │   │   │       ├── def init_topology_on_boot(workspace_id, **kwargs) # Topology owns the boot sequence.
 │   │   │       ├── def matches_gitignore_patterns(rel_path, patterns) # Evaluates a relative POSIX path against a list of .gitignore-style patterns.
 │   │   │       ├── def is_file_tracked_by_sieve(rel_path, config, live_cfg, repo_dir) # Single Source of Truth (SSOT) Hierarchical VFS Sieve.
-│   │   │       ├── def get_valid_workspace_files(repo_path, config, workspace_id) # Walks a physical repository directory and returns all files passing the Hierarchical VFS Sieve.
+│   │   │       ├── def get_valid_workspace_files(repo_path, config, workspace_id) # [stale?] Walks a physical repository directory and returns all files passing the Hierarchical VFS Sieve.
 │   │   │       ├── def resolve_file_bucket(filepath, sub_buckets, repo_dir) # Maps a repo-relative filepath to its matching sub-bucket, _dropped sentinel, or Bucket 0 (main).
 │   │   │       ├── def resolve_owning_workspaces(event_name, **kwargs) # Domain-aware spatial router for OS lifecycle events.
 │   │   │       ├── class VerifyPlanTargetsPayload(TypedDict) # Request schema for verifying plan file targets against the workspace VFS.
@@ -1293,7 +1293,8 @@ insetu/
 │   │       ├── def reconcile_and_vacuum_domain(ctx, domain_uri_prefix, manifest_deltas, domain_dir, ...) # Make-Before-Break Domain Reconciler: 1.
 │   │       ├── def get_flattened_buckets(workspace_id, target_configs) # Backend SSOT helper for resolving flattened sub-buckets with defensive null-safety.
 │   │       ├── def get_available_contexts(workspace_id, exclusion_flags, exclude_types, include_types) # Gathers eligible context files based on topology declarations and repository exclusion rules.
-│   │       ├── def get_repo_path(repo_dir, workspace_id) # SSOT for resolving a repository's physical override or logical path.
+│   │       ├── class UnknownRepository(ValueError) # A name that isn't a configured repository (#142: no path under the workspace may pass for one).
+│   │       ├── def get_repo_path(repo_dir, workspace_id) # SSOT for a configured repository's folder: its physical override, else its VFS path. Other names raise.
 │   │       ├── def get_sister_repos(workspace_id) # Retrieves a list of all defined target repository directories for the workspace.
 │   │       ├── def resolve_logical_path(path, workspace_id) # Maps logical URI paths to their physical filesystem paths using the workspace configuration.
 │   │       ├── def hook_expand_selection(items, workspace_id, gather_only, **kwargs) # Expands workspace items or directory paths into a unique list of resolved file URIs.
@@ -1444,23 +1445,24 @@ insetu/
 │   │   │   │   ├── def api_git_compile_diffs(ctx) # Evaluates and compiles fresh ctx://diffs/*_diffs.txt artifacts across dirty or targeted repositories.
 │   │   │   │   ├── def api_git_list_dirty_diff_buckets(ctx) # Lists all active ctx://diffs/*_diffs.txt artifacts and their corresponding repositories.
 │   │   │   │   ├── class GitRepoPayload(TypedDict) # Payload identifying a specific Git repository by its directory path.
-│   │   │   │   ├── def api_git_changelogs(ctx) # Queries the rapid SQLite tracking index to populate recent commit suggestions.
+│   │   │   │   ├── def api_git_changelogs(ctx) # [stale?] Queries the rapid SQLite tracking index to populate recent commit suggestions.
 │   │   │   │   ├── class GitPushPayload(TypedDict) # Payload for initiating a Git push command for a repository with a message and diff context.
-│   │   │   │   ├── def api_git_push(ctx) # Commits and pushes staged changes to the remote repository.
+│   │   │   │   ├── def api_git_push(ctx) # [stale?] Commits and pushes staged changes to the remote repository.
 │   │   │   │   ├── def provide_available_diffs(ctx, workspace_id, **kwargs) # Soft-dependency provider: Supplies expected diffs to the Gather/Flow UI dropdowns.
 │   │   │   │   ├── def repo_git_status(repo_path) # [stale?] One repository's working-tree status and branch identity, read from local state only (no network).
 │   │   │   │   ├── def api_git_status(ctx) # [stale?] Retrieves the Git working tree status, active branches, and conflict state for all tracked repositories.
 │   │   │   │   ├── class GitResolveStatePayload(TypedDict) # Payload defining a resolution action for a specific Git repository state.
-│   │   │   │   ├── def api_git_resolve_state(ctx) # Continues or aborts an active rebase/merge state.
+│   │   │   │   ├── def api_git_resolve_state(ctx) # [stale?] Continues or aborts an active rebase/merge state.
 │   │   │   │   ├── class GitInitPayload(TypedDict) # Payload for initializing a Git repository at a specific path and branch.
-│   │   │   │   ├── def api_git_init(ctx) # Initializes a new Git repository locally on a specified branch.
-│   │   │   │   ├── def api_git_fetch_preview(ctx) # Fetches the remote repository and previews incoming commits and changes without pulling.
+│   │   │   │   ├── def api_git_init(ctx) # [stale?] Initializes a new Git repository locally on a specified branch.
+│   │   │   │   ├── def api_git_fetch_preview(ctx) # [stale?] Fetches the remote repository and previews incoming commits and changes without pulling.
 │   │   │   │   ├── class GitPullPayload(TypedDict) # Payload defining the repository and strategy for performing a Git pull operation.
-│   │   │   │   ├── def api_git_pull(ctx) # Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only).
+│   │   │   │   ├── def api_git_pull(ctx) # [stale?] Pulls incoming changes from the remote repository using the specified strategy (rebase, merge, ff_only).
 │   │   │   │   ├── class GitRemoteAddPayload(TypedDict) # [stale?] Payload for adding a remote URL to a Git repository with optional resolution settings.
 │   │   │   │   ├── def api_git_remote_add(ctx) # [stale?] Connects a local repository to a remote Git URL and pushes.
 │   │   │   │   ├── class GitCheckoutPayload(TypedDict) # Payload for checking out a specific branch in a Git repository.
-│   │   │   │   ├── def api_git_checkout(ctx) # Checks out an existing branch or creates a new one.
+│   │   │   │   ├── def api_git_checkout(ctx) # [stale?] Checks out an existing branch or creates a new one.
+│   │   │   │   ├── def configured_repo(ctx, repo) # `repo` when it names one of the workspace's configured repositories, else None (#142: no other path is a repo).
 │   │   │   │   ├── class GitTrackDefaultPayload(TypedDict) # [comment required]
 │   │   │   │   ├── def api_git_track_default(ctx) # [stale?] Renames the current branch to the remote's default branch (or a named one) and tracks it, keeping local commits.
 │   │   │   │   ├── class GitDeleteStalePayload(TypedDict) # [comment required]
@@ -1485,7 +1487,7 @@ insetu/
 │   │   │   ├── git_exec.py         # Running git for the git extension: the headless environment, execute_git, the runner branch_identity takes, and explain_git_failure.
 │   │   │   │   ├── def get_headless_git_env() # Returns the 'tool' child environment with non-interactive SSH settings for git (S3).
 │   │   │   │   ├── def explain_git_failure(e) # What a failed git call said, as text, with the fix for the failures people hit most (auth, a dead remote).
-│   │   │   │   ├── def execute_git(**kwargs) # Universal Git command wrapper supporting both logical volumes and physical paths.
+│   │   │   │   ├── def execute_git(**kwargs) # [stale?] Universal Git command wrapper supporting both logical volumes and physical paths.
 │   │   │   │   └── def git_runner(repo_path) # Binds execute_git to one repository in the runner shape branch_identity takes.
 │   │   │   ├── git_push_view.js    # The Git extension's Commit & Push window (git:push).
 │   │   │   │   ├── function Git()  # Accessor returning window.inSetu.stores.Git without creating a circular import with ext_git.js.
@@ -1555,13 +1557,13 @@ insetu/
 │   │   │   │   ├── class PreviewRepoTargetPayload(TypedDict) # Payload structure identifying a target repository for preview operations.
 │   │   │   │   ├── class PreviewOpenLanPayload(TypedDict) # Request schema for opening a repository's server to the LAN for 'run', '15m', '1h' or '8h' (S2).
 │   │   │   │   ├── class PreviewApproveCommandPayload(TypedDict) # Request schema for a person approving one exact custom preview command for a repository (P5).
-│   │   │   │   ├── def api_preview_status(ctx) # Passively inspects server status, sticky ports, and detected modes across all workspace repositories.
+│   │   │   │   ├── def api_preview_status(ctx) # [stale?] Passively inspects server status, sticky ports, and detected modes across all workspace repositories.
 │   │   │   │   ├── def api_preview_start(ctx) # Starts or restarts a repository's server on loopback; answers 403 needs_approval for an unapproved custom command (S2).
 │   │   │   │   ├── def api_preview_open_lan(ctx) # Restarts a repository's server on 0.0.0.0 under a LAN lease a person grants.
 │   │   │   │   ├── def api_preview_close_lan(ctx) # Ends a repository's LAN lease early: revokes it and restarts the server on loopback.
 │   │   │   │   ├── def api_preview_approve_command(ctx) # Records a person's approval of one exact custom preview command for a repository.
-│   │   │   │   ├── def api_preview_stop(ctx) # Terminates a running development server process group for a target repository.
-│   │   │   │   └── def api_preview_logs(ctx) # Returns buffered stdout/stderr lines for a repository's managed preview server.
+│   │   │   │   ├── def api_preview_stop(ctx) # [stale?] Terminates a running development server process group for a target repository.
+│   │   │   │   └── def api_preview_logs(ctx) # [stale?] Returns buffered stdout/stderr lines for a repository's managed preview server.
 │   │   │   ├── ext_preview.js      # Live iframe preview surface, server toolbar, and output log drawer.
 │   │   │   │   ├── class InSetuExtPreview # UI component managing preview server status, logs, and auto-reload triggers based on VFS mutations.
 │   │   │   │   └── function openInPreview(data, isDir = false) # Utility to focus the preview slot in the layout and trigger an open-file event.
@@ -1676,23 +1678,23 @@ insetu/
 │   │       ├── engine_update.py    # Python-semantic-release orchestration.
 │   │       │   ├── class UpdateRepoPayload(TypedDict) # Payload identifying a target repository for update orchestration.
 │   │       │   ├── class UpdatePreviewBumpPayload(TypedDict) # Schema for requesting a version bump preview, optionally specifying prerelease status.
-│   │       │   ├── def api_update_preview_first_release(ctx) # Evaluates a dry-run of an initial semantic release and PyPI distribution.
-│   │       │   ├── def api_update_preview_bump(ctx) # Evaluates a dry-run semantic version bump based on commit logs.
-│   │       │   ├── def api_update_bump(ctx) # Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag.
-│   │       │   ├── def api_update_preview_publish(ctx) # Evaluates a dry-run distribution publish sequence.
-│   │       │   ├── def api_update_first_release(ctx) # Builds and distributes the initial baseline release and pushes Git tags.
-│   │       │   ├── def api_update_publish(ctx) # Distributes the compiled package to configured registries (e.g.
+│   │       │   ├── def api_update_preview_first_release(ctx) # [stale?] Evaluates a dry-run of an initial semantic release and PyPI distribution.
+│   │       │   ├── def api_update_preview_bump(ctx) # [stale?] Evaluates a dry-run semantic version bump based on commit logs.
+│   │       │   ├── def api_update_bump(ctx) # [stale?] Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag.
+│   │       │   ├── def api_update_preview_publish(ctx) # [stale?] Evaluates a dry-run distribution publish sequence.
+│   │       │   ├── def api_update_first_release(ctx) # [stale?] Builds and distributes the initial baseline release and pushes Git tags.
+│   │       │   ├── def api_update_publish(ctx) # [stale?] Distributes the compiled package to configured registries (e.g.
 │   │       │   ├── class UpdateTomlPayload(TypedDict) # Configuration schema for updating repository release settings in pyproject.toml.
-│   │       │   ├── def api_update_toml_config(ctx) # Updates semantic release configuration natively in pyproject.toml.
+│   │       │   ├── def api_update_toml_config(ctx) # [stale?] Updates semantic release configuration natively in pyproject.toml.
 │   │       │   ├── class UpdateManualBuildPayload(TypedDict) # Payload requiring a specific build command for manual repository releases.
-│   │       │   ├── def api_update_manual_build(ctx) # Executes a manual packaging build via the configured build command.
-│   │       │   ├── def api_update_status(ctx) # Retrieves the current semantic versioning and build status of a repository.
+│   │       │   ├── def api_update_manual_build(ctx) # [stale?] Executes a manual packaging build via the configured build command.
+│   │       │   ├── def api_update_status(ctx) # [stale?] Retrieves the current semantic versioning and build status of a repository.
 │   │       │   ├── class UpdateForceVersionPayload(TypedDict) # Schema for overriding the version string of a repository.
-│   │       │   ├── def api_update_force_version(ctx) # Forces an explicit version bump and Git tag.
+│   │       │   ├── def api_update_force_version(ctx) # [stale?] Forces an explicit version bump and Git tag.
 │   │       │   ├── class UpdateInitPayload(TypedDict) # Payload for initializing a repository's release version tracking.
-│   │       │   ├── def api_update_create_dummy_toml(ctx) # Creates a basic pyproject.toml to establish semantic versioning baseline.
+│   │       │   ├── def api_update_create_dummy_toml(ctx) # [stale?] Creates a basic pyproject.toml to establish semantic versioning baseline.
 │   │       │   ├── def api_update_eligible_repos(ctx) # Returns a mapping of repositories eligible for semantic updates based on the presence of a pyproject.toml file.
-│   │       │   └── def api_update_scaffold(ctx) # Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger.
+│   │       │   └── def api_update_scaffold(ctx) # [stale?] Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger.
 │   │       ├── ext_update.js       # Release preview and publish UI.
 │   │       │   └── class InSetuExtUpdate # [stale?] Manages the UI for release previews, package configuration, and repository version publishing status.
 │   │       └── vendor.json         # Map of core third-party UI dependencies (Lit, CodeMirror).
@@ -1836,6 +1838,9 @@ insetu/
         │   ├── def scenario_former_baseline() # Verifies that all capabilities in the legacy baseline are correctly registered and handled.
         │   ├── def scenario_unlisted() # Probes system behavior for capabilities not explicitly listed in the MCP tool manifest.
         │   ├── def scenario_configuration() # Tests how system configurations respond to manipulation attempts via MCP and routine channels.
+        │   ├── def scenario_git_config() # #142: an MCP client could save .git/config with core.fsmonitor set, and git status then ran it.
+        │   ├── def scenario_bare_sub() # [stale?] #142 (Opus, check 4): a machine writes a bare repository's files into a subfolder (none is named .git) and asks git to fetch there; git foun...
+        │   ├── def scenario_upload_git() # #142 (Fable, check 4): fs.upload wrote files straight to disk, outside akasa's gate, so a machine could put one in a repository's .git/.
         │   ├── def scenario_human_only() # Verifies that human-only capabilities cannot be invoked by machine or routine actors.
         │   ├── def scenario_mcp_methods() # Tests MCP request dispatch and prompt rendering across different communication transport modes.
         │   ├── def scenario_watchdog() # Tests the system watchdog's response and configuration access after filesystem mutations.
@@ -1913,6 +1918,8 @@ insetu/
         ├── test_config_cascade.py  # Unit tests for the 3-tier configuration cascade, secret encryption, and lazy migration.
         │   ├── class TestConfigurationCascade(unittest.TestCase) # Tests the 3-tier configuration hierarchy, secret management, and lazy migration logic.
         │   └── class TestPublicLoadKeepsTheLegacyPort(unittest.TestCase) # Verifies public-origin config loads preserve config.json's legacy port when migration is skipped.
+        ├── test_configured_repos_only.py # #142: only configured repositories resolve.
+        │   └── class TestOnlyConfiguredRepositoriesResolve(unittest.TestCase) # get_repo_path resolves only configured repositories and raises UnknownRepository for any other name.
         ├── test_context_part_packing.py # Tests that a context block too large for one part is split across consecutive parts nothing else interrupts, within the byte limit.
         │   └── class TestContextPartPacking(unittest.TestCase) # Split blocks read back whole from consecutive parts, within the byte limit.
         ├── test_dag_fault_quarantine.py # Behavioral unit tests verifying Two-Tier DAG-Aware Fault Quarantine across Tier 2 Core modules and Tier 3 extensions.
@@ -1928,7 +1935,7 @@ insetu/
         │   └── class TestEditorVendorize(unittest.TestCase) # Bundled and local descriptors resolve; local entries cannot shadow bundled ids; unknown packs are not downloaded; invalid names are refused.
         ├── test_exec_route_exposure.py # Tests that command-running routes are hidden from MCP and banned in routines, that the exec-route fitness rule holds and finds a route throu...
         │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # MCP neither lists nor calls a route that runs a command, and routines cannot use it.
-        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # EXEC_ROUTE_RISK_MANDATE holds on the tree and catches workers, git subcommands, unsafe -c options, aliased sinks, and nested/stacked routes.
+        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # [stale?] EXEC_ROUTE_RISK_MANDATE holds on the tree and catches workers, git subcommands, unsafe -c options, aliased sinks, and nested/stacked routes.
         │   ├── class TestExecRouteRuleAcrossModules(unittest.TestCase) # #129: a route that reaches a command through a function in another module is found.
         │   ├── class TestCronicCrontab(unittest.TestCase) # No schedule or path can add a crontab line or a command of its own.
         │   ├── class TestCronicApproval(unittest.TestCase) # A job runs only with the script content a person approved, and cron itself refuses a script edited afterwards.
@@ -1964,6 +1971,10 @@ insetu/
         │   └── class TestStatusReportsIdentity(RepoCase) # The status route carries the identity, and a gone upstream is not shown as in sync.
         ├── test_git_diff_sieve.py  # New: the anchored vendor pattern, name rules at any depth, extensions, exceptions and force-includes apply to diffs as they do to topology.
         │   └── class TestDiffsFollowTheSieve(unittest.TestCase) # Anchored ignore patterns, exceptions, force-includes and extensions apply to diffs exactly as to topology.
+        ├── test_git_fsmonitor_off.py # #142: every git command line sets core.fsmonitor=false, and a hostile .git/config runs nothing.
+        │   ├── class TestEveryGitCallTurnsFsmonitorOff(unittest.TestCase) # Every git command line in insetu starts with the safe prefix, and no git shell strings appear.
+        │   ├── class TestToolEnvironmentCarriesTheGitSettings(unittest.TestCase) # child_env("tool") appends the two git settings after any already given; a person's shell gets none.
+        │   └── class TestFsmonitorDoesNotRun(unittest.TestCase) # With a hostile .git/config, insetu's git runner and topology's listing run nothing; a planted bare repository is refused.
         ├── test_import_order.py    # Ensures every core entry point imports first in a fresh interpreter (sdk/utils_core cycle).
         │   └── class TestImportOrder(unittest.TestCase) # Every core entry point must import cleanly as the FIRST insetu import of a fresh interpreter (sdk <-> utils_core cycle).
         ├── test_js_behavioral_units.py # Behavioral unit tests executing real frontend ES modules (insetu_sdk.js, ui_file_tree.js, fs.js, bridge.js) in Node via js_loader.mjs withou...
@@ -1983,7 +1994,7 @@ insetu/
         │   └── class TestLlmPoolPrecedence(unittest.TestCase) # [stale?] Routing precedence: saved pool/profiles, then explicitly saved legacy settings, then the schema's default pool.
         ├── test_machine_authority.py # What machines may do, against the real app: no route returns a secret, MCP exposure and the routine ban agree, hidden capabilities aren't ca...
         │   ├── def run_scenario(name, timeout) # Executes a named authority scenario in a subprocess and parses the returned JSON result.
-        │   ├── class TestMachineAuthority(unittest.TestCase) # Tests security boundaries, MCP exposure, and origin constraints for machines and internal operations.
+        │   ├── class TestMachineAuthority(unittest.TestCase) # [stale?] Tests security boundaries, MCP exposure, and origin constraints for machines and internal operations.
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
         │   └── class TestMacroEscapes(unittest.TestCase) # The namespaced transport macro always expands, even in files that document it, and both bridges agree.

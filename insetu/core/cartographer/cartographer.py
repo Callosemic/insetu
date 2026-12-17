@@ -208,7 +208,7 @@ def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
     if repo_path and (not live_comments or "[comment required]" in (raw_index or "")):
         try:
             rel_index = Path(index_path).resolve().relative_to(Path(repo_path).resolve()).as_posix()
-            res = execute_binary(['git', 'show', f'HEAD:{rel_index}'], capture_output=True, text=True, cwd=repo_path)
+            res = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'show', f'HEAD:{rel_index}'], capture_output=True, text=True, cwd=repo_path)
             if res.returncode == 0:
                 git_comments = parse_text_for_comments(res.stdout)
         except Exception:

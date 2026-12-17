@@ -840,6 +840,7 @@ def _approval_required_response(err: PreviewApprovalRequired):
 def api_preview_status(ctx):
     """Passively inspects server status, sticky ports, and detected modes across all workspace repositories."""
     req_repo = str(ctx.payload.get('repo') or '').strip()
+    if req_repo and req_repo not in get_sister_repos(ctx.workspace_id): return {"error": "A configured repo is required"}, 400
     repos = [req_repo] if req_repo else get_sister_repos(ctx.workspace_id)
     servers = {}
     for r_dir in repos:
@@ -914,8 +915,7 @@ def api_preview_stop(ctx):
     """Terminates a running development server process group for a target repository."""
     data = ctx.payload or {}
     repo_dir = str(data.get("repo") or "").strip()
-    if not repo_dir:
-        return {"error": "Repository name ('repo') is required."}, 400
+    if repo_dir not in get_sister_repos(ctx.workspace_id): return {"error": "A configured repo is required"}, 400
     snapshot = stop_repo_server(ctx, repo_dir)
     return {"status": "success", "server": snapshot}
 
@@ -924,8 +924,8 @@ def api_preview_stop(ctx):
 def api_preview_logs(ctx):
     """Returns buffered stdout/stderr lines for a repository's managed preview server."""
     repo_dir = str(ctx.payload.get("repo") or "").strip()
-    if not repo_dir:
-        return {"error": "Repository parameter ('repo') is required."}, 400
+    if repo_dir not in get_sister_repos(ctx.workspace_id):
+        return {"error": "A configured repo is required"}, 400
     snapshot = _get_repo_status_snapshot(ctx, repo_dir)
     key = (ctx.workspace_id, repo_dir)
     with _REGISTRY_LOCK:
