@@ -7,6 +7,7 @@
 #   scripts/release_check.sh ../akasa        # check another repository (akasa, sutram)
 #   scripts/release_check.sh --local-akasa   # insetu against ../akasa as checked out, not the pinned release
 #   PYTHONS="3.12" scripts/release_check.sh  # override the version list
+#   scripts/release_check.sh --junitxml OUT  # also write the results as JUnit (the Tests tab's release profile)
 #
 # Needs uv (https://docs.astral.sh/uv/); uv fetches any Python version that is missing.
 # Environments are cached under ~/.cache/callosemic-release-check, so later runs are quick.
@@ -16,14 +17,22 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 insetu_root="$(cd "$script_dir/.." && pwd)"
 repo="$insetu_root"
 local_akasa=0
-for arg in "$@"; do
-    case "$arg" in
+junit_out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
         --local-akasa) local_akasa=1 ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
-        *) repo="$(cd "$arg" && pwd)" ;;
+        --junitxml)
+            [ $# -ge 2 ] || { echo "release_check: --junitxml needs a path." >&2; exit 2; }
+            junit_out="$2"; shift ;;
+        --junitxml=*) junit_out="${1#--junitxml=}" ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        *) repo="$(cd "$1" && pwd)" ;;
     esac
+    shift
 done
 name="$(basename "$repo")"
+# The check tests what the repository's own pins install, never a package the caller's PYTHONPATH happens to point at.
+unset PYTHONPATH
 
 if ! command -v uv >/dev/null 2>&1; then
     echo "release_check: uv is not installed (https://docs.astral.sh/uv/)." >&2
@@ -46,31 +55,83 @@ extras=""
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/callosemic-release-check"
 mkdir -p "$cache_root"
 
+# One check per repository at a time: runs share the cached environments, so a second one would install over the
+# first's packages. A lock left by a run that was killed is taken over.
+lock="$cache_root/$name.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+    holder="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "release_check: another check of $name is running (pid $holder)." >&2
+        exit 2
+    fi
+fi
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+# With --junitxml, each suite's log is kept beside the JUnit file (the next run would overwrite the cached copy), the
+# suites' output also goes to this script's own output so a live log shows progress, and the JUnit is rewritten after
+# every step, so a run that is stopped or times out still reports what finished.
+results_dir=""
+[ -n "$junit_out" ] && mkdir -p "$(dirname "$junit_out")" && results_dir="$(cd "$(dirname "$junit_out")" && pwd)"
+
 declare -a summary=()
+declare -a junit_entries=()
 failed=0
+
+record() {  # record <python> <step> <ok|fail> <log>
+    local kept="$4"
+    if [ -n "$results_dir" ]; then
+        kept="$results_dir/release_check-$name-py$1-$2.log"
+        cp "$4" "$kept" 2>/dev/null || kept="$4"
+    fi
+    if [ "$3" = ok ]; then
+        summary+=("ok    $name  py$1  $2")
+    else
+        summary+=("FAIL  $name  py$1  $2   (log: $kept)")
+        failed=1
+    fi
+    junit_entries+=("$1:$2:$3:$kept")
+    if [ -n "$junit_out" ]; then
+        python3 "$script_dir/release_check_junit.py" "$junit_out" "$name" "${junit_entries[@]}"
+    fi
+}
+
+run_logged() {  # run_logged <log> <command...>: output to the log, and also to this script's output with --junitxml
+    local log="$1"; shift
+    if [ -n "$junit_out" ]; then
+        "$@" 2>&1 | tee "$log"
+    else
+        "$@" >"$log" 2>&1
+    fi
+}
+
 for py in $PYTHONS; do
     venv="$cache_root/$name-py$py"
+    mkdir -p "$cache_root/logs"
+    setup_log="$cache_root/logs/$name-py$py-setup.log"
     echo
     echo "=== $name · Python $py ==="
-    uv venv --quiet --allow-existing --python "$py" "$venv"
-    # shellcheck disable=SC1091
-    source "$venv/bin/activate"
-    uv pip install --quiet -e "$repo$extras"
-    if [ "$local_akasa" = 1 ] && [ "$name" = "insetu" ]; then
-        uv pip install --quiet --no-deps -e "$insetu_root/../akasa"
+    # A version that cannot be set up is reported as its own failure, and the other versions still run.
+    if ! run_logged "$setup_log" bash -c '
+        set -euo pipefail
+        uv venv --quiet --allow-existing --python "$1" "$2"
+        VIRTUAL_ENV="$2" uv pip install --quiet --python "$2/bin/python" -e "$3"
+        if [ "$4" = 1 ]; then VIRTUAL_ENV="$2" uv pip install --quiet --python "$2/bin/python" --no-deps -e "$5"; fi
+    ' _ "$py" "$venv" "$repo$extras" "$([ "$local_akasa" = 1 ] && [ "$name" = insetu ] && echo 1 || echo 0)" "$insetu_root/../akasa"; then
+        record "$py" setup fail "$setup_log"
+        continue
     fi
     for suite in run_unit_tests fitness_functions; do
         suite_args=""
         [ "$suite" = run_unit_tests ] && [ "$name" = insetu ] && suite_args="--no-fitness"
         # shellcheck disable=SC2086
-        if (cd "$repo" && python "tests/$suite.py" $suite_args >"$venv/last_$suite.log" 2>&1); then
-            summary+=("ok    $name  py$py  $suite")
+        # shellcheck disable=SC1091
+        if (cd "$repo" && source "$venv/bin/activate" && run_logged "$venv/last_$suite.log" python "tests/$suite.py" $suite_args); then
+            record "$py" "$suite" ok "$venv/last_$suite.log"
         else
-            summary+=("FAIL  $name  py$py  $suite   (log: $venv/last_$suite.log)")
-            failed=1
+            record "$py" "$suite" fail "$venv/last_$suite.log"
         fi
     done
-    deactivate
 done
 
 echo

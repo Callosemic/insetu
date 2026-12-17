@@ -1187,30 +1187,33 @@ insetu/
 │   │   │   │   ├── class ApprovePayload(TypedDict) # Request schema for a person approving a repository test command template.
 │   │   │   │   ├── class RunIdPayload(TypedDict) # Request schema naming a single test run_id for stop or pin actions.
 │   │   │   │   ├── class PinPayload(RunIdPayload) # Request schema for explicit boolean pinning/unpinning of a test run.
-│   │   │   │   ├── def api_testing_run(ctx) # Starts a new test run or resumes an existing one, validating patches or configurations.
+│   │   │   │   ├── def api_testing_run(ctx) # Starts a new test run, or a requested run by id, for the repositories it names (human origins only).
 │   │   │   │   ├── def api_testing_request(ctx) # Creates a test run record for later execution by agents, routines, or MCP, without immediate process start.
 │   │   │   │   ├── def api_testing_approve(ctx) # Records a person's approval of a repository test command template and protects its entry script.
+│   │   │   │   ├── def api_testing_commands(ctx) # Lists a repository's declared test commands (its testing profiles) and whether each is approved.
 │   │   │   │   ├── def api_testing_stop(ctx) # Stops a running test job and kills its process tree (human origins only).
 │   │   │   │   ├── def api_testing_runs(ctx) # Lists test run records with hydrated status and metadata, filtering by repository and session.
 │   │   │   │   ├── def api_testing_run_detail(ctx, run_id) # Returns hydrated detail for a single test run.
 │   │   │   │   ├── def api_testing_run_log(ctx, run_id) # Streams a test run's output log as a byte range.
 │   │   │   │   ├── def api_testing_pin(ctx) # Pins or unpins a test run, moving artifacts to the persistent ctx://test_runs/ namespace.
-│   │   │   │   ├── def api_testing_compare(ctx) # Compares a test run against its pinned, explicit, or last full working_tree baseline.
+│   │   │   │   ├── def api_testing_compare(ctx) # Compares a test run against an explicit baseline, else the pinned or last full working_tree run of the same profile.
 │   │   │   │   └── def api_testing_run_text(ctx, run_id) # Returns the copy-ready text summary for a test run.
 │   │   │   ├── run_ledger.py       # Single SQL writer and reader for test_runs in testing.db with unpinned run retention sweeping.
 │   │   │   │   ├── def insert_run_record(ctx, record) # Inserts a new test_runs row into testing.db.
 │   │   │   │   ├── def update_run_record(ctx, run_id, fields) # Updates allowed columns on a test_runs row in testing.db.
 │   │   │   │   ├── def get_run_record(ctx, run_id) # Reads a single test_runs row by run_id.
 │   │   │   │   ├── def delete_run_records(ctx, run_ids) # Deletes test_runs rows by run_id (used for rollback on failed grouped testing.request creation).
-│   │   │   │   ├── def list_run_records(ctx, repo, limit, session_id, ...) # Lists test_runs rows ordered by creation or finish time, filtering by repository, session, or recency.
-│   │   │   │   └── def sweep_old_unpinned_runs(ctx, repo, keep) # Keeps the newest finished unpinned runs per repo and deletes ctx://test_runs/ copies before dropping rows.
+│   │   │   │   ├── def list_run_records(ctx, repo, limit, session_id, ...) # Lists test_runs rows ordered by creation or finish time, filtering by repository, command, session, or recency.
+│   │   │   │   └── def sweep_old_unpinned_runs(ctx, repo, keep) # Keeps the newest finished unpinned runs per repo and command and deletes ctx://test_runs/ copies before dropping rows.
 │   │   │   ├── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
 │   │   │   │   ├── def read_bounded_via_gate(path, workspace_id, max_total_bytes) # Reads a file in chunks via read_file_range, returning content and a truncation status if over the limit.
 │   │   │   │   ├── def read_tail_via_gate(path, workspace_id, tail_bytes) # Reads the final bytes of a file via read_file_range.
 │   │   │   │   ├── def register_attested_test_scripts(workspace_id) # Re-registers approved test command entry scripts as protected VFS targets on boot.
 │   │   │   │   ├── def extract_patch_repos(patch_text, sister_repos) # D2: Extracts target repositories from patch FILE headers, refusing ctx://-only or non-sister repos.
-│   │   │   │   ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations.
-│   │   │   │   ├── def validate_command_timeout(raw_timeout) # D2: timeout must be a positive integer, capped at 600s.
+│   │   │   │   ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations, marking which tier each came from.
+│   │   │   │   ├── def describe_repo_test_commands(ctx, repo) # The repository's declared commands as the Tests tab's picker shows them: approved, takes a selection, local tier.
+│   │   │   │   ├── def resolve_requested_repos(data, target, patch_text, sister) # Which repositories a run or request names: repos, repo, a patch's FILE headers, or the first sister repository.
+│   │   │   │   ├── def validate_command_timeout(raw_timeout) # D2: timeout must be a positive integer, capped at MAX_RUN_TIMEOUT_SECONDS (an hour).
 │   │   │   │   ├── def suggest_test_command(ctx, repo) # Suggests a default command template for an undeclared repo without approving or running it.
 │   │   │   │   ├── def extract_entry_script_from_template(template, repo_root) # Returns the relative entry script path if a template invokes a local script (tokens[0], script arg, or python -m).
 │   │   │   │   ├── def validate_selection(ctx, repo, selection) # Validates {tests} selection items against strict confinement, pytest test-file patterns, and known-id rules.
@@ -1218,9 +1221,9 @@ insetu/
 │   │   │   │   ├── def compare_runs(baseline_result, current_result) # Compares current run against baseline (newly_failing, fixed, still_failing, added, removed).
 │   │   │   │   ├── def mark_expected_failures(current_result, expected_failures) # Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly.
 │   │   │   │   ├── def render_run_text(run_record, comparison) # Renders a copy-ready text summary for a model: every failure, each message trimmed to its first lines.
-│   │   │   │   └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy.
+│   │   │   │   └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy that outlives the longest run.
 │   │   │   ├── testing.js          # Tests tab component (<insetu-core-testing>) and declarative 'testing' ExtensionRegistry registration.
-│   │   │   │   └── class InSetuCoreTesting # Tests tab view with repo/pinned/partial filters, approval prompt, baseline comparison, and offset log viewer.
+│   │   │   │   └── class InSetuCoreTesting # Tests tab view with repo/pinned/partial filters, a profile picker, approval prompt, and the selected run's comparison and log opened in place of its card.
 │   │   │   ├── testing_card.js     # Declarative test_run entity actions, <insetu-test-run-card>, <insetu-testing-session-runs>, and <insetu-testing-bridge-runs> components.
 │   │   │   │   ├── class InSetuTestRunCard # Polymorphic test_run card with surface-filtered actions, status marks, and shared live polling.
 │   │   │   │   ├── class InSetuTestingSessionRuns # Inline session test run card list mounted in Agent Chat.
@@ -1740,7 +1743,10 @@ insetu/
 │   │   ├── languages.src.json      # Source manifest for built-in, Layer 1 Lezer, and Layer 2 stream editor languages.
 │   │   ├── package-lock.json       # Pinned npm dependency lockfile for reproducible builds.
 │   │   └── package.json            # Pinned npm package manifest for insetu-codemirror-bundle.
-│   ├── release_check.sh            # New: run a repository's unit and fitness suites on every Python version the CI battery's gate jobs use (read from battery.yml), in fresh cac...
+│   ├── release_check.sh            # Runs a repository's unit and fitness suites on every CI gate Python version through uv, one check per repository at a time, optionally reporting JUnit (--junitxml).
+│   ├── release_check_junit.py      # Writes release_check.sh's results as JUnit XML, one test case per Python version and suite.
+│   │   ├── def write_junit(out_path, repo, entries) # Writes one test case per (version, suite), with the end of a failing suite's log as the failure text.
+│   │   └── def main(argv)          # Command line: OUT.xml REPO VERSION:SUITE:STATUS:LOG...
 │   ├── vendor_codemirror.sh        # Runs npm ci, executes scripts/codemirror/build.mjs, and syncs codemirror.lock.json.
 │   ├── vendor_jsyaml.sh            # Local esbuild vendorization script for js-yaml library.
 │   ├── vendor_lit.sh               # Local esbuild vendorization script for Lit library.
@@ -2301,6 +2307,20 @@ insetu/
         │   ├── def test_card_pin_mark_poller_rebind_and_bridge_runs() # #17, #21 (Point 3), #22/D8 (Point 11): no pin control on bridge/chat_inline; poller rebinds on run change; bridge runs component.
         │   ├── def test_chat_session_switch_stop_pin_and_detail_pane_features() # #18, #19, #20, #26/D11, #27: session switch clears old cards; stop/pin syncs chat; late followLog; compare lists & pager.
         │   └── def test_issue_53_toggle_labels_guard() # Row 3.17 (Guard): #53 toggle labels in AGENT_SETTINGS_SCHEMA state live-writing / P18 scope.
+        ├── test_testing_profiles.py # Testing profiles, first slice: the release check as JUnit, an hour's cap, the commands route, the Tests tab's picker and in-place log.
+        │   ├── def test_release_check_writes_one_case_per_version_and_suite(tmp_path) # The release check's results become JUnit, one case per Python version and suite.
+        │   ├── def test_a_long_profile_may_declare_up_to_an_hour() # A profile across environments takes longer than a scoped run; the cap is an hour (it was 600 s).
+        │   ├── def test_the_commands_route_lists_a_repositorys_profiles(testing_workspace, testing_client) # testing/commands lists shared and local profiles with approval, timeout and selection support.
+        │   ├── def test_the_commands_route_refuses_an_unknown_repository(testing_workspace, testing_client) # testing/commands refuses a repository outside the workspace.
+        │   ├── def test_insetu_declares_its_release_check_as_a_profile() # insetu's testing.md declares the release profile.
+        │   ├── def test_the_tests_tab_runs_the_profile_picked_for_the_selected_repository() # The Tests tab lists the selected repository's profiles and runs the one picked.
+        │   ├── def test_the_selected_runs_log_opens_in_place_of_its_card() # The log used to render below every run card, at the foot of the tab; it now opens where the run is.
+        │   ├── def test_release_check_reports_each_step_and_keeps_the_logs(tmp_path) # End to end: a failing suite and a version that cannot be set up are each a result; logs are kept beside the JUnit.
+        │   ├── def test_release_check_refuses_a_missing_junit_path(tmp_path) # --junitxml without a path stops with a clear message.
+        │   ├── def test_release_check_runs_one_check_per_repository_at_a_time(tmp_path) # A live lock holder stops a second check; a killed one's lock is taken over.
+        │   ├── def test_a_runs_default_baseline_comes_from_the_same_profile(testing_workspace, testing_client) # A unit run's default baseline comes only from earlier unit runs, never another profile's.
+        │   ├── def test_the_run_list_is_keyed_by_run_id() # The run list is keyed by run id, so the open log keeps its place when a new run arrives.
+        │   └── def test_a_profiles_history_survives_many_runs_of_another(testing_workspace) # A burst of one profile's runs neither hides nor sweeps away another profile's history.
         ├── test_testing_runner.py  # Complete Part 2 1b test suite with local tmp_path fixtures, immediate_jobs count assertions, full patch-target real-tree + scratch assertion...
         │   ├── def testing_workspace(tmp_path) # Creates an isolated workspace with repo 'alpha' using tmp_path and always resets kernel state.
         │   ├── def testing_workspace_two_repos(tmp_path) # Creates an isolated workspace with both 'alpha' and 'beta' declared before load_config.

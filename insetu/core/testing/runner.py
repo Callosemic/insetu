@@ -11,6 +11,7 @@ from insetu.core.bridge.parser import parse_blocks
 import insetu.core.attestations as _attestations
 from insetu.core.sdk import (
     create_scratch_dir,
+    is_command_approved,
     is_subpath,
     read_file_range,
     register_protected_vfs_targets,
@@ -30,7 +31,9 @@ SCRATCH_EXCLUDE_NAMES = (
     "venv",
 )
 
-MAX_RUN_TIMEOUT_SECONDS = 600
+# A profile across environments (insetu's release check: every gate Python, unit and fitness) runs far longer than a
+# scoped run, so a declared timeout may reach an hour (testing profiles, 2026-12-17; it was 600 s).
+MAX_RUN_TIMEOUT_SECONDS = 3600
 MAX_XML_READ_BYTES = 20 * 1024 * 1024
 
 
@@ -127,12 +130,43 @@ def load_repo_test_commands(ctx, repo: str) -> Dict[str, Dict[str, Any]]:
                     commands[str(name)] = {
                         "template": str(spec["template"]).strip(),
                         "timeout": raw_timeout,
+                        "local": tier_rel.startswith(".insetu-data/settings.local/"),
                     }
     return commands
 
 
+def describe_repo_test_commands(ctx, repo: str) -> List[Dict[str, Any]]:
+    """The repository's declared commands (its testing profiles) as the Tests tab's picker shows them: whether each is
+    approved, whether it takes a test selection, and whether it comes from the local tier."""
+    rows = []
+    for name, spec in load_repo_test_commands(ctx, repo).items():
+        ok, timeout, _ = validate_command_timeout(spec.get("timeout", 300))
+        rows.append({
+            "name": name,
+            "template": spec["template"],
+            "timeout": timeout if ok else None,
+            "approved": is_command_approved(ctx.workspace_id, "test", repo, spec["template"]),
+            "accepts_selection": "{tests}" in spec["template"],
+            "local": spec["local"],
+        })
+    return rows
+
+
+def resolve_requested_repos(data: Dict[str, Any], target: str, patch_text: str, sister: List[str]) -> Tuple[List[str], str]:
+    """Which repositories a run or request names: 'repos', else 'repo', else a patch's FILE headers, else the first
+    sister repository. Returns (repos, error)."""
+    repos = list(dict.fromkeys(str(r).strip() for r in (data.get("repos") or []) if str(r).strip()))
+    clean_repo = str(data.get("repo") or "").strip()
+    if repos or clean_repo:
+        return repos or [clean_repo], ""
+    if target == "patch":
+        ok, found, err = extract_patch_repos(patch_text, sister)
+        return (found, "") if ok else ([], err)
+    return list(sister[:1]), ""
+
+
 def validate_command_timeout(raw_timeout: Any) -> Tuple[bool, int, str]:
-    """D2: timeout must be a positive integer, capped at 600s."""
+    """D2: timeout must be a positive integer, capped at MAX_RUN_TIMEOUT_SECONDS (an hour)."""
     if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
         return False, 0, f"Invalid 'timeout' in testing.md: expected a positive integer, got {raw_timeout!r}."
     return True, min(raw_timeout, MAX_RUN_TIMEOUT_SECONDS), ""
@@ -444,7 +478,7 @@ def apply_patch_to_scratch(
         scratch_root,
         sources,
         exclude_names=SCRATCH_EXCLUDE_NAMES,
-        ttl_seconds=3600,
+        ttl_seconds=MAX_RUN_TIMEOUT_SECONDS + 900,  # outlives the longest run it may hold
         owner="testing_scratch",
         workspace_id=ctx.workspace_id,
         link_siblings_of=parent_dir,

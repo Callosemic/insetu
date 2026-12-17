@@ -2,6 +2,9 @@
 import time
 from typing import Any, Dict, List, Optional
 
+# A run's command name, with an empty one read as 'unit' (the default every run had before profiles).
+_COMMAND_SQL = "COALESCE(NULLIF(command_name, ''), 'unit')"
+
 TESTING_SCHEMA = {
     "test_runs": {
         "run_id": "TEXT PRIMARY KEY",
@@ -93,14 +96,19 @@ def list_run_records(
     session_id: Optional[str] = None,
     finished_after: Optional[float] = None,
     finished_after_run_id: str = "",
+    command_name: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Lists test_runs rows ordered newest first (or by finished_at ASC, run_id ASC when finished_after is set)."""
+    """Lists test_runs rows ordered newest first (or by finished_at ASC, run_id ASC when finished_after is set),
+    optionally only one command's (a row with no command name is a 'unit' run)."""
     db = _db(ctx)
     clauses: List[str] = []
     params: List[Any] = []
     if repo:
         clauses.append("repo = ?")
         params.append(repo)
+    if command_name:
+        clauses.append(_COMMAND_SQL + " = ?")
+        params.append(str(command_name))
     if session_id is not None and session_id != "":
         clauses.append("session_id = ?")
         params.append(str(session_id))
@@ -120,13 +128,19 @@ def list_run_records(
 
 
 def sweep_old_unpinned_runs(ctx, repo: str, keep: int = 20) -> int:
-    """Keeps the `keep` newest finished unpinned runs per repo; deletes ctx://test_runs/ copies before dropping rows."""
+    """Keeps the `keep` newest finished unpinned runs per repo and command (so a burst of one profile's runs never
+    sweeps away another's history); deletes ctx://test_runs/ copies before dropping rows."""
     db = _db(ctx)
     unpinned = db.execute(
-        "SELECT run_id, log_path, xml_path FROM test_runs WHERE repo = ? AND COALESCE(pinned, 0) = 0 AND status NOT IN ('requested', 'running') ORDER BY created_at DESC",
+        f"SELECT run_id, log_path, xml_path, {_COMMAND_SQL} AS command FROM test_runs WHERE repo = ? AND COALESCE(pinned, 0) = 0 AND status NOT IN ('requested', 'running') ORDER BY created_at DESC",
         (repo,),
     ).fetchall()
-    candidates = unpinned[max(0, int(keep)):]
+    seen: Dict[str, int] = {}
+    candidates = []
+    for row in unpinned:
+        seen[row["command"]] = seen.get(row["command"], 0) + 1
+        if seen[row["command"]] > max(0, int(keep)):
+            candidates.append(row)
     if not candidates:
         return 0
     to_drop = []

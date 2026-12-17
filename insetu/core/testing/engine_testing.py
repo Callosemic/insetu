@@ -44,14 +44,15 @@ from .runner import (
     apply_patch_to_scratch,
     classify_run_result,
     compare_runs,
+    describe_repo_test_commands,
     extract_entry_script_from_template,
-    extract_patch_repos,
     load_repo_test_commands,
     mark_expected_failures,
     read_bounded_via_gate as _read_bounded_via_gate,
     read_tail_via_gate as _read_tail_via_gate,
     register_attested_test_scripts as _register_attested_test_scripts,
     render_run_text,
+    resolve_requested_repos,
     suggest_test_command,
     validate_command_timeout,
     validate_selection,
@@ -172,10 +173,15 @@ def _hydrate_run_dict(ctx, rec: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _resolve_baseline_record(ctx, repo: str, exclude_run_id: str, explicit_baseline_id: str = "") -> Optional[Dict[str, Any]]:
+def _same_command_runs(ctx, repo: str, command_name: str, limit: int) -> List[Dict[str, Any]]:
+    """A repository's recent runs of one command: a release run's results say nothing about a unit run's tests."""
+    return list_run_records(ctx, repo=repo, limit=limit, command_name=command_name or "unit")
+
+
+def _resolve_baseline_record(ctx, repo: str, exclude_run_id: str, explicit_baseline_id: str = "", command_name: str = "unit") -> Optional[Dict[str, Any]]:
     if explicit_baseline_id:
         return get_run_record(ctx, explicit_baseline_id)
-    rows = list_run_records(ctx, repo=repo, limit=30)
+    rows = _same_command_runs(ctx, repo, command_name, 30)
     for r in rows:
         if r.get("run_id") != exclude_run_id and r.get("pinned") and r.get("status") not in ("requested", "running"):
             return r
@@ -190,10 +196,10 @@ def _resolve_baseline_record(ctx, repo: str, exclude_run_id: str, explicit_basel
     return None
 
 
-def _prior_selection_context(ctx, repo: str, patch_text: str) -> Tuple[List[str], List[str], List[str]]:
+def _prior_selection_context(ctx, repo: str, patch_text: str, command_name: str = "unit") -> Tuple[List[str], List[str], List[str]]:
     known_ids: List[str] = []
     last_failed: List[str] = []
-    for r in list_run_records(ctx, repo=repo, limit=10):
+    for r in _same_command_runs(ctx, repo, command_name, 10):
         if r.get("status") in ("passed", "failed", "errored"):
             res = _safe_json_loads(r.get("result_json"), {})
             if isinstance(res, dict):
@@ -241,7 +247,7 @@ def _validate_single_run(
     if selection and "{tests}" not in template:
         return None, ({"error": f"Command '{command_name}' does not support test selections (no {{tests}} placeholder)."}, 400)
 
-    known_ids, last_failed, patch_touched = _prior_selection_context(ctx, repo, patch_text)
+    known_ids, last_failed, patch_touched = _prior_selection_context(ctx, repo, patch_text, command_name)
     is_py_runner = any(tok in template for tok in ("pytest", "python", "run_unit_tests"))
     ok_sel, resolved_sel, sel_err = validate_selection(
         ctx,
@@ -401,17 +407,9 @@ def api_testing_run(ctx):
     patch_text = str(data.get("patch_text") or "")
     if len(patch_text.encode("utf-8")) > MAX_PATCH_TEXT_BYTES:
         return {"error": "patch_text exceeds 2 MB limit."}, 400
-    sister = get_sister_repos(ctx.workspace_id)
-    repos = list(dict.fromkeys(str(r).strip() for r in (data.get("repos") or []) if str(r).strip()))
-    clean_repo = str(data.get("repo") or "").strip()
-    if not repos and clean_repo:
-        repos = [clean_repo]
-    elif not repos and target == "patch":
-        ok_r, repos, r_err = extract_patch_repos(patch_text, sister)
-        if not ok_r:
-            return {"error": r_err}, 400
-    elif not repos and sister:
-        repos = [sister[0]]
+    repos, r_err = resolve_requested_repos(data, target, patch_text, get_sister_repos(ctx.workspace_id))
+    if r_err:
+        return {"error": r_err}, 400
     if not repos:
         return {"error": "repo is required."}, 400
 
@@ -456,16 +454,9 @@ def api_testing_request(ctx):
         return {"error": "patch_text exceeds 2 MB limit."}, 400
     if target_kind == "patch" and not patch_text.strip():
         return {"error": "patch_text is required for patch requests."}, 400
-    req_repos = list(dict.fromkeys(str(r).strip() for r in (data.get("repos") or []) if str(r).strip()))
-    clean_repo = str(data.get("repo") or "").strip()
-    if not req_repos and clean_repo:
-        req_repos = [clean_repo]
-    elif not req_repos and target_kind == "patch":
-        ok_r, req_repos, r_err = extract_patch_repos(patch_text, sister)
-        if not ok_r:
-            return {"error": r_err}, 400
-    elif not req_repos and sister:
-        req_repos = [sister[0]]
+    req_repos, r_err = resolve_requested_repos(data, target_kind, patch_text, sister)
+    if r_err:
+        return {"error": r_err}, 400
     if not req_repos or any(r not in sister for r in req_repos):
         return {"error": f"Unknown or missing repository in {req_repos}."}, 400
 
@@ -526,6 +517,14 @@ def api_testing_approve(ctx):
     if entry_script:
         register_protected_vfs_targets(entry_script)
     return {"status": "approved", "repo": repo, "signature": sig}
+
+
+@testing_bp.route("commands", methods=["GET"], risk="read", docstring="Lists a repository's declared test commands (its testing profiles) and whether each is approved.")
+def api_testing_commands(ctx):
+    repo = str((ctx.payload or {}).get("repo") or "").strip()
+    if repo not in get_sister_repos(ctx.workspace_id):
+        return {"error": f"Unknown repository '{repo}'."}, 400
+    return {"repo": repo, "commands": describe_repo_test_commands(ctx, repo)}
 
 
 @testing_bp.route("stop", methods=["POST"], risk="ui_only", request_schema=RunIdPayload, docstring="Stops a running test job and kills its process tree.")
@@ -650,7 +649,7 @@ def api_testing_compare(ctx):
     curr = get_run_record(ctx, run_id)
     if not curr:
         return {"error": "Run not found."}, 404
-    base = _resolve_baseline_record(ctx, curr["repo"], run_id, explicit_baseline_id=base_id)
+    base = _resolve_baseline_record(ctx, curr["repo"], run_id, explicit_baseline_id=base_id, command_name=curr.get("command_name") or "unit")
     if not base:
         return {"error": "No baseline run found."}, 404
     return compare_runs(
@@ -768,7 +767,7 @@ def _background_test_run(
         if cur and cur.get("status") == "cancelled":
             res["status"] = "cancelled"
 
-        base_rec = _resolve_baseline_record(ctx, repo, run_id, explicit_baseline_id=(cur.get("baseline_run_id") if cur else ""))
+        base_rec = _resolve_baseline_record(ctx, repo, run_id, explicit_baseline_id=(cur.get("baseline_run_id") if cur else ""), command_name=(cur or {}).get("command_name") or "unit")
         if base_rec:
             res["comparison"] = compare_runs(_safe_json_loads(base_rec.get("result_json"), {}), res, partial=bool(selection))
         exp_list = _safe_json_loads(cur.get("expected_failures_json") if cur else "[]", [])

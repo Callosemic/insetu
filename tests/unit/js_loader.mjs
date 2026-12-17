@@ -251,6 +251,7 @@ export async function load(url, context, nextLoad) {
                 'export const unsafeCSS = (val) => val;',
                 'export const nothing = Symbol.for("lit-nothing");',
                 'export const noChange = Symbol.for("lit-noChange");',
+                'export const repeat = (items, keyFn, template) => [...items].map((item, i) => (template || keyFn)(item, i));',
                 'export class LitVirtualizer extends LitElement {}',
                 'export const virtualize = () => "";',
                 'export const flow = () => ({});'

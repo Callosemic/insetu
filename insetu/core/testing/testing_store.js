@@ -104,6 +104,8 @@ export const TestingStore = createExtensionStore('Testing', (() => {
         filterRepo: '',
         filterPinned: false,
         filterPartial: false,
+        commandsByRepo: {},
+        selectedCommand: 'unit',
 
         resetState: () => {
             for (const entry of pollers.values()) {
@@ -134,6 +136,27 @@ export const TestingStore = createExtensionStore('Testing', (() => {
             } catch (_) {
                 return [];
             }
+        },
+
+        fetchCommands: async (repo) => {
+            if (!repo) return [];
+            try {
+                const data = await window.inSetu.api.getJson(`testing/commands?repo=${encodeURIComponent(repo)}`);
+                const commands = Array.isArray(data?.commands) ? data.commands : [];
+                TestingStore.setState(s => {
+                    const names = commands.map(c => c.name);
+                    const keep = names.includes(s.selectedCommand) ? s.selectedCommand : (names.includes('unit') ? 'unit' : (names[0] || 'unit'));
+                    return { commandsByRepo: { ...(s.commandsByRepo || {}), [repo]: commands }, selectedCommand: keep };
+                });
+                return commands;
+            } catch (_) {
+                return [];
+            }
+        },
+
+        runPayloadFor: (repo, repos, commandName) => {
+            if (!repo) return { repos, target: 'working_tree' };
+            return { repo, target: 'working_tree', command_name: commandName || 'unit' };
         },
 
         fetchSessionRuns: async (sessionId) => {
