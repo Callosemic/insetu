@@ -1251,7 +1251,7 @@ def _background_restore_metadata(ctx):
 class TrackerRestorePayload(TypedDict, total=False):
     pass
 
-@tracker_bp.route('restore_metadata', methods=['POST'], request_schema=TrackerRestorePayload, docstring="Scans Git history to restore wiped metadata (e.g. creation dates) for all tickets.")
+@tracker_bp.route('restore_metadata', methods=['POST'], risk="ui_only", request_schema=TrackerRestorePayload, docstring="Scans Git history to restore wiped metadata (e.g. creation dates) for all tickets.")
 def api_tracker_restore_metadata(ctx):
     """Scans Git history to restore wiped metadata (e.g. creation dates) for all tickets."""
     job_id = ctx.jobs.submit("restore_metadata_task", job_category="ui_blocking")

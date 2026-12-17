@@ -1772,8 +1772,8 @@ insetu/
     │   ├── rules_css.py            # CSS linter enforcing intent tokens and banning !important.
     │   │   └── def check_css_files() # Scans CSS files for banned !important flags, permitting specific standard-library utility overrides.
     │   ├── rules_exec_routes.py    # Fitness rule EXEC_ROUTE_RISK_MANDATE: a route that can reach a command (directly, through a same-module helper or through a worker it submit...
-    │   │   ├── def scan_module(source) # Returns (route rule, line, hidden) for every route in the module that reaches a command.
-    │   │   └── def check_exec_routes(repo_root, report) # Returns one message per violation; with report=True also reports each through the fitness reporter.
+    │   │   ├── def scan_module(source, imported_sinks, module_sinks) # Returns (route rule, line, hidden) for every capability route in the module that reaches a command.
+    │   │   └── def check_exec_routes(repo_root, report, reviewed) # Returns one message per violation; with report=True also reports each through the fitness reporter.
     │   ├── rules_javascript.py     # JS linter enforcing UDF, declarative UI, and API contracts.
     │   │   ├── def strip_js_comments(text) # Blanks // and /* */ comments, keeping their newlines so line numbers still match the file.
     │   │   ├── def strip_lit_expressions(line) # Replaces every Lit ${...} expression on a line with an empty '${}' (brace-balanced, so arrow functions and object literals inside bindings a...
@@ -1928,7 +1928,8 @@ insetu/
         │   └── class TestEditorVendorize(unittest.TestCase) # Bundled and local descriptors resolve; local entries cannot shadow bundled ids; unknown packs are not downloaded; invalid names are refused.
         ├── test_exec_route_exposure.py # Tests that command-running routes are hidden from MCP and banned in routines, that the exec-route fitness rule holds and finds a route throu...
         │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # MCP neither lists nor calls a route that runs a command, and routines cannot use it.
-        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # [stale?] EXEC_ROUTE_RISK_MANDATE holds on the tree, and finds a route that reaches a command through a worker.
+        │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # EXEC_ROUTE_RISK_MANDATE holds on the tree and catches workers, git subcommands, unsafe -c options, aliased sinks, and nested/stacked routes.
+        │   ├── class TestExecRouteRuleAcrossModules(unittest.TestCase) # #129: a route that reaches a command through a function in another module is found.
         │   ├── class TestCronicCrontab(unittest.TestCase) # No schedule or path can add a crontab line or a command of its own.
         │   ├── class TestCronicApproval(unittest.TestCase) # A job runs only with the script content a person approved, and cron itself refuses a script edited afterwards.
         │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.

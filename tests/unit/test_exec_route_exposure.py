@@ -23,6 +23,8 @@ import insetu.core.system.ext_manager  # noqa: F401  (registers system.extension
 from insetu.extensions.dev import engine_dev
 import insetu.extensions.git.engine_git  # noqa: F401
 import insetu.extensions.update.engine_update  # noqa: F401
+import insetu.extensions.tracker.engine_tracker  # noqa: F401  (registers tracker.restore_metadata)
+import insetu.core.system.engine_system  # noqa: F401  (registers system.config.test_bucketing)
 from insetu.extensions.cronic import engine_cronic
 from tests.fitness.rules_exec_routes import EXEC_ROUTE_REVIEWED, check_exec_routes, scan_module
 
@@ -47,6 +49,8 @@ HIDDEN_CAPABILITIES = (
     "dev.sql.query",
     "git.push", "git.sweep.push", "git.pull", "git.remote.add", "git.checkout", "git.init", "git.branch.track_default", "git.branch.delete_stale", "git.remotes.refresh",
     "remote.tailscale.bind", "system.extensions.install_deps",
+    # #129: both run topology's listing, whose git init (#20) a caller could aim, or rewrite every ticket.
+    "tracker.restore_metadata", "system.config.test_bucketing",
 )
 
 
@@ -82,7 +86,7 @@ class TestExecRoutesAreHidden(unittest.TestCase):
 
 
 class TestExecRouteFitnessRule(unittest.TestCase):
-    """EXEC_ROUTE_RISK_MANDATE holds on the tree, and finds a route that reaches a command through a worker."""
+    """EXEC_ROUTE_RISK_MANDATE holds on the tree and catches workers, git subcommands, unsafe -c options, aliased sinks, and nested/stacked routes."""
 
     def test_tree_is_clean(self):
         self.assertEqual(check_exec_routes(REPO_ROOT), [])
@@ -114,13 +118,14 @@ class TestExecRouteFitnessRule(unittest.TestCase):
         self.assertEqual(found, {"build": False, "safe": True})
 
     def test_a_route_that_builds_a_git_runner_reaches_a_command(self):
-        # git_runner lives in git_exec.py, so the call to it is the sink the rule sees from engine_git.py.
+        # git_runner lives in git_exec.py; the cross-module pass finds it reaches a command and passes its name in.
         source = (
             "@bp.route('status', methods=['GET'])\n"
             "def status(ctx):\n"
             "    return read_repo_status(git_runner(ctx.payload['path']))\n"
         )
-        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"status"})
+        self.assertEqual({rule for rule, _l, _h in scan_module(source, frozenset({"git_runner"}))}, {"status"})
+        self.assertEqual(scan_module(source), [])
 
     def test_a_route_that_compiles_diffs_reaches_a_command(self):
         # compile_diff_context lives in diff_compile.py and runs git diff there.
@@ -131,7 +136,405 @@ class TestExecRouteFitnessRule(unittest.TestCase):
             "def compile_diffs(ctx):\n"
             "    return generate_diff_context(ctx.workspace_id)\n"
         )
-        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"compile_diffs"})
+        found = {rule for rule, _l, _h in scan_module(source, frozenset({"compile_diff_context"}))}
+        self.assertEqual(found, {"compile_diffs"})
+
+    def test_human_audience_and_delete_only_routes_count_as_hidden(self):
+        # The SDK hides these the same way (InSetuExtension.route): audience="human", or DELETE with no declaration.
+        source = (
+            "@bp.route('a', methods=['POST'], audience=\"human\")\n"
+            "def a(ctx):\n"
+            "    return execute_binary(['make'])\n"
+            "@bp.route('b', methods=['DELETE'])\n"
+            "def b(ctx):\n"
+            "    return execute_binary(['make'])\n"
+            "@bp.route('c', methods=['POST'])\n"
+            "def c(ctx):\n"
+            "    return execute_binary(['make'])\n"
+        )
+        self.assertEqual({rule: hidden for rule, _l, hidden in scan_module(source)}, {"a": True, "b": True, "c": False})
+
+    def test_git_is_judged_by_its_subcommand(self):
+        # Decisions 12-12 23:38: rev-parse, ls-files, check-ignore and status written out in full don't count.
+        source = (
+            "@bp.route('read', methods=['GET'])\n"
+            "def read(ctx):\n"
+            "    execute_binary(['git', '-c', 'core.quotepath=false', 'status', '--porcelain'], cwd='.')\n"
+            "    execute_binary(['git', 'rev-parse', '--is-inside-work-tree'])\n"
+            "    execute_git(ctx.root, ['ls-files', '--cached'])\n"
+            "    return execute_git(ctx, 'vol', ['--no-optional-locks', 'check-ignore', '--stdin'])\n"
+            "@bp.route('init', methods=['POST'])\n"
+            "def init(ctx):\n"
+            "    return execute_binary(['git', 'init'], cwd='.')\n"
+            "@bp.route('built', methods=['POST'])\n"
+            "def built(ctx):\n"
+            "    return execute_git(ctx.root, ['status'] + ctx.payload['extra'])\n"
+            "@bp.route('variable', methods=['POST'])\n"
+            "def variable(ctx):\n"
+            "    return execute_git(ctx.root, ctx.payload['args'])\n"
+            "@bp.route('diff', methods=['GET'])\n"
+            "def diff(ctx):\n"
+            "    return execute_git(ctx.root, ['diff', 'HEAD'])\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"init", "built", "variable", "diff"})
+
+    def test_git_with_variable_options_or_trailing_arguments_counts(self):
+        # A git call is read only only when every argument is written out, and no -c sets a command (#142).
+        source = (
+            "@bp.route('opt', methods=['GET'])\n"
+            "def opt(ctx):\n"
+            "    return execute_git(ctx.root, ['-c', ctx.payload['cfg'], 'status'])\n"
+            "@bp.route('tail', methods=['GET'])\n"
+            "def tail(ctx):\n"
+            "    return execute_binary(['git', 'status', ctx.payload['path']])\n"
+            "@bp.route('star', methods=['GET'])\n"
+            "def star(ctx):\n"
+            "    return execute_binary(['git', 'ls-files', *ctx.payload['paths']])\n"
+            "@bp.route('monitor', methods=['GET'])\n"
+            "def monitor(ctx):\n"
+            "    return execute_binary(['git', '-c', 'core.fsmonitor=/x', 'status'])\n"
+            "@bp.route('plain', methods=['GET'])\n"
+            "def plain(ctx):\n"
+            "    return execute_binary(['git', '-c', 'core.quotepath=false', 'status', '--porcelain'])\n"
+            "@bp.route('extra', methods=['GET'])\n"
+            "def extra(ctx):\n"
+            "    return execute_git(ctx.root, ['status'], ctx.payload['more'])\n"
+            "try:\n"
+            "    import fast\n"
+            "except ImportError:\n"
+            "    fast = None\n"
+            "else:\n"
+            "    @bp.route('later', methods=['POST'])\n"
+            "    def later(ctx):\n"
+            "        return execute_binary(['make'])\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"opt", "tail", "star", "monitor", "extra", "later"})
+
+    def test_an_aliased_sink_name_is_a_sink(self):
+        source = (
+            "from insetu.core.sdk import execute_binary as _run\n"
+            "@bp.route('make', methods=['POST'])\n"
+            "def make(ctx):\n"
+            "    return _run(['make'])\n"
+            "@bp.route('listing', methods=['GET'])\n"
+            "def listing(ctx):\n"
+            "    from insetu.extensions.git.engine_git import execute_git as _git\n"
+            "    return _git(ctx.root, ['ls-files'])\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"make"})
+
+    def test_a_route_nested_under_a_condition_is_seen(self):
+        source = (
+            "if HAS_SOCK:\n"
+            "    @sock.route('/api/<workspace_id>/stream')\n"
+            "    def stream(ws, workspace_id):\n"
+            "        return ctx.exec.popen(['bash', '-l'])\n"
+            "try:\n"
+            "    @thing_bp.route('build', methods=['POST'])\n"
+            "    def build(ctx):\n"
+            "        return execute_binary(['make'])\n"
+            "except ImportError:\n"
+            "    pass\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"build", "/api/<workspace_id>/stream"})
+
+    def test_only_known_safe_git_settings_keep_a_call_read_only(self):
+        # include.path, --config-env and filter.*.clean made `git status` run a command in a scratch repository (12-14
+        # rechecks); --exec-path is refused as the cautious choice.
+        source = (
+            "@bp.route('env', methods=['GET'])\n"
+            "def env(ctx):\n"
+            "    return execute_binary(['git', '--config-env=core.fsmonitor=HOOK', 'status'])\n"
+            "@bp.route('env2', methods=['GET'])\n"
+            "def env2(ctx):\n"
+            "    return execute_binary(['git', '--config-env', 'core.fsmonitor=HOOK', 'status'])\n"
+            "@bp.route('include', methods=['GET'])\n"
+            "def include(ctx):\n"
+            "    return execute_binary(['git', '-c', 'include.path=/tmp/x', 'status'])\n"
+            "@bp.route('filter', methods=['GET'])\n"
+            "def filter_(ctx):\n"
+            "    return execute_git(ctx.root, ['-c', 'filter.x.clean=/tmp/x', 'status'])\n"
+            "@bp.route('exec_path', methods=['GET'])\n"
+            "def exec_path(ctx):\n"
+            "    return execute_binary(['git', '--exec-path=/tmp', 'status'])\n"
+            "@bp.route('quotepath', methods=['GET'])\n"
+            "def quotepath(ctx):\n"
+            "    return execute_binary(['git', '-c', 'core.quotepath=false', 'ls-files'])\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)},
+                         {"env", "env2", "include", "filter", "exec_path"})
+
+    def test_a_function_defined_twice_reaches_if_either_definition_does(self):
+        source = (
+            "try:\n"
+            "    from fast import helper\n"
+            "except ImportError:\n"
+            "    def helper():\n"
+            "        return execute_binary(['make'])\n"
+            "if FLAG:\n"
+            "    def other():\n"
+            "        return None\n"
+            "else:\n"
+            "    def other():\n"
+            "        return execute_binary(['make'])\n"
+            "@bp.route('go', methods=['POST'])\n"
+            "def go(ctx):\n"
+            "    return helper()\n"
+            "@bp.route('also', methods=['POST'])\n"
+            "def also(ctx):\n"
+            "    return other()\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"go", "also"})
+
+    def test_stacked_route_decorators_are_each_judged(self):
+        source = (
+            "@bp.route('one', methods=['POST'])\n"
+            "@bp.route('two', methods=['POST'])\n"
+            "def both(ctx):\n"
+            "    return execute_binary(['make'])\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"one", "two"})
+
+    def test_aliased_standard_library_calls_are_sinks(self):
+        source = (
+            "import subprocess as sp\n"
+            "from subprocess import check_output as co\n"
+            "from os import system\n"
+            "@bp.route('a', methods=['POST'])\n"
+            "def a(ctx):\n"
+            "    return sp.run(['make'])\n"
+            "@bp.route('b', methods=['POST'])\n"
+            "def b(ctx):\n"
+            "    return co(['make'])\n"
+            "@bp.route('c', methods=['POST'])\n"
+            "def c(ctx):\n"
+            "    return system('make')\n"
+            "@bp.route('d', methods=['GET'])\n"
+            "def d(ctx):\n"
+            "    return run_query()\n"
+        )
+        self.assertEqual({rule for rule, _l, _h in scan_module(source)}, {"a", "b", "c"})
+
+
+def _tree(root: Path, files: dict) -> Path:
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+_HELPER = (
+    "from insetu.core.sdk import execute_binary\n"
+    "def build_all(path):\n"
+    "    return execute_binary(['make', '-C', path])\n"
+    "def list_files(path):\n"
+    "    return execute_binary(['git', 'ls-files'], cwd=path)\n"
+)
+
+
+class TestExecRouteRuleAcrossModules(unittest.TestCase):
+    """#129: a route that reaches a command through a function in another module is found."""
+
+    def _violations(self, files: dict):
+        with tempfile.TemporaryDirectory() as tmp:
+            return check_exec_routes(_tree(Path(tmp), files), reviewed={})
+
+    def test_a_from_import_helper_in_another_module_is_followed(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.helpers import build_all as _build, list_files\n"
+                "def _job(path):\n"
+                "    return _build(path)\n"
+                "@bp.route('build', methods=['POST'])\n"
+                "def build(ctx):\n"
+                "    return _job(ctx.payload['path'])\n"
+                "@bp.route('listing', methods=['GET'])\n"
+                "def listing(ctx):\n"
+                "    return list_files(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("insetu/pkg/routes.py:4", found[0])
+        self.assertIn("Route 'build'", found[0])
+
+    def test_helpers_chain_across_three_modules(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/middle.py": "from insetu.pkg import helpers\ndef prepare(path):\n    return helpers.build_all(path)\n",
+            "insetu/pkg/routes.py": (
+                "@bp.route('go', methods=['POST'])\n"
+                "def go(ctx):\n"
+                "    from insetu.pkg.middle import prepare as _prepare\n"
+                "    return _prepare(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Route 'go'", found[0])
+
+    def test_a_module_alias_import_is_followed(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/routes.py": (
+                "import insetu.pkg.helpers as _helpers\n"
+                "@bp.route('go', methods=['POST'])\n"
+                "def go(ctx):\n"
+                "    return _helpers.build_all(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+
+    def test_a_plain_flask_route_that_reaches_a_command_must_be_listed(self):
+        # Decisions 12-12 23:50: routes registered straight on Flask stay tracked; they can't declare risk.
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.helpers import build_all\n"
+                "@pkg_bp.bp.route('/api/<workspace_id>/go', methods=['POST'])\n"
+                "def go(workspace_id):\n"
+                "    return build_all('.')\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Plain Flask route '/api/<workspace_id>/go'", found[0])
+
+    def test_a_plain_route_cannot_hide_and_any_non_capability_decorator_is_plain(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.helpers import build_all\n"
+                "@pkg_bp.bp.route('/api/a', methods=['POST'], risk='exec')\n"
+                "def a():\n"
+                "    return build_all('.')\n"
+                "if HAS_SOCK:\n"
+                "    @sock.route('/api/<workspace_id>/stream')\n"
+                "    def stream(ws, workspace_id):\n"
+                "        return build_all('.')\n"
+            ),
+        })
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(all("Plain Flask route" in m for m in found), found)
+
+    def test_a_re_exported_helper_is_followed_to_where_it_is_defined(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/middle.py": "from insetu.pkg.helpers import build_all\n__all__ = ['build_all']\n",
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.middle import build_all as _build\n"
+                "@bp.route('go', methods=['POST'])\n"
+                "def go(ctx):\n"
+                "    return _build(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Route 'go'", found[0])
+
+    def test_a_re_exported_sink_name_is_a_sink(self):
+        found = self._violations({
+            "insetu/pkg/runner.py": "from insetu.core.sdk import execute_binary\ndef execute_git(path, args):\n    return execute_binary(['git'] + args, cwd=path)\n",
+            "insetu/pkg/facade.py": "from insetu.pkg.runner import execute_git\n",
+            "insetu/pkg/routes.py": (
+                "@bp.route('log', methods=['POST'])\n"
+                "def log(ctx):\n"
+                "    from insetu.pkg.facade import execute_git as _git\n"
+                "    return _git(ctx.root, ['log', '-p'])\n"
+                "@bp.route('listing', methods=['GET'])\n"
+                "def listing(ctx):\n"
+                "    from insetu.pkg.facade import execute_git as _git\n"
+                "    return _git(ctx.root, ['ls-files'])\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Route 'log'", found[0])
+
+    def test_a_relative_import_inside_a_package_init_is_followed(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/__init__.py": (
+                "from .helpers import build_all\n"
+                "@bp.route('go', methods=['POST'])\n"
+                "def go(ctx):\n"
+                "    return build_all(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+
+    def test_a_re_exported_name_called_through_a_module_alias_is_followed(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/__init__.py": "from insetu.pkg.helpers import build_all\n",
+            "insetu/routes.py": (
+                "from insetu import pkg\n"
+                "@bp.route('go', methods=['POST'])\n"
+                "def go(ctx):\n"
+                "    return pkg.build_all(ctx.root)\n"
+            ),
+        })
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Route 'go'", found[0])
+
+    def test_a_name_both_imported_and_defined_reaches_if_either_does(self):
+        fallback = (
+            "try:\n"
+            "    from insetu.pkg.helpers import build_all\n"
+            "except ImportError:\n"
+            "    def build_all(path):\n"
+            "        return None\n"
+        )
+        for caller in ("from insetu.pkg.middle import build_all\n@bp.route('go', methods=['POST'])\ndef go(ctx):\n    return build_all('.')\n",
+                       "from insetu.pkg import middle\n@bp.route('go', methods=['POST'])\ndef go(ctx):\n    return middle.build_all('.')\n"):
+            with self.subTest(caller=caller.splitlines()[0]):
+                found = self._violations({"insetu/pkg/helpers.py": _HELPER, "insetu/pkg/middle.py": fallback, "insetu/pkg/routes.py": caller})
+                self.assertEqual(len(found), 1, found)
+
+    def test_a_two_hop_re_export_called_through_a_module_alias_is_followed(self):
+        found = self._violations({
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/middle.py": "from insetu.pkg.helpers import build_all\n",
+            "insetu/pkg/outer.py": "from insetu.pkg.middle import build_all\n",
+            "insetu/routes.py": "from insetu.pkg import outer\n@bp.route('go', methods=['POST'])\ndef go(ctx):\n    return outer.build_all('.')\n",
+        })
+        self.assertEqual(len(found), 1, found)
+
+    def test_a_sink_renamed_in_another_module_is_a_sink(self):
+        files = {
+            "insetu/core/sdk/__init__.py": "def execute_binary(argv, **kw):\n    return None\n",
+            "insetu/pkg/facade.py": ("from insetu.core.sdk import execute_binary as run_cmd\n"
+                                     "from subprocess import run as sh\n"),
+            "insetu/pkg/outer.py": "from insetu.pkg.facade import run_cmd\n",
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.facade import run_cmd, sh\n"
+                "from insetu.pkg import facade, outer\n"
+                "@bp.route('outer', methods=['POST'])\ndef outer_(ctx):\n    return outer.run_cmd(['make'])\n"
+                "@bp.route('make', methods=['POST'])\ndef make(ctx):\n    return run_cmd(['make'])\n"
+                "@bp.route('shell', methods=['POST'])\ndef shell(ctx):\n    return sh(['make'])\n"
+                "@bp.route('attr', methods=['POST'])\ndef attr(ctx):\n    return facade.run_cmd(['make'])\n"
+                "@bp.route('listing', methods=['GET'])\ndef listing(ctx):\n    return run_cmd(['git', 'ls-files'])\n"
+            ),
+        }
+        found = self._violations(files)
+        self.assertEqual(sorted(m.split("Route '")[1].split("'")[0] for m in found), ["attr", "make", "outer", "shell"], found)
+
+    def test_stale_and_now_hidden_review_entries_are_reported(self):
+        files = {
+            "insetu/pkg/helpers.py": _HELPER,
+            "insetu/pkg/routes.py": (
+                "from insetu.pkg.helpers import build_all\n"
+                "@bp.route('hidden', methods=['POST'], risk='exec')\n"
+                "def hidden(ctx):\n"
+                "    return build_all('.')\n"
+                "@bp.route('quiet', methods=['GET'])\n"
+                "def quiet(ctx):\n"
+                "    return {}\n"
+            ),
+        }
+        reviewed = {"insetu/pkg/routes.py::hidden": "was visible", "insetu/pkg/routes.py::quiet": "no command now"}
+        with tempfile.TemporaryDirectory() as tmp:
+            found = check_exec_routes(_tree(Path(tmp), files), reviewed=reviewed)
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("'hidden' is now hidden" in m for m in found), found)
+        self.assertTrue(any("::quiet' is in EXEC_ROUTE_REVIEWED but no longer reaches a command" in m for m in found), found)
 
 
 class _FakeCronicCtx:

@@ -563,7 +563,7 @@ def api_workspaces(ctx):
         hooks.emit('workspace_shutdown', workspace_id=old_active)
 
     return {"status": "success", "message": f"Validated workspace {new_active}"}
-@system_bp.route('config/test_bucketing', methods=['POST'], docstring="[sync] Dry-runs sub-bucket regex and folder matching for a repository.")
+@system_bp.route('config/test_bucketing', methods=['POST'], risk="ui_only", docstring="[sync] Dry-runs sub-bucket regex and folder matching for a repository.")
 def api_system_config_test_bucketing(ctx):
     try:
         data = ctx.payload or {}
