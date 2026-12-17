@@ -27,9 +27,9 @@ export async function classifyBootModuleFailure(url, err, fetchImpl = fetch) {
     } catch (_) { return 'network'; }
 }
 
-export function collectOfflineBootModuleUrls(fallbackScripts = []) {
+export function collectOfflineBootModuleUrls(fallbackScripts = [], moduleAssets = window.INSETU_MODULE_ASSETS) {
     const activeExts = window.ACTIVE_EXTENSIONS || [];
-    const assetMap = (window.INSETU_MODULE_ASSETS && typeof window.INSETU_MODULE_ASSETS === 'object') ? window.INSETU_MODULE_ASSETS : null;
+    const assetMap = (moduleAssets && typeof moduleAssets === 'object') ? moduleAssets : null;
     const urls = new Set(['/static/vendor/codemirror/languages.json', ...(fallbackScripts || [])]);
     if (assetMap) {
         Object.entries(assetMap).forEach(([mod, list]) => {

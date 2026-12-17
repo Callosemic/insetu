@@ -1,5 +1,6 @@
 import { AppStore, StatusStore } from '/static/extensions/system/store.js';
 import { CORE_UI_SCRIPTS, SutramDB, bootSutramServiceWorker, purgeSutramCaches, initShortcutRouter, createJobPoller, getBackendAdapter, ensureDefaultWorkspaceLayout } from '/static/extensions/system/insetu_sdk.js';
+import { updateApp, resetApp, appShellMenuItems, probeServer } from '/static/extensions/system/app_update.js';
 import { checkManifestVersion, refreshManifest, importModuleWithRetry, classifyBootModuleFailure, collectOfflineBootModuleUrls } from '/static/extensions/system/manifest_sync.js';
 const _collectOfflineBootModuleUrls = () => collectOfflineBootModuleUrls(CORE_UI_SCRIPTS);
 export { importModuleWithRetry, classifyBootModuleFailure, _collectOfflineBootModuleUrls, ensureDefaultWorkspaceLayout };
@@ -1357,6 +1358,13 @@ async function simulatePanic() {
     // Declarative UI State Transition
     AppStore.setState({ isRebooting: true, rebootType: 'panic' });
 
+    // #151: a wiped app cannot start again offline, so the server must answer first (the panic needs it anyway).
+    if (!(await probeServer())) {
+        AppStore.setState({ isRebooting: false, rebootType: null });
+        if (btn) btn.innerText = "Can't reach the server: nothing was wiped.";
+        setGlobalStatus("Can't reach the inSetu server, so the panic test did not run. The offline copy is unchanged.", 10000, true);
+        return;
+    }
     await purgeSutramCaches({ forceWhenOffline: true });
     try {
         // Raw fetch bypasses tenant injection, hitting the global app.py route natively
@@ -1379,54 +1387,11 @@ async function performSoftRefresh(targetWs = null, targetHash = null) {
     }
     return await SessionOrchestrator.refreshCurrentWorkspace(targetHash);
 }
-async function fullRefresh() {
-    if (window.inSetu?.sse?.disconnect) {
-        window.inSetu.sse.disconnect();
-    }
-    if (window.inSetu?.ui?.setGlobalStatus) {
-        window.inSetu.ui.setGlobalStatus("Rebooting Frontend & Purging JS Module Caches...", 2000);
-    }
-    try {
-        // 1. Purge stale legacy UI state keys without wiping active tenant layout or pinned repo filters
-        const keys = Object.keys(localStorage);
-        keys.forEach(k => {
-            if (k.startsWith('insetu_task_') || k.startsWith('insetu_lib_')) {
-                localStorage.removeItem(k);
-            }
-        });
-        // 2. Unregister Service Workers and clear CacheStorage via Sutram offline kernel (forcing purge)
-        await purgeSutramCaches({ forceWhenOffline: true });
-        if (typeof caches !== 'undefined' && caches.keys) {
-            const cacheNames = await caches.keys();
-            await Promise.all(cacheNames.map(name => caches.delete(name)));
-        }
-        if (navigator.serviceWorker?.getRegistrations) {
-            const regs = await navigator.serviceWorker.getRegistrations();
-            await Promise.all(regs.map(r => r.unregister()));
-        }
-        // 3. Force browser HTTP cache reload on all core and active extension JS modules
-        const allModuleUrls = _collectOfflineBootModuleUrls();
-        const adapter = getBackendAdapter();
-        await Promise.allSettled(
-            allModuleUrls.map(u => (
-                adapter
-                    ? adapter.fetchRaw(u, { cache: 'reload', credentials: 'same-origin' })
-                    : fetch(u, { cache: 'reload', credentials: 'same-origin' })
-            ))
-        );
-        // 4. Hard reload browser with cache-busting query param
-        const url = new URL(window.location.href);
-        url.searchParams.set('_refresh', String(Date.now()));
-        window.location.replace(url.toString());
-    } catch (error) {
-        console.error("Error during full UI refresh:", error);
-        window.location.reload();
-    }
-}
 // Bind global window.inSetu.sys and window.inSetu.ui methods
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {}, utils: {} };
 window.inSetu.sys = Object.assign(window.inSetu.sys || {}, {
-    fullRefresh, performSoftRefresh, refreshManifest, simulatePanic,
+    // fullRefresh keeps its name for callers; it is now the safe update (#151), and resetApp is the guarded wipe.
+    fullRefresh: updateApp, updateApp, resetApp, appShellMenuItems, performSoftRefresh, refreshManifest, simulatePanic,
     executeWorkspaceMutation, loadWorkspaces, executeWorkspaceSwap, SessionOrchestrator
 });
 window.inSetu.ui = Object.assign(window.inSetu.ui || {}, { setGlobalStatus, setSyncStatus });

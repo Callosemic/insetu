@@ -992,6 +992,12 @@ insetu/
 │   │   │   ├── api.js              # Centralized API fetch wrapper and token injector.
 │   │   │   │   ├── class SSEPipeline # Manages real-time telemetry stream connection, network state reconciliation, and VFS mutation event dispatching.
 │   │   │   │   └── function attemptReconciliation() # Synchronizes local pending mutations with the backend when network connectivity is restored.
+│   │   │   ├── app_update.js       # Update app and Reset app (#151): ask the server before touching the offline copy, and replace it only with a complete new one.
+│   │   │   │   ├── function probeServer({ fetchImpl = (...args) => fetch...) # Whether insetu's own server answers right now.
+│   │   │   │   ├── function fetchNewModuleAssets({ fetchImpl = (...args) => fetch...) # The new version's own module list, read from the server's current page.
+│   │   │   │   ├── function updateApp({ probe = probeServer, buildShel...) # Update app: probe the server, build the complete new app shell beside the current one, and reload only once it is complete.
+│   │   │   │   ├── function resetApp({ probe = probeServer, confirmFn...) # Reset app: asks first, then wipes only while the server answers, so the app can start again straight after.
+│   │   │   │   └── function appShellMenuItems() # The gear menu's Update app and Reset app entries.
 │   │   │   ├── blueprint.py        # Shared `system_bp` InSetuExtension blueprint and `SYSTEM_SETTINGS_SCHEMA` for the `insetu.core.system` package.
 │   │   │   ├── cli_commands.py     # Modular CLI command implementations (init, daemon service, GUI, shortcuts).
 │   │   │   │   ├── def handle_init(cwd, args) # [stale?] Interactive and headless onboarding wizard for initializing an inSetu workspace.
@@ -1045,7 +1051,7 @@ insetu/
 │   │   │   │   │   └── class InSetuSchemaRepeater # Declarative repeater widget for array-of-object settings schemas with bounds, slug sync, and conditional sub-fields.
 │   │   │   │   ├── ui_settings_actions.js # Settings action fields for every extension: a danger action asks first, and a reveal action's value goes to the clipboard through copyTextFr...
 │   │   │   │   └── ui_system_settings.js # The 3-Tier Configuration Editor and Settings Hub.
-│   │   │   │       └── class InSetuSystemSettings # Global header gear menu and unified 3-tier OS Settings Hub component.
+│   │   │   │       └── class InSetuSystemSettings # [stale?] Global header gear menu and unified 3-tier OS Settings Hub component.
 │   │   │   ├── config_cascade.py   # New: the config-load cascade hook (mutate_workspace_config), moved out of engine_system.py to keep it under its ceiling; a settings or port...
 │   │   │   │   └── def hydrate_and_migrate_cascade_settings(cfg, workspace_id, **kwargs) # [stale?] Transparent 3-Tier Cascade Bridge: migrates legacy config to workspace settings and hydrates runtime cfg.
 │   │   │   ├── engine_system.py    # System topology, deltas, and lifecycle REST endpoints.
@@ -1129,7 +1135,7 @@ insetu/
 │   │   │   ├── manifest_sync.js    # Decentralized VFS/CTX manifest delta synchronization and background IndexedDB cache warming queue.
 │   │   │   │   ├── function importModuleWithRetry(url, importer = (u) => import(u)...) # Imports a frontend ES module with bounded backoff retries on transient network fetch errors.
 │   │   │   │   ├── function classifyBootModuleFailure(url, err, fetchImpl = fetch) # Distinguishes transient network/offline drops from SyntaxError or 404 faults via a HEAD probe.
-│   │   │   │   ├── function collectOfflineBootModuleUrls(fallbackScripts = []) # Calculates the set of required module URLs for offline bootstrapping based on active extensions and core modules.
+│   │   │   │   ├── function collectOfflineBootModuleUrls(fallbackScripts = [], moduleAsse...) # [comment required]
 │   │   │   │   └── function checkManifestVersion() # --- DECENTRALIZED MANIFEST SYNC & KERNEL HEARTBEAT ---
 │   │   │   ├── memory_profiler.py  # Process memory telemetry, garbage collection object profiling, and tracemalloc snapshot helpers.
 │   │   │   │   └── def collect_process_memory_telemetry(action) # Inspects backend RAM usage, internal caches, top Python object types, and optionally triggers GC/malloc_trim or tracemalloc.
@@ -1170,9 +1176,8 @@ insetu/
 │   │   │   │   ├── function setGlobalStatus(msg, timeout = 3000, isError = f...) # Dispatches a global system status notification to the UI and internal event listeners.
 │   │   │   │   ├── function setSyncStatus(state) # Broadcasts current synchronization state via events to the app shell.
 │   │   │   │   ├── function executeWorkspaceMutation(path, payload, options = {}) # Executes a state-mutating API call, handles error reporting, and broadcasts resulting VFS changes.
-│   │   │   │   ├── function simulatePanic() # Triggers a server-side crash for recovery testing while persisting the session token across reloads.
-│   │   │   │   ├── function performSoftRefresh(targetWs = null, targetHash = null) # Reloads the current workspace or transitions to a new one via the SessionOrchestrator.
-│   │   │   │   └── function fullRefresh() # Discards stale UI state, clears all caches and service workers, and forces a hard browser reload.
+│   │   │   │   ├── function simulatePanic() # [stale?] Triggers a server-side crash for recovery testing while persisting the session token across reloads.
+│   │   │   │   └── function performSoftRefresh(targetWs = null, targetHash = null) # Reloads the current workspace or transitions to a new one via the SessionOrchestrator.
 │   │   │   ├── types.js            # Root JSDoc type definitions entry point.
 │   │   │   ├── uri.js              # Canonical URI and structural bucket address value objects for the inSetu frontend.
 │   │   │   │   ├── class BucketAddress # Immutable value object representing a canonical structural bucket address.
@@ -1866,6 +1871,19 @@ insetu/
         │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # [comment required]
         ├── test_akasa_db_and_markdown_ast.py # Unit test suite [S4.T1] verifying akasa/db.py 16-DB pool & declarative constraints, MarkdownLanguageProvider, and topology ctx_events.
         │   └── class TestAkasaDbAndMarkdownAst(unittest.TestCase) # Verification suite [S4.T1] gating Sprint 1 task [S1.T0].
+        ├── test_app_update.py      # #151: Update app and Reset app never wipe the offline copy while the server can't be reached.
+        │   ├── def test_update_changes_nothing_when_the_server_cannot_be_reached() # Unreachable server, navigator.onLine true: no cache, worker or reload touched.
+        │   ├── def test_update_keeps_the_current_copy_when_the_download_is_incomplete() # An incomplete or failed build deletes nothing and does not reload.
+        │   ├── def test_update_reloads_only_after_a_complete_build() # Build, refetch, reload, in that order, with no wipe.
+        │   ├── def test_update_needs_the_new_versions_module_list_and_a_browser_that_is_online() # No new module list, or a browser reporting offline: nothing is built or touched.
+        │   ├── def test_reset_asks_first_and_refuses_while_the_server_cannot_be_reached() # Reset: cancel, refusal offline, and the wipe once confirmed and reachable.
+        │   ├── def test_the_probe_trusts_only_a_json_answer_from_the_server() # Portal pages, redirects, 5xx, errors and timeouts read as unreachable.
+        │   ├── def test_the_gear_menu_offers_update_and_a_separate_reset() # The gear menu has Update app and a separate Reset app.
+        │   ├── def test_the_only_wipe_in_app_update_is_reset_after_its_probe() # The module's one wipe sits after Reset's probe.
+        │   ├── def test_crash_and_boot_screen_wipes_ask_the_server_first() # Every wipe in index.html is guarded by the server probe.
+        │   ├── def test_the_service_worker_precaches_the_update_module() # sw.js precaches app_update.js, which system.js imports.
+        │   ├── def test_the_crash_screen_guard_wipes_only_when_the_server_answers() # insetuIfServer, run in Node as the page defines it.
+        │   └── def test_the_panic_test_does_not_wipe_while_the_server_cannot_be_reached() # simulatePanic asks the server before it purges.
         ├── test_attestations.py    # S8: the attestation store holds every standing human approval, refuses machine origins, and is written only by itself.
         │   ├── class TestAttestationStore(_StoreCase) # Tests attestation store lifecycle, human-origin requirement, and VFS access restrictions.
         │   ├── class TestDispatchersMarkMachineOrigins(_StoreCase) # Ensures MCP and routines are correctly identified by their origin.

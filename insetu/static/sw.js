@@ -17,6 +17,7 @@ self.HOST_ASSETS = [
     '/static/extensions/system/insetu_element.js',
     '/static/extensions/system/uri.js',
     '/static/extensions/system/manifest_sync.js',
+    '/static/extensions/system/app_update.js',
     '/static/icon-192.png',
     '/static/icon-512.png'
 ];

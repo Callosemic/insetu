@@ -715,7 +715,7 @@ export class InSetuSystemSettings extends InSetuElement {
             { sectionHeading: 'System', sectionSlug: 'System', sectionIcon: 'wrench', sectionIntent: 'highlight', dividerAfter: true },
             { id: 'sys:hub', label: 'Settings', icon: 'settings-2', intent: 'highlight', onClick: () => this._openSettings() },
             { id: 'sys:docs', label: 'Docs', icon: 'book', intent: 'highlight', onClick: () => this._openDocsModal() },
-            { id: 'sys:refresh', label: 'UI Refresh', icon: 'refresh-cw', intent: 'danger', onClick: () => window.inSetu.sys.fullRefresh?.() }
+            ...(window.inSetu.sys.appShellMenuItems?.() || [])  // Update app and Reset app (app_update.js, #151)
         ];
         const pinnedSet = new Set(Array.from(this.ecosystem?.pinnedRepos || ['ALL']));
         if (allRepos.length > 0) {
