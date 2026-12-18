@@ -1,4 +1,4 @@
-"""Fast-tier LLM symbol enrichment and [stale?] description review for Cartographer."""
+"""Fast-tier LLM symbol enrichment and stale description review for Cartographer."""
 import json
 import re
 import time
@@ -15,6 +15,13 @@ from insetu.core.topology.engine_topology import (
     resolve_repo_code_index_uri,
 )
 from insetu.core.utils_core import InSetuURI, get_repo_path
+from .cartographer_markers import (
+    is_synthetic_tautology,
+    llm_tried_keys,
+    mark_llm_tried,
+    split_legacy_stale_tag,
+    stale_review_keys,
+)
 
 ENRICH_BATCH_SIZE = 25
 MAX_ENRICH_BATCHES_PER_REPO = 8
@@ -32,7 +39,7 @@ ENRICH_SYSTEM_PROMPT = (
 
 def build_enrich_symbol_context(rel_p: str, f_content: str, sym: Dict[str, Any], file_desc: str = "") -> str:
     """
-    Builds a high-signal source excerpt for Cartographer symbol enrichment and [stale?] review:
+    Builds a high-signal source excerpt for Cartographer symbol enrichment and stale review:
     - Prepends the enclosing file's 1-sentence description when known.
     - For functions <= 65 lines: includes the full function source so bottom-of-function edits are visible.
     - For classes > 65 lines: delegates to `provider.slice_interface` so all method signatures/docstrings remain visible.
@@ -91,11 +98,14 @@ def execute_cartographer_enrich(
     extract_existing_comments_fn: Callable[..., Dict[str, str]],
     map_repositories_fn: Callable[..., Any],
     sig_cache: Any,
+    skip_tried: bool = False,
 ) -> Dict[str, Any]:
     """
-    Describes '[comment required]' symbols and reviews '[stale?]' ones across batched fast-tier calls.
+    Describes undescribed symbols and reviews the ledger's stale ones across batched fast-tier calls.
     A reviewed description the LLM keeps stays word for word and is verified at the current code;
     a revised one replaces it only if the index still holds the text the LLM reviewed.
+    Every symbol sent is recorded with its body hash; skip_tried (automatic runs) leaves out one already sent at the
+    same code, so a symbol the model can't settle is not sent again on every change.
     """
     totals = {"described": 0, "kept": 0, "revised": 0}
     max_symbols_per_repo = ENRICH_BATCH_SIZE * MAX_ENRICH_BATCHES_PER_REPO
@@ -117,6 +127,9 @@ def execute_cartographer_enrich(
         to_describe: Dict[str, str] = {}
         to_review: Dict[str, Tuple[str, str, str]] = {}
         ledger_keys: Dict[str, str] = {}
+        stale_keys = stale_review_keys(ctx, r_dir)
+        tried = llm_tried_keys(ctx, r_dir) if skip_tried else set()
+        describe_keys: Dict[str, str] = {}
         for f_uri in get_topology_files_for_repo(ctx.workspace_id, r_dir):
             rel_p = InSetuURI(f_uri).path
             f_content = ctx.vfs.read(f_uri)
@@ -126,13 +139,16 @@ def execute_cartographer_enrich(
             for s in extract_file_symbols(rel_p, f_content) or []:
                 sig = s["signature"]
                 key = f"{rel_p}/{sig}"
+                if key in tried:
+                    continue
                 existing = str(comments.get(key) or comments.get(sig) or s.get("docstring") or "").strip()
                 if not existing:
                     to_describe[key] = build_enrich_symbol_context(rel_p, f_content, s, file_desc)
-                elif existing.startswith("[stale?]"):
-                    description = re.sub(r'^\[stale\?\]\s*', '', existing).strip()
+                    describe_keys[key] = f"{f_uri}::{sig}"
+                elif key in stale_keys or existing.startswith("[stale?]"):
+                    description = split_legacy_stale_tag(existing)[0]
                     to_review[key] = (existing, description, build_enrich_symbol_context(rel_p, f_content, s, file_desc))
-                    ledger_keys[key] = f"{f_uri}::{sig}"
+                    ledger_keys[key] = stale_keys.get(key) or f"{f_uri}::{sig}"
                 if len(to_describe) + len(to_review) >= max_symbols_per_repo:
                     break
             if len(to_describe) + len(to_review) >= max_symbols_per_repo:
@@ -149,6 +165,7 @@ def execute_cartographer_enrich(
         batches = [all_items[i:i + ENRICH_BATCH_SIZE] for i in range(0, len(all_items), ENRICH_BATCH_SIZE)]
         generated: Dict[str, Any] = {}
         keep_keys: List[str] = []
+        answered_ledger_keys: List[str] = []  # only batches the model answered count as tried; an outage parks nothing
 
         for b_idx, batch in enumerate(batches, start=1):
             ctx.jobs.update_progress(
@@ -170,6 +187,7 @@ def execute_cartographer_enrich(
             except Exception as e:
                 print(f"⚠️ [Cartographer Enrich] LLM batch {b_idx}/{len(batches)} failed for {r_dir}: {e}")
                 continue
+            answered_ledger_keys += [ledger_keys.get(k) or describe_keys[k] for k, _sec in batch]
 
             for key, answer in reply.items():
                 raw_ans = " ".join(str(answer or "").split()).lstrip("#").strip()
@@ -178,7 +196,7 @@ def execute_cartographer_enrich(
                     continue
                 if key in to_describe:
                     clean_desc = _first_sentence(raw_ans)
-                    if clean_desc:
+                    if clean_desc and not is_synthetic_tautology(clean_desc):
                         generated[key] = clean_desc
                         totals["described"] += 1
                 elif key in to_review:
@@ -190,10 +208,11 @@ def execute_cartographer_enrich(
                         generated[key] = {"text": raw_ans, "replaces": seen}
                         totals["revised"] += 1
 
+        mark_llm_tried(ctx, answered_ledger_keys)
         if keep_keys:
             now_ts = time.time()
             ctx.db.executemany(
-                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', updated_at = ? WHERE symbol_key = ?",
+                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', verified_doc = NULL, updated_at = ? WHERE symbol_key = ?",
                 [(now_ts, k) for k in keep_keys],
             )
             ctx.db.commit()

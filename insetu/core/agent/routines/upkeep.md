@@ -94,8 +94,8 @@ Do NOT emit patch blocks in Stage 1. Present a concise, actionable **Upkeep Audi
 
 ### Instructions for Stage 1 Report
 1. **If Scope is `all` or `docs`:**
-   - List undocumented `# [comment required]` entries and propose exact 1-sentence descriptions.
-   - For each `[stale?]` symbol (whose AST `body_hash` changed while its `CODE_INDEX.md` comment stayed the same), compare `current_comment` against `source_slice` and state either:
+   - List undocumented entries (`missing_comments`: index lines with no description) and propose exact 1-sentence descriptions.
+   - For each stale symbol (`stale_comments`: its AST `body_hash` changed while its `CODE_INDEX.md` description stayed the same), compare `current_comment` against `source_slice` and state either:
      - **[Still Accurate — Verify Hash]** if the existing comment still accurately describes the function, OR
      - **[Update Comment]** with the revised 1-sentence summary.
    - List any broken `vfs://` references in Markdown docs.
@@ -118,6 +118,6 @@ Deterministic Telemetry:
 Recent Conversation History (including Stage 1 Proposal):
 {{ history_summary }}
 Emit surgical Yomama patches to execute the approved upkeep items:
-1. **Documentation & `CODE_INDEX.md`:** Prefer `<<<<<<< TEXTEDIT` (`{{-old}}` / `{{+new}}`) or `<<<<<<< SEARCH` / `>>>>>>> REPLACE` on `CODE_INDEX.md` to fill in `[comment required]` entries, update inaccurate `[stale?]` descriptions, or strip `[stale?] ` from verified comments.
+1. **Documentation & `CODE_INDEX.md`:** Prefer `<<<<<<< TEXTEDIT` (`{{-old}}` / `{{+new}}`) or `<<<<<<< SEARCH` / `>>>>>>> REPLACE` on `CODE_INDEX.md` to add descriptions to undescribed entries and update inaccurate stale descriptions. Leave still-accurate stale descriptions unedited and list them at the end of your reply, so a person can verify them (Settings, Cartographer).
 2. **God-Object Modularization (Zero Logic Changes):** Use `<<<<<<< RELOCATE` (`SYMBOL`, `FROM`, `TO`, `>>>>>>> EXECUTE`) to move cohesive symbols byte-for-byte without rewriting function bodies, and use `<<<<<<< SEARCH` / `>>>>>>> REPLACE` to wire imports/re-exports cleanly.
 3. **Test Suite Alignment:** Prune stale imports/assertions and add focused behavioral unit tests for untested capabilities.

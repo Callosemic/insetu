@@ -1,5 +1,4 @@
 import os
-import re
 import ast
 import json
 import hashlib
@@ -39,6 +38,19 @@ from .cartographer_enrich import (
     parse_enrich_reply_map as _enrich_reply_map,
 )
 from .index_claim import index_rules_fingerprint, may_write_index, warn_index_owned_elsewhere
+from .cartographer_markers import (
+    LEGACY_PLACEHOLDERS,
+    MARKER_SETTINGS_SCHEMA,
+    clearing_settings,
+    is_synthetic_tautology,
+    marker_status,
+    daily_clearing_due,
+    reconcile_symbol,
+    rows_for_moved_symbols,
+    run_clearing,
+    set_last_clearing_run,
+    split_legacy_stale_tag,
+)
 
 CARTOGRAPHER_SETTINGS_SCHEMA = [
     {
@@ -52,13 +64,14 @@ CARTOGRAPHER_SETTINGS_SCHEMA = [
     {
         "id": "enrich_undocumented_symbols",
         "label": "LLM Symbol Enrichment (Stage 4)",
-        "button_label": "Describe Missing and Review [stale?] Symbols via Fast LLM",
+        "button_label": "Describe Missing and Review Stale Symbols via Fast LLM",
         "type": "action",
         "scope": "workspace",
         "intent": "highlight",
         "endpoint": "cartographer/enrich",
-        "description": "Batches up to 25 symbols per fast-tier LLM call: writes a one-sentence description for each '[comment required]' symbol, and reviews each '[stale?]' description against the changed code, keeping it (and clearing the flag) when it is still accurate or revising only what the code made wrong."
-    }
+        "description": "Runs the deterministic pass, then batches up to 25 symbols per fast-tier LLM call: writes a one-sentence description for each undescribed symbol, and reviews each stale description against the changed code, keeping it (and clearing its stale mark) when it is still accurate or revising only what the code made wrong."
+    },
+    *MARKER_SETTINGS_SCHEMA,
 ]
 CARTOGRAPHER_SCHEMA = {
     "symbol_ledger": {
@@ -71,7 +84,13 @@ CARTOGRAPHER_SCHEMA = {
         "verified_hash": "TEXT",
         "comment": "TEXT",
         "status": "TEXT",
+        "verified_doc": "TEXT",
+        "llm_tried_hash": "TEXT",
         "updated_at": "REAL"
+    },
+    "cartographer_state": {
+        "key": "TEXT PRIMARY KEY",
+        "value": "TEXT"
     },
     "file_descriptions": {
         "file_uri": "TEXT PRIMARY KEY",
@@ -149,6 +168,19 @@ def _background_map(
 ):
     ctx.jobs.update_progress("Mapping repository topology...")
     map_repositories(ctx.workspace_id, target_repos=target_repos)
+    when, how = clearing_settings(ctx)
+    if when == "on_change" or (when == "daily" and daily_clearing_due(ctx)):
+        scope = target_repos if when == "on_change" else None  # once a day means every repository
+        try:
+            if how == "llm":  # model calls run as their own job, never inside the map
+                ctx.jobs.submit("clear_markers_task", coalesce="args", job_category="system_background",
+                                target_repos=scope, automatic=True, stamp_daily=when == "daily")
+            else:
+                clear_index_markers(ctx, how="deterministic", target_repos=scope, automatic=True)
+                if when == "daily":
+                    set_last_clearing_run(ctx, time.time())
+        except Exception as exc:
+            print(f"⚠️ [Cartographer] Clearing index marks after the map failed; the map stands: {exc}")
     return {
         "message": "Cartography complete.",
         "next_kwargs": {"ledger_events": ledger_events or []}
@@ -161,11 +193,13 @@ def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
         basename_count = {}
         path_stack = []
         for line in text.splitlines():
-            if "#" in line and any(c in line for c in ("├──", "└──", "│")):
+            if any(c in line for c in ("├──", "└──", "│")):
+                # A line with no '#' has no description, but its name still nests the lines under it.
                 parts = line.split("#", 1)
                 left_part = parts[0]
                 clean_name = left_part.lstrip(' │├└─\t').rstrip(' \t')
-                comment = parts[1].strip()
+                has_hash = len(parts) > 1
+                comment = parts[1].strip() if has_hash else ""
                 if not clean_name:
                     continue
                 prefix_len = len(left_part) - len(left_part.lstrip(' │├└─\t'))
@@ -174,19 +208,10 @@ def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
                 bare_name = clean_name.rstrip('/')
                 path_stack.append(bare_name)
                 rel_path = "/".join(path_stack)
-                # Ignore system placeholders, reST underline artifacts, and synthetic tautologies to prevent placeholder lock-in
-                is_synthetic_tautology = (
-                    (comment.startswith((
-                        "Function ",
-                        "Class definition for ",
-                        "TypedDict contract for ",
-                        "Async handler ",
-                    )) and comment.endswith("."))
-                    or "~~~~" in comment
-                )
+                # Placeholders, reST underline artifacts and synthetic tautologies are not descriptions (no lock-in).
                 # Every entry counts toward its name's uniqueness, described or not.
                 basename_count[bare_name] = basename_count.get(bare_name, 0) + 1
-                if comment not in ("[comment required]", "[managed file]") and not is_synthetic_tautology:
+                if has_hash and comment not in (*LEGACY_PLACEHOLDERS, "[managed file]") and not is_synthetic_tautology(comment):
                     cmap[rel_path] = comment
                     cmap[f"{rel_path}/"] = comment
                     basename_comment.setdefault(bare_name, comment)
@@ -205,7 +230,7 @@ def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
             raw_index = vfs.read(str(index_path), is_absolute_artifact=True)
     live_comments = parse_text_for_comments(raw_index) if raw_index else {}
     git_comments = {}
-    if repo_path and (not live_comments or "[comment required]" in (raw_index or "")):
+    if repo_path and (not live_comments or _has_undescribed_entry(raw_index)):
         try:
             rel_index = Path(index_path).resolve().relative_to(Path(repo_path).resolve()).as_posix()
             res = execute_binary(['git', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', 'show', f'HEAD:{rel_index}'], capture_output=True, text=True, cwd=repo_path)
@@ -214,9 +239,19 @@ def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
         except Exception:
             pass
 
+    # HEAD may still hold an index from before 12-17: its tags are history, not state (the live index migrates once).
+    git_comments = {k: split_legacy_stale_tag(v)[0] for k, v in git_comments.items()}
     merged = git_comments.copy()
     merged.update(live_comments)
     return merged
+
+
+def _has_undescribed_entry(index_text) -> bool:
+    """Whether a tree line has no description (no '#', or a placeholder from an index written before 12-17)."""
+    return any(
+        any(c in line for c in ("├──", "└──")) and ("#" not in line or any(p in line for p in LEGACY_PLACEHOLDERS))
+        for line in (index_text or "").splitlines()
+    )
 
 
 def _is_path_managed(current_path: str, managed_dirs: List[str]) -> bool:
@@ -262,10 +297,8 @@ def render_ascii_tree(node, comment_map, managed_dirs, prefix="", current_path="
             comment = comment_map.get(key)
         if comment is None:
             # If the folder matches our managed list and the item itself is a file
-            if is_managed and not is_dir:
-                comment_str = " # [managed file]"
-            else:
-                comment_str = " # [comment required]"
+            # No description, no comment: whether it needs one is the ledger's business, not the index's.
+            comment_str = " # [managed file]" if (is_managed and not is_dir) else ""
         elif comment == "":
             comment_str = " #"
         else:
@@ -273,8 +306,7 @@ def render_ascii_tree(node, comment_map, managed_dirs, prefix="", current_path="
 
         # Pad the line to align the comments cleanly (e.g., at column 35)
         raw_line = f"{prefix}{connector}{key}{'/' if is_dir else ''}"
-        padded_line = raw_line.ljust(35)
-        lines.append(f"{padded_line}{comment_str}")
+        lines.append(f"{raw_line.ljust(35)}{comment_str}" if comment_str else raw_line)
         extension = "    " if is_last else "│   "
         if is_dir:
             lines.extend(render_ascii_tree(node[key], comment_map, managed_dirs, prefix + extension, next_path, symbol_map=symbol_map))
@@ -292,16 +324,9 @@ def render_ascii_tree(node, comment_map, managed_dirs, prefix="", current_path="
                     or comment_map.get(sig)
                     or sym.get("docstring")
                 )
-                if sym_comment:
-                    clean_sym_comment = re.sub(r'^\[stale\?\]\s*', '', str(sym_comment)).strip()
-                    if sym.get("is_stale"):
-                        sym_comment_str = f" # [stale?] {clean_sym_comment}"
-                    else:
-                        sym_comment_str = f" # {clean_sym_comment}"
-                else:
-                    sym_comment_str = " # [comment required]"
+                clean_sym_comment = split_legacy_stale_tag(str(sym_comment or ""))[0]
                 sym_raw_line = f"{prefix + extension}{s_conn}{sig}"
-                lines.append(f"{sym_raw_line.ljust(35)}{sym_comment_str}")
+                lines.append(f"{sym_raw_line.ljust(35)} # {clean_sym_comment}" if clean_sym_comment else sym_raw_line)
 
     return lines
 
@@ -339,7 +364,7 @@ class CartographerVerifySymbolsPayload(TypedDict, total=False):
     verify_all_documented: Optional[bool]
 
 
-@cartographer_bp.route('verify_symbols', methods=['POST'], request_schema=CartographerVerifySymbolsPayload, docstring="[sync] Marks specified symbol_keys (or all documented symbols in a repo) as verified at their current AST body_hash, clearing [stale?] flags.")
+@cartographer_bp.route('verify_symbols', methods=['POST'], request_schema=CartographerVerifySymbolsPayload, docstring="[sync] Marks specified symbol_keys (or all documented symbols in a repo) as verified at their current AST body_hash, clearing their stale marks in the ledger.")
 def api_cartographer_verify_symbols(ctx):
     data = ctx.payload or {}
     repo = str(data.get("repo") or "").strip()
@@ -353,7 +378,7 @@ def api_cartographer_verify_symbols(ctx):
             if not clean_k:
                 continue
             cur = ctx.db.execute(
-                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', updated_at = ? "
+                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', verified_doc = NULL, updated_at = ? "
                 "WHERE (symbol_key = ? OR filepath || '/' || signature = ? OR symbol_name = ?) AND comment != ''",
                 (now_ts, clean_k, clean_k, clean_k),
             )
@@ -361,13 +386,13 @@ def api_cartographer_verify_symbols(ctx):
     elif verify_all:
         if repo:
             cur = ctx.db.execute(
-                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', updated_at = ? "
+                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', verified_doc = NULL, updated_at = ? "
                 "WHERE repo = ? AND comment != '' AND status = 'stale'",
                 (now_ts, repo),
             )
         else:
             cur = ctx.db.execute(
-                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', updated_at = ? "
+                "UPDATE symbol_ledger SET verified_hash = body_hash, status = 'verified', verified_doc = NULL, updated_at = ? "
                 "WHERE comment != '' AND status = 'stale'",
                 (now_ts,),
             )
@@ -400,7 +425,7 @@ class CartographerEnrichPayload(TypedDict, total=False):
     repo: Optional[str]
 
 
-@cartographer_bp.route('enrich', methods=['POST'], request_schema=CartographerEnrichPayload, docstring="Describes '[comment required]' symbols and reviews '[stale?]' descriptions against their changed code in batched fast-tier LLM calls (up to 25 symbols per call).")
+@cartographer_bp.route('enrich', methods=['POST'], risk="ui_only", request_schema=CartographerEnrichPayload, docstring="Runs the deterministic clearing pass, then describes undescribed symbols and reviews stale descriptions against their changed code in batched fast-tier LLM calls (up to 25 symbols per call).")
 def api_cartographer_enrich(ctx):
     data = ctx.payload or {}
     target_repo = str(data.get("repo") or "").strip() or None
@@ -408,20 +433,67 @@ def api_cartographer_enrich(ctx):
     return {"status": "accepted", "job_id": job_id}, 202
 
 
-@cartographer_bp.worker("enrich_task")
-def _background_enrich(ctx, repo: Optional[str] = None, job_id: Optional[str] = None):
-    """Delegates batched symbol enrichment and [stale?] review to cartographer_enrich.execute_cartographer_enrich."""
+def _repo_configs(ctx, repos: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     all_cfgs = [c for c in ctx.config.get("target_repos", []) if isinstance(c, dict) and c.get("repo_dir")]
-    repo_configs = [c for c in all_cfgs if c.get("repo_dir") == repo] if repo else all_cfgs
-    if repo and not repo_configs:
-        repo_configs = [{"repo_dir": repo}]
+    picked = [c for c in all_cfgs if c.get("repo_dir") in repos] if repos else all_cfgs
+    return picked or [{"repo_dir": r} for r in (repos or [])]
+
+
+def _enrich(ctx, repo_configs, skip_tried=False):
     return execute_cartographer_enrich(
         ctx,
         repo_configs=repo_configs,
         extract_existing_comments_fn=extract_existing_comments,
         map_repositories_fn=map_repositories,
         sig_cache=_CARTOGRAPHER_SIG_CACHE,
+        skip_tried=skip_tried,
     )
+
+
+def clear_index_markers(ctx, how: Optional[str] = None, target_repos: Optional[List[str]] = None,
+                        automatic: bool = False) -> Dict[str, Any]:
+    """Clears what it can of the stale and missing marks: the deterministic pass, then (how='llm') the LLM pass.
+
+    An automatic run (after a map, or the daily one) never sends the model a symbol it already tried at the same code;
+    a run a person starts tries everything again."""
+    how = how or clearing_settings(ctx)[1]
+    return run_clearing(ctx, how, _repo_configs(ctx, target_repos), map_repositories, _CARTOGRAPHER_SIG_CACHE,
+                        lambda c, cfgs: _enrich(c, cfgs, skip_tried=automatic))
+
+
+@cartographer_bp.worker("enrich_task")
+def _background_enrich(ctx, repo: Optional[str] = None, job_id: Optional[str] = None):
+    """The deterministic pass, then batched LLM description and review (cartographer_enrich.execute_cartographer_enrich)."""
+    repo_configs = _repo_configs(ctx, [repo] if repo else None)
+    run_clearing(ctx, "deterministic", repo_configs, map_repositories, _CARTOGRAPHER_SIG_CACHE, _enrich)
+    return _enrich(ctx, repo_configs)
+
+
+@cartographer_bp.worker("clear_markers_task")
+def _background_clear_markers(ctx, how: Optional[str] = None, target_repos: Optional[List[str]] = None,
+                              automatic: bool = False, stamp_daily: bool = False, job_id: Optional[str] = None):
+    result = clear_index_markers(ctx, how=how, target_repos=target_repos, automatic=automatic)
+    if stamp_daily:
+        set_last_clearing_run(ctx, time.time())
+    return {"message": f"Cleared {result['cleared']} index mark(s).", "artifact": result}
+
+
+@cartographer_bp.route('clear_markers', methods=['POST'], risk="ui_only", docstring="Clears stale and missing index marks now with the workspace's clearing method (deterministic, or LLM after the deterministic pass).")
+def api_cartographer_clear_markers(ctx):
+    job_id = ctx.jobs.submit("clear_markers_task", job_category="ui_blocking")
+    return {"status": "accepted", "job_id": job_id}, 202
+
+
+class CartographerMarkersPayload(TypedDict, total=False):
+    repo: Optional[str]
+
+
+@cartographer_bp.route('markers', methods=['GET'], request_schema=CartographerMarkersPayload, docstring="[sync] Lists, per repository, how many symbols are stale or undescribed and how many index entries have no description, with the stale symbols.")
+def api_cartographer_markers(ctx):
+    repo = str((ctx.payload or {}).get("repo") or "").strip() or None
+    if repo and repo not in {c.get("repo_dir") for c in _repo_configs(ctx)}:
+        return {"error": f"'{repo}' is not a configured repository."}, 400
+    return marker_status(ctx, resolve_repo_code_index_uri, _repo_configs(ctx, [repo] if repo else None))
 
 
 def _remember_index_descriptions(ctx, repo_dir, present_files, present_dirs, comments, stored_descriptions):
@@ -605,11 +677,13 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
                 if extracted_syms:
                     symbol_map[rel_f] = [dict(s) for s in extracted_syms]
 
-        # Reconcile extracted AST symbols with symbol_ledger to detect silent implementation drift ([stale?])
+        if extra_comments and not may_write_index(repo_path, workspace_id, index_rules_fingerprint(config, cfg, include_symbols))[0]:
+            return  # a clearing pass for an index another workspace writes would verify text that never lands
+        # Reconcile extracted AST symbols with symbol_ledger: the ledger, not the index text, says what is stale or missing.
         if include_symbols and symbol_map:
             try:
                 existing_rows = ctx.db.execute(
-                    "SELECT symbol_key, body_hash, verified_hash, comment, status FROM symbol_ledger WHERE repo = ?",
+                    "SELECT symbol_key, signature, body_hash, verified_hash, comment, status, verified_doc, llm_tried_hash FROM symbol_ledger WHERE repo = ?",
                     (repo_dir,),
                 ).fetchall()
                 ledger_map = {r["symbol_key"]: dict(r) for r in existing_rows}
@@ -619,6 +693,7 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
             now_ts = time.time()
             upserts = []
             seen_keys = set()
+            moved_from = rows_for_moved_symbols(ledger_map, repo_dir, symbol_map)
             for rel_f, syms in symbol_map.items():
                 f_uri = f"vfs://{repo_dir}/{rel_f}"
                 for sym in syms:
@@ -627,71 +702,21 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
                     sym_key = f"{f_uri}::{sig}"
                     seen_keys.add(sym_key)
                     b_hash = sym.get("body_hash") or ""
+                    prev = ledger_map.get(sym_key) or moved_from.get(sym_key)
                     raw_comment = (
                         comments.get(sym_rel_key)
                         or comments.get(f"{rel_f}::{sig}")
                         or comments.get(sig)
                         or sym.get("docstring")
+                        or (moved_from[sym_key].get("comment") if sym_key in moved_from else "")  # moved, name not unique
                         or ""
                     ).strip()
-                    has_stale_tag_in_index = raw_comment.startswith("[stale?]")
-                    clean_comment = re.sub(r'^\[stale\?\]\s*', '', raw_comment).strip()
-                    prev = ledger_map.get(sym_key)
-
-                    if not clean_comment:
-                        status = "missing"
-                        v_hash = ""
-                        is_stale = False
-                    elif prev is None:
-                        if has_stale_tag_in_index:
-                            status = "stale"
-                            v_hash = ""
-                            is_stale = True
-                        else:
-                            status = "verified"
-                            v_hash = b_hash
-                            is_stale = False
-                    else:
-                        prev_comment = (prev.get("comment") or "").strip()
-                        prev_v_hash = (prev.get("verified_hash") or "").strip()
-                        prev_status = (prev.get("status") or "verified").strip()
-                        # If the comment text in CODE_INDEX.md was updated (or [stale?] was explicitly removed by the user/agent)
-                        if clean_comment != prev_comment and not has_stale_tag_in_index:
-                            status = "verified"
-                            v_hash = b_hash
-                            is_stale = False
-                        elif prev_status == "stale" and not has_stale_tag_in_index and prev.get("body_hash") == b_hash:
-                            # Operator stripped [stale?] in CODE_INDEX.md to confirm existing comment is still accurate
-                            status = "verified"
-                            v_hash = b_hash
-                            is_stale = False
-                        elif prev_v_hash and b_hash != prev_v_hash:
-                            status = "stale"
-                            v_hash = prev_v_hash
-                            is_stale = True
-                        elif prev_status == "stale":
-                            status = "stale"
-                            v_hash = prev_v_hash
-                            is_stale = True
-                        else:
-                            status = "verified"
-                            v_hash = b_hash
-                            is_stale = False
-
-                    sym["is_stale"] = is_stale
-                    comments[sym_rel_key] = f"[stale?] {clean_comment}" if (is_stale and clean_comment) else clean_comment
-                    upserts.append((
-                        sym_key,
-                        repo_dir,
-                        f_uri,
-                        sym["name"],
-                        sig,
-                        b_hash,
-                        v_hash,
-                        clean_comment,
-                        status,
-                        now_ts,
-                    ))
+                    clean_comment, had_tag = split_legacy_stale_tag(raw_comment)
+                    status, v_hash, v_doc = reconcile_symbol(prev, clean_comment, had_tag, b_hash, str(sym.get("docstring") or ""))
+                    sym["is_stale"] = status == "stale"
+                    comments[sym_rel_key] = clean_comment
+                    tried = (prev or {}).get("llm_tried_hash")
+                    upserts.append((sym_key, repo_dir, f_uri, sym["name"], sig, b_hash, v_hash, clean_comment, status, v_doc, tried, now_ts))
                 symbol_sig_parts.append((
                     rel_f,
                     tuple((s["signature"], s.get("body_hash", ""), bool(s.get("is_stale"))) for s in syms),
@@ -701,8 +726,8 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
                 if upserts:
                     ctx.db.executemany(
                         "INSERT OR REPLACE INTO symbol_ledger "
-                        "(symbol_key, repo, filepath, symbol_name, signature, body_hash, verified_hash, comment, status, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "(symbol_key, repo, filepath, symbol_name, signature, body_hash, verified_hash, comment, status, verified_doc, llm_tried_hash, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         upserts,
                     )
                 stale_keys = [k for k in ledger_map.keys() if k not in seen_keys]
@@ -741,12 +766,8 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
         post_sig = (tuple(filtered_files), hash(rendered_index), tuple(managed_dirs), tuple(symbol_sig_parts), comments_sig, False)
         _CARTOGRAPHER_SIG_CACHE.put(cache_key, post_sig)
 
-        missing = sum(1 for line in tree_lines if "[comment required]" in line)
         if not silent:
-            if missing > 0:
-                print(f"  └─ ✅ Index updated. ⚠️ {missing} placeholders require attention.")
-            else:
-                print(f"  └─ ✅ Index updated. Perfect documentation parity.")
+            print("  └─ ✅ Index updated.")
     def process_repo_until_settled(config):
         for _attempt in range(MAX_INDEX_RACE_RETRIES):
             if process_repo(config) != INDEX_CHANGED_DURING_MAP:

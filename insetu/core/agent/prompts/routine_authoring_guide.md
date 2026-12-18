@@ -80,6 +80,6 @@ Evaluate verification results without emitting patches.
 * **Common `exec` Capabilities:**
   * `topology.overview`, `topology.verify_plan_targets`, `topology.audit_upkeep`
   * `gather.pack_selection`
-  * `cartographer.extract`, `cartographer.verify_symbols`, `cartographer.enrich`
+  * `cartographer.extract`, `cartographer.verify_symbols`, `cartographer.markers` (`cartographer.enrich` is started by a person)
   * `bridge.sync`, `bridge.turn_diff`, `bridge.commit_message`
   * `testing.request`, `agent.ensure_plan_file`

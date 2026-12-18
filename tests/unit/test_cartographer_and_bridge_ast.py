@@ -134,7 +134,7 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         self.assertEqual(js_syms[0]["docstring"], "Formats currency strings for display.")
         self.assertEqual(js_syms[1]["signature"], "class CartWidget")
     def test_cartographer_map_repositories_three_tier_waterfall_sentinels(self):
-        """map_repositories renders Tier 1 map comments, Tier 2 docstrings, and Tier 3 '# [comment required]' sentinels on undocumented symbols."""
+        """map_repositories renders Tier 1 map comments and Tier 2 docstrings; an undocumented symbol gets no comment (the ledger marks it missing)."""
         (self.repo_dir / "service.py").write_text(
             "class AuthGateway:\n"
             "    \"\"\"Handles token authentication.\"\"\"\n"
@@ -155,7 +155,7 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         self.assertIn("class AuthGateway", index_content)
         self.assertIn("# Handles token authentication.", index_content)
         self.assertIn("def undocumented_fn(x, y)", index_content)
-        self.assertIn("def undocumented_fn(x, y)   # [comment required]", index_content)
+        self.assertIn("── def undocumented_fn(x, y)\n", index_content)
 
     def test_cartographer_extract_capability_for_py_and_js(self):
         """cartographer.extract slices exact class, method, and function spans including decorators and JSDoc."""

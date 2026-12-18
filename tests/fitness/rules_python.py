@@ -2189,21 +2189,7 @@ def check_python_files():
     check_exec_routes(PROJECT_ROOT, report=True)
     # THREAD_ORIGIN_MANDATE: one-off threads carry their starter's context; long-lived loops start clean (reviewed)
     check_thread_context(PROJECT_ROOT, report=True)
-    # Validate CODE_INDEX.md has no unresolved file/directory Cartographer placeholders
-    code_index_path = PROJECT_ROOT / "CODE_INDEX.md"
-    if code_index_path.exists():
-        for idx, line in enumerate(code_index_path.read_text(encoding="utf-8").splitlines(), start=1):
-            if "[comment required]" in line:
-                tree_entry = line.split("#", 1)[0].lstrip(" │├└─\t").strip()
-                if tree_entry.startswith(("def ", "async def ", "class ", "function ")):
-                    continue
-                report_violation(
-                    "CARTOGRAPHER_PLACEHOLDER_BAN",
-                    code_index_path,
-                    idx,
-                    f"Unresolved file/directory '# [comment required]' placeholder in CODE_INDEX.md: {line.strip()}"
-                )
-
+    # CODE_INDEX.md's undescribed entries are the index's own to-do list, never a fitness failure (owner's call, 12-17).
 
 def _collect_module_exports(py_path: Path) -> Optional[set]:
     """Collects all top-level bound names (defs, classes, imports, assignments) and lazy SDK re-exports for a Python file."""

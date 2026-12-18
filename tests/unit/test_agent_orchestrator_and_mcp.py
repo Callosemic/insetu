@@ -1126,7 +1126,8 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         sync_vfs_barrier("default")
 
         idx_text_v2 = idx_file.read_text(encoding="utf-8")
-        self.assertIn("[stale?] Computes standard 10 percent sales tax.", idx_text_v2)
+        self.assertIn("# Computes standard 10 percent sales tax.", idx_text_v2)
+        self.assertNotIn("[stale?]", idx_text_v2, "the stale mark lives in the cartographer's ledger, not the index")
 
         # 4. Run topology.audit_upkeep and verify stale_comments and god_objects detection
         audit_res = sys_ctx.call("topology.audit_upkeep", repo="alpha", scope="all", god_object_min_lines=3, god_object_min_symbols=1)
@@ -1134,11 +1135,11 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         stale_list = audit_res["docs_drift"]["stale_comments"]
         self.assertTrue(any(s["symbol_name"] == "calculate_tax" for s in stale_list))
         self.assertTrue(any(g["filepath"] == "vfs://alpha/service.py" for g in audit_res["god_objects"]))
-        # 5. Verify cartographer.verify_symbols clears the [stale?] flag once reviewed
+        # 5. Verify cartographer.verify_symbols clears the stale mark once reviewed
         ver_res = sys_ctx.call("cartographer.verify_symbols", repo="alpha", symbols=["calculate_tax"])
         self.assertGreaterEqual(ver_res["verified_count"], 1)
-        idx_text_v3 = idx_file.read_text(encoding="utf-8")
-        self.assertNotIn("[stale?]", idx_text_v3)
+        audit_after = sys_ctx.call("topology.audit_upkeep", repo="alpha", scope="docs")
+        self.assertFalse(any(s["symbol_name"] == "calculate_tax" for s in audit_after["docs_drift"]["stale_comments"]))
         # 6. Verify {{ymm:<char>x<N>}} transport escape macros expand cleanly in expand_macros and apply_block_in_memory
         from insetu.core.bridge.bridge_fuzzy import expand_macros as _expand_macros, apply_block_in_memory as _apply_block_in_memory
         escaped_sample = "{{ymm:`x3}}text\n{{ymm:<x7}} SEARCH\n{{ymm:=x7}}\n{{ymm:>x7}} REPLACE\n{{ymm:`x3}}"

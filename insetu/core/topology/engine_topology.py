@@ -2036,7 +2036,7 @@ def api_topology_audit_upkeep(ctx):
             idx_text = ctx.vfs.read(idx_uri) or ""
             if idx_text:
                 for line_no, line in enumerate(idx_text.splitlines(), start=1):
-                    if "[comment required]" in line:
+                    if any(m in line for m in ("├──", "└──")) and ("#" not in line or "[comment required]" in line):
                         clean_item = line.split("#", 1)[0].lstrip(" │├└─\t").strip()
                         missing_comments.append({
                             "index_uri": idx_uri,

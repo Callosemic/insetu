@@ -24,13 +24,13 @@ Provide all workspace file modifications and `QUERY_CONTEXT` probes exclusively 
 * **Genesis Patches:** To create a brand-new file, leave the `SEARCH` block empty and make the first sentence of its `COMMENT` a one-line description of the new file, which the Cartographer uses as the file's `CODE_INDEX.md` entry (`<<<<<<< SEARCH\n=======`).
 
 ### 2. Inline Prose & Comment Edits (`TEXTEDIT`)
-When updating Markdown prose, `CODE_INDEX.md` comments (`# [comment required]` or `# [stale?]`), or single-line text without repeating large multi-line blocks, use `<<<<<<< TEXTEDIT` with inline `{{-delete}}` and `{{+insert}}` markers:
+When updating Markdown prose, `CODE_INDEX.md` descriptions (an entry with no description has no `#` comment), or single-line text without repeating large multi-line blocks, use `<<<<<<< TEXTEDIT` with inline `{{-delete}}` and `{{+insert}}` markers:
 ```text
 <<<<<<< FILE: vfs://repo_name/CODE_INDEX.md
 <<<<<<< COMMENT
 Document newly added helper in CODE_INDEX.md.
 <<<<<<< TEXTEDIT
-│   ├── def my_helper(ctx) # {{-[comment required]}}{{+Validates incoming payloads against the active schema.}}
+│   ├── def my_helper(ctx){{+ # Validates incoming payloads against the active schema.}}
 >>>>>>> REPLACE
 ```
 

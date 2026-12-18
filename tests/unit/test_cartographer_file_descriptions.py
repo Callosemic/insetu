@@ -174,7 +174,7 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         sync_vfs_barrier("default")
         self.assertIn("# Parses widget manifests.", self._index_line("documented.py"))
         self.assertIn("# Hand-written description.", self._index_line("kept.py"))
-        self.assertIn("# [comment required]", self._index_line("bare.py"))
+        self.assertNotIn("#", self._index_line("bare.py"), "no description, no comment: the ledger keeps the to-do")
 
     def test_genesis_patch_comment_describes_the_new_file(self):
         (self.repo_dir / "CODE_INDEX.md").write_text(
@@ -232,7 +232,7 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         self._remap()
         self._write_index("└── trimmed.py")
         self._remap()
-        self.assertIn("# [comment required]", self._index_line("trimmed.py"))
+        self.assertNotIn("#", self._index_line("trimmed.py"))
 
     def _symbol_line(self, filename):
         lines = (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8").splitlines()
@@ -246,20 +246,20 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
             "├── a.py                            # Runs A.",
             "│   └── def main(argv)              # Hand-written: runs A.",
             "└── b.py                            # Runs B.",
-            "    └── def main(argv)              # [comment required]",
+            "    └── def main(argv)",
         )
         (self.repo_dir / "c.py").write_text("def main(argv):\n    return 3\n", encoding="utf-8")
         self._remap()
         self.assertIn("# Hand-written: runs A.", self._symbol_line("a.py"))
-        self.assertIn("# [comment required]", self._symbol_line("b.py"))
-        self.assertIn("# [comment required]", self._symbol_line("c.py"))
+        self.assertNotIn("#", self._symbol_line("b.py"))
+        self.assertNotIn("#", self._symbol_line("c.py"))
 
     def test_an_index_edit_that_lands_during_a_map_is_kept(self):
         (self.repo_dir / "a.py").write_text("def main(argv):\n    return 1\n", encoding="utf-8")
         self._write_index("└── a.py                            # Runs A.")
         self._remap()
         edited = (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8").replace(
-            "def main(argv)              # [comment required]", "def main(argv)              # Hand-written during the map."
+            "└── def main(argv)\n", "└── def main(argv)              # Hand-written during the map.\n"
         )
         self.assertIn("Hand-written", edited)
         (self.repo_dir / "new_file.py").write_text("X = 1\n", encoding="utf-8")  # gives the map something to add
@@ -309,7 +309,8 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         (self.repo_dir / "a.py").write_text(source.replace("return 1", "return 2"), encoding="utf-8")
         self._remap()
         text = (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8")
-        self.assertIn("# [stale?] Returns one; callers rely on that (see ADR 7).", text)
+        self.assertIn("def keep()                  # Returns one; callers rely on that (see ADR 7).", text, "stale lives in the ledger")
+        self.assertNotIn("[stale?]", text)
         prompts = []
 
         def fake_llm(capability, **kwargs):
@@ -327,7 +328,9 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         self.assertIn("CURRENT DESCRIPTION: Returns one; callers rely on that (see ADR 7).", prompts[0])
         self.assertEqual((result["artifact"]["described"], result["artifact"]["kept"], result["artifact"]["revised"]), (1, 1, 1))
         text = (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8")
-        self.assertIn("def keep()                  # Returns one; callers rely on that (see ADR 7).", text, "kept word for word, flag cleared")
+        self.assertIn("def keep()                  # Returns one; callers rely on that (see ADR 7).", text, "kept word for word")
+        keep_row = ctx.db.execute("SELECT status FROM symbol_ledger WHERE symbol_name = 'keep'").fetchone()
+        self.assertEqual(keep_row["status"], "verified", "KEEP clears the stale mark in the ledger")
         self.assertIn("def revise()                # Returns two.", text)
         self.assertIn("def gap()                   # Returns two as well.", text)
         self.assertNotIn("[stale?]", text)
@@ -351,7 +354,7 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
 
         def fake_llm(capability, **kwargs):
             edited = (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8").replace(
-                "[stale?] Returns one.", "Returns two, said the person."
+                "# Returns one.", "# Returns two, said the person."
             )
             execute_vfs_save("default", "vfs://alpha/CODE_INDEX.md", edited)
             return {"text": json.dumps({"a.py/def revise()": "Returns two, said the LLM."})}

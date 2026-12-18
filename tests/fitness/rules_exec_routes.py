@@ -84,7 +84,6 @@ EXEC_ROUTE_REVIEWED: Dict[str, str] = {
     "insetu/core/bridge/engine_bridge.py::ast_relocate": _NODE_CHECK + " Through bridge sync.",
     "insetu/core/bridge/engine_bridge.py::ast_rename": _NODE_CHECK + " Through bridge sync.",
     "insetu/core/bridge/engine_bridge.py::compile_telemetry": _GIT_INIT_20 + " Through the code index filename tree.",
-    "insetu/core/cartographer/cartographer.py::enrich": _GIT_INIT_20 + " Through its enrich worker.",
     "insetu/core/cartographer/cartographer.py::verify_symbols": "Read only: looks symbols up in the repository.",
     "insetu/core/fs/engine_fs.py::git_diff": "Read only: git diff.",
     "insetu/core/gather/engine_gather.py::context/assemble": _GIT_INIT_20 + " Through the topology clamp.",

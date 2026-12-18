@@ -601,20 +601,40 @@ insetu/
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── cartographer.py     # [VFS Topology Mapper]
 │   │   │   │   ├── def extract_existing_comments(index_path, repo_path, vfs_content) # [stale?] Pass 1: Extracts path-scoped and basename comments from VFS content, falling back to Git history only if empty.
-│   │   │   │   ├── def render_ascii_tree(node, comment_map, managed_dirs, prefix, ...) # Pass 2: Builds the new tree and injects the 3-tier waterfall comments and shallow AST symbol children.
+│   │   │   │   ├── def render_ascii_tree(node, comment_map, managed_dirs, prefix, ...) # [stale?] Pass 2: Builds the new tree and injects the 3-tier waterfall comments and shallow AST symbol children.
 │   │   │   │   ├── class CartographerExtractPayload(TypedDict) # Request schema for AST symbol source slice extraction.
 │   │   │   │   ├── def api_cartographer_extract(ctx) # Slices and returns the exact AST source block for a target class, method, or function.
 │   │   │   │   ├── class CartographerVerifySymbolsPayload(TypedDict) # Request schema for marking symbol body hashes as verified.
-│   │   │   │   ├── def api_cartographer_verify_symbols(ctx) # Marks specified symbols as verified at their current AST body_hash, clearing [stale?] flags.
+│   │   │   │   ├── def api_cartographer_verify_symbols(ctx) # [stale?] Marks specified symbols as verified at their current AST body_hash, clearing [stale?] flags.
 │   │   │   │   ├── class CartographerClaimIndexPayload(TypedDict) # Request schema naming the repository whose CODE_INDEX.md claim should transfer to this workspace.
 │   │   │   │   ├── def api_cartographer_claim_index(ctx) # Human-only route transferring a shared clone's CODE_INDEX.md write claim to the active workspace.
 │   │   │   │   ├── class CartographerEnrichPayload(TypedDict) # Request schema for fast-tier LLM symbol comment enrichment.
 │   │   │   │   ├── def api_cartographer_enrich(ctx) # Batches undocumented or stale symbol snippets into a fast-tier LLM call and updates CODE_INDEX.md.
-│   │   │   │   └── def map_repositories(workspace_id, silent, target_repos, extra_comments, ...) # Maps tracked repository file trees and AST symbols into CODE_INDEX.md, honoring shared-clone index claims.
+│   │   │   │   ├── def clear_index_markers(ctx, how, target_repos, automatic) # Clears what it can of the stale and missing marks: the deterministic pass, then (how='llm') the LLM pass.
+│   │   │   │   ├── def api_cartographer_clear_markers(ctx) # [comment required]
+│   │   │   │   ├── class CartographerMarkersPayload(TypedDict) # [comment required]
+│   │   │   │   ├── def api_cartographer_markers(ctx) # [comment required]
+│   │   │   │   └── def map_repositories(workspace_id, silent, target_repos, extra_comments, ...) # [stale?] Maps tracked repository file trees and AST symbols into CODE_INDEX.md, honoring shared-clone index claims.
 │   │   │   ├── cartographer_enrich.py # Fast-tier LLM symbol enrichment and [stale?] description review for Cartographer.
 │   │   │   │   ├── def build_enrich_symbol_context(rel_p, f_content, sym, file_desc) # Builds a high-signal source excerpt for Cartographer symbol enrichment and [stale?] review: - Prepends the enclosing file's 1-sentence descr...
 │   │   │   │   ├── def parse_enrich_reply_map(llm_res) # Extracts and parses the JSON key->description map from an llm.complete response.
-│   │   │   │   └── def execute_cartographer_enrich(ctx, repo_configs, extract_existing_comments_fn, map_repositories_fn, ...) # Describes '[comment required]' symbols and reviews '[stale?]' ones across batched fast-tier calls.
+│   │   │   │   └── def execute_cartographer_enrich(ctx, repo_configs, extract_existing_comments_fn, map_repositories_fn, ...) # [stale?] Describes '[comment required]' symbols and reviews '[stale?]' ones across batched fast-tier calls.
+│   │   │   ├── cartographer_markers.py # New: the index's review state (stale, missing) and clearing it, by when (on change, daily, manual) and how (deterministic, or LLM after it).
+│   │   │   │   ├── def clearing_settings(ctx) # The workspace's (when, how), each falling back to its default when unset or unknown.
+│   │   │   │   ├── def get_last_clearing_run(ctx) # [comment required]
+│   │   │   │   ├── def set_last_clearing_run(ctx, ts) # [comment required]
+│   │   │   │   ├── def daily_clearing_due(ctx, now) # A day has passed since the last daily run finished (the run stamps itself only after it ran).
+│   │   │   │   ├── def rows_for_moved_symbols(ledger_map, repo_dir, symbol_map) # {new symbol_key: old ledger row} for symbols that moved to another file of the repository unchanged.
+│   │   │   │   ├── def split_legacy_stale_tag(raw_comment) # (description without a leading '[stale?] ', whether the tag was there).
+│   │   │   │   ├── def reconcile_symbol(prev, description, had_legacy_tag, body_hash, ...) # (status, verified_hash, verified_doc) for one symbol after a map.
+│   │   │   │   ├── def stale_review_keys(ctx, repo_dir) # {'<rel path>/<signature>': symbol_key} for every stale symbol of a repository.
+│   │   │   │   ├── def deterministic_clearing(ctx, repo_dir) # Descriptions to write for stale symbols whose docstring changed together with their code.
+│   │   │   │   ├── def run_clearing(ctx, how, repo_configs, map_repositories_fn, ...) # The deterministic pass over every repository, then (how='llm') the LLM pass on what is left.
+│   │   │   │   ├── def llm_tried_keys(ctx, repo_dir) # '<rel path>/<signature>' of every symbol the LLM was already sent at its current code.
+│   │   │   │   ├── def mark_llm_tried(ctx, symbol_keys) # [comment required]
+│   │   │   │   ├── def is_synthetic_tautology(text) # Text the index parser drops on read-back ('Function f.'), so writing it would never settle the symbol.
+│   │   │   │   ├── def undescribed_index_entries(index_text) # Tree entries of an index with no description (no '#'), as their bare names.
+│   │   │   │   └── def marker_status(ctx, resolve_index_uri_fn, repo_configs, limit) # Per repository: how many symbols are stale or undescribed and how many index entries have no description, with the stale symbols listed (up...
 │   │   │   └── index_claim.py      # Decides which workspace writes a clone's CODE_INDEX.md when several workspaces or insetu instances mount that clone with different index rul...
 │   │   │       ├── def index_rules_fingerprint(repo_cfg, workspace_cfg, include_symbols) # Hashes the configuration that shapes a CODE_INDEX.md render, so two workspaces can tell whether their renders agree.
 │   │   │       ├── def may_write_index(repo_path, workspace_id, rules, take_over) # Returns (allowed, holder): whether this workspace may write the clone's CODE_INDEX.md, and which workspace holds the claim.
@@ -1277,7 +1297,7 @@ insetu/
 │   │   │       ├── class TopologyLandmarksPayload(TypedDict) # Request schema for topology.landmarks: an optional repository name.
 │   │   │       ├── def api_topology_landmarks(ctx) # Resolves repository landmarks for one repository (the first mounted one when none is named).
 │   │   │       ├── class AuditUpkeepPayload(TypedDict) # Request schema for running a deterministic codebase upkeep audit.
-│   │   │       ├── def api_topology_audit_upkeep(ctx) # Read-only audit of documentation/symbol drift, God-object candidates, test relevance and leftover *.conflict_* files.
+│   │   │       ├── def api_topology_audit_upkeep(ctx) # [stale?] Read-only audit of documentation/symbol drift, God-object candidates, test relevance and leftover *.conflict_* files.
 │   │   │       ├── class CleanConflictsPayload(TypedDict) # Request schema for topology.clean_conflicts: the conflict files a person reviewed.
 │   │   │       └── def api_topology_clean_conflicts(ctx) # Human-only: deletes the listed *.conflict_* files and refuses any other path.
 │   │   └── utils_core.py           # [Workspace Physics & Universal Utils]
@@ -1934,12 +1954,16 @@ insetu/
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.
         │   └── class TestCanonicalURIs(unittest.TestCase) # [stale?] Tests canonical URI enforcement, InSetuURI normalization, and legacy database ledger migration logic.
         ├── test_cartographer_and_bridge_ast.py # Unit tests for Cartographer AST symbol extraction, 3-tier waterfall indexing, and Yomama RELOCATE/RENAME.
-        │   └── class TestCartographerAndBridgeAst(unittest.TestCase) # Tests AST symbol extraction, file relocation, and bridge-level rename operations.
+        │   └── class TestCartographerAndBridgeAst(unittest.TestCase) # [stale?] Tests AST symbol extraction, file relocation, and bridge-level rename operations.
         ├── test_cartographer_file_descriptions.py # Tests that the Cartographer derives file descriptions from docstrings instead of leaving placeholders.
         │   ├── class TestDescribeSourceFile(unittest.TestCase) # describe_source_file derives a description from the file itself (docstrings, leading comments, frontmatter, metadata), never symbol docs.
-        │   └── class TestMapRepositoriesFileFallback(unittest.TestCase) # map_repositories describes a new file from its docstring when the index has no line for it.
+        │   └── class TestMapRepositoriesFileFallback(unittest.TestCase) # [stale?] map_repositories describes a new file from its docstring when the index has no line for it.
         ├── test_cartographer_index_claim.py # Checks the CODE_INDEX.md claim: the first workspace to map claims the index, a workspace with other rules leaves it alone, matching rules ma...
         │   └── class TestIndexClaim(unittest.TestCase) # may_write_index arbitrates CODE_INDEX.md writes through a claim file in the clone's git directory.
+        ├── test_cartographer_markers.py # New: markers leave the index, migration, editing verifies, the deterministic and LLM passes, when, the queue, and who may start a run.
+        │   ├── class TestMarkersLeaveTheIndex(unittest.TestCase) # The same isolated one-repository workspace as the file-description tests, without their tests.
+        │   ├── class TestMarkerRoutes(unittest.TestCase) # [comment required]
+        │   └── class TestMarkersReviewFixes(TestMarkersLeaveTheIndex) # The paired check's findings (Fable and Opus, 12-17), each reproduced before its fix.
         ├── test_child_env.py       # S3 tests: purposes, credential stripping for repository code, per-repository passthrough, a real env run showing no token or key, preview's...
         │   ├── class TestChildEnvPurposes(_EnvCase) # Validates environment inheritance and credential filtering based on command purpose.
         │   ├── class TestRepositoryProcesses(_EnvCase) # Preview servers and test runners use repo_code, and a real child sees neither the token nor a key.
