@@ -2,6 +2,26 @@
 
 <!-- version list -->
 
+## v0.52.0 (2026-12-17)
+
+### Bug Fixes
+
+- **offline**: Send queued edits while online and keep every startup module offline
+  ([`023bbbc`](https://github.com/Callosemic/insetu/commit/023bbbc8e41a917148a5f12cc4e6c8ed3ddac500))
+
+- **system**: Keep the offline copy when UI Refresh cannot reach the server
+  ([#151](https://github.com/Callosemic/insetu/pull/151),
+  [`6960a0f`](https://github.com/Callosemic/insetu/commit/6960a0f9bbc304b98d4822ca23308440df9396f9))
+
+- **testing**: Start the release profile with bash so the Tests tab can run it
+  ([`3cf565f`](https://github.com/Callosemic/insetu/commit/3cf565f07cee34765a9cc39de34bec11fdad486a))
+
+### Features
+
+- **testing**: Run named test profiles from the Tests tab; release check as a profile
+  ([`8b70efd`](https://github.com/Callosemic/insetu/commit/8b70efdcb89264dc5cdd775bc44e1523bd0f362a))
+
+
 ## v0.51.0 (2026-12-17)
 
 ### Bug Fixes
