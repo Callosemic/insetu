@@ -186,7 +186,7 @@ These are fully built and compliant extensions currently operating within the sy
     * UI Slots: Primary Navigation Tab (`cronic` -> `main`) with `InSetuURI` basename resolution.
     * Polymorphic Cards: Registers `cronic-schedule-file` entity action for `.py` and `.sh` files.
 ### R. Managed App Server & Web Preview (`engine_preview.py` & `ext_preview.js`)
-* **Status:** Active Extension (SDK V2 with Repo-Scoped Settings, Pop-Out Parity, S2 Network Exposure Leases, and P5 Custom Command Approvals).
+* **Status:** Active Extension (SDK V2 with Repo-Scoped Settings, Pop-Out Parity, S2 Network Exposure Leases, P5 Custom Command Approvals, and the #148 stopgap: a machine starts static previews only, `preview_launch_gate.py`).
 * **Role:** Multi-profile development server supervisor (`static`, `uvicorn`, `flask`, `django`, `streamlit`, `gradio`, `marimo`, `vite`, `storybook`, `mkdocs`, `hugo`, `custom`), sticky port allocator (`5100–5199`), loopback-by-default binding (`127.0.0.1`) with timed LAN leases (`0.0.0.0`), human-only custom command approval (`PreviewApprovalRequired`), marimo token authentication, static server symlink/dotfile confinement, Tailscale HTTPS serve binder, and live `<iframe>` web application previewer.
 * **Dependencies (`__depends__`):** `None` (`external_dependencies`: `["uvicorn"]`)
 * **Data Containment:** Ephemeral process registry and in-memory log ring buffers (`collections.deque`) with per-repository configurations vaulted in `.insetu/repo.settings.json` and command approval signatures in `.insetu/host.json`.

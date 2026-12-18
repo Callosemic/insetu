@@ -1580,8 +1580,7 @@ insetu/
 │   │   ├── preview/                # Managed dev server supervisor and live web application previewer.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── engine_preview.py   # Multi-profile dev server process supervisor, port allocator, and log ring buffer. Loopback by default; LAN leases and custom-command approval (S2).
-│   │   │   │   ├── class PreviewApprovalRequired(Exception) # Raised when a repository's custom launch command has not been approved by a person.
-│   │   │   │   ├── def start_repo_server(ctx, repo_dir, overrides, lan_lease) # Manages dev server lifecycle, applying port overrides and transient LAN access leases.
+│   │   │   │   ├── def start_repo_server(ctx, repo_dir, overrides, lan_lease, ...) # Starts or restarts a repository's server.
 │   │   │   │   ├── def stop_repo_server(ctx, repo_dir) # Terminates a repository development server and revokes associated LAN access leases.
 │   │   │   │   ├── def auto_boot_pinned_preview_servers(ctx, workspace_id, **kwargs) # Phase 2 Boot Hook: Spawns only repositories with explicit auto_start=True.
 │   │   │   │   ├── def cleanup_workspace_preview_servers(workspace_id, **kwargs) # Stops all active preview servers associated with a specific workspace during shutdown.
@@ -1593,13 +1592,17 @@ insetu/
 │   │   │   │   ├── def api_preview_status(ctx) # [stale?] Passively inspects server status, sticky ports, and detected modes across all workspace repositories.
 │   │   │   │   ├── def api_preview_start(ctx) # Starts or restarts a repository's server on loopback; answers 403 needs_approval for an unapproved custom command (S2).
 │   │   │   │   ├── def api_preview_open_lan(ctx) # Restarts a repository's server on 0.0.0.0 under a LAN lease a person grants.
-│   │   │   │   ├── def api_preview_close_lan(ctx) # Ends a repository's LAN lease early: revokes it and restarts the server on loopback.
+│   │   │   │   ├── def api_preview_close_lan(ctx) # [stale?] Ends a repository's LAN lease early: revokes it and restarts the server on loopback.
 │   │   │   │   ├── def api_preview_approve_command(ctx) # Records a person's approval of one exact custom preview command for a repository.
 │   │   │   │   ├── def api_preview_stop(ctx) # [stale?] Terminates a running development server process group for a target repository.
 │   │   │   │   └── def api_preview_logs(ctx) # [stale?] Returns buffered stdout/stderr lines for a repository's managed preview server.
 │   │   │   ├── ext_preview.js      # Live iframe preview surface, server toolbar, and output log drawer.
 │   │   │   │   ├── class InSetuExtPreview # UI component managing preview server status, logs, and auto-reload triggers based on VFS mutations.
 │   │   │   │   └── function openInPreview(data, isDir = false) # Utility to focus the preview slot in the layout and trigger an open-file event.
+│   │   │   ├── preview_launch_gate.py # New: the #148 stopgap; a machine may start a static preview only, and a mode that runs repository code waits for a person.
+│   │   │   │   ├── class PreviewApprovalRequired(Exception) # Raised when a repository's custom launch command has not been approved by a person.
+│   │   │   │   ├── class PreviewPersonRequired(PreviewApprovalRequired) # Raised when a machine tries to start a preview mode that runs the repository's own code.
+│   │   │   │   └── def require_person_for_repo_code(repo, mode, configured_mode, only_mode) # Raises PreviewPersonRequired unless this start may run `mode`.
 │   │   │   └── vendor.json         # Map of core third-party UI dependencies (Lit, CodeMirror).
 │   │   ├── publish/                # Standalone Pandoc/LaTeX document publishing extension.
 │   │   │   ├── __init__.py         # Module initialization.
@@ -2130,6 +2133,8 @@ insetu/
         │   ├── class TestLanLeaseInTheAttestationStore(_PreviewCase) # S8: leases live in the attestation store, survive daemon restarts if timed, and lapse if the configuration changes.
         │   ├── class TestCustomCommandApproval(_PreviewCase) # Custom commands run only after a person approves that exact command for that repository.
         │   └── class TestServerHardening(_PreviewCase) # The static server hides dotfiles and symlink escapes, sends CORS only on request, and marimo always has a token.
+        ├── test_preview_launch_gate.py # New: machines start static previews only; people, upkeep and auto-start are unchanged.
+        │   └── class TestMachinesStartStaticPreviewsOnly(_exposure._PreviewCase) # [comment required]
         ├── test_protected_audit_log.py # Tests for #48 and #47's barrier: the protected-change audit log only grows, is signed and verifiable, and a protected write is on disk befor...
         │   ├── def captured_errors() # Collects the module's ERROR records without failing when there are none (unlike assertLogs).
         │   ├── class TestTheLogOnlyGrows(_ProtectedCase) # [stale?] Each event adds one line; no event rewrites more than a segment; a log that can't be read is never shortened.

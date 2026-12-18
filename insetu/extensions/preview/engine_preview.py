@@ -27,6 +27,7 @@ from insetu.core.sdk import (
     start_thread,
     start_timer,
 )
+from insetu.extensions.preview.preview_launch_gate import PreviewApprovalRequired, PreviewPersonRequired, require_person_for_repo_code
 
 PREVIEW_SETTINGS_SCHEMA = [
     {
@@ -146,15 +147,6 @@ def _lease_subject(workspace_id: str, repo_dir: str) -> str:
 def _lease_digest(effective_mode: str, entry_target: str, serve_dir: str, port: int) -> str:
     return _attestations.digest_of(effective_mode, entry_target, serve_dir, port)
 APPROVAL_KIND = "preview"
-
-
-class PreviewApprovalRequired(Exception):
-    """Raised when a repository's custom launch command has not been approved by a person."""
-
-    def __init__(self, repo: str, command: str):
-        super().__init__(f"Custom command for '{repo}' needs approval before it can run: {command}")
-        self.repo = repo
-        self.command = command
 
 
 def _approval_command_for(effective_mode: str, target: str) -> Optional[str]:
@@ -366,7 +358,7 @@ def _build_launch_command(
 
     cors_flag = "1" if static_cors else "0"
     if effective_mode == "static":
-        cmd = [py_bin, "-I", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]  # -I: no repo module shadows the stdlib
+        cmd = [sys.executable, "-I", "-S", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]  # insetu's own python; -I -S: no repo module, .pth or sitecustomize runs
         return cmd, base.as_posix(), env
 
     if effective_mode == "uvicorn":
@@ -435,7 +427,7 @@ def _build_launch_command(
         cmd = shlex.split(formatted)
         return cmd, work_dir.as_posix(), env
 
-    cmd = [py_bin, "-I", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]
+    cmd = [sys.executable, "-I", "-S", "-c", _STATIC_SERVER_SCRIPT, str(port), bind_host, work_dir.as_posix(), cors_flag]
     return cmd, base.as_posix(), env
 
 
@@ -558,7 +550,7 @@ def _get_repo_status_snapshot(ctx, repo_dir: str) -> Dict[str, Any]:
 _RUN_ONLY_OVERRIDES = frozenset({"server_mode", "serve_dir", "port", "entry_target"})
 
 
-def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = None, lan_lease: Optional[str] = None) -> Dict[str, Any]:
+def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = None, lan_lease: Optional[str] = None, only_mode: Optional[str] = None) -> Dict[str, Any]:
     """
     Starts or restarts a repository's server. It binds loopback unless lan_lease names a duration in
     LAN_LEASE_DURATIONS, which only the human-only preview.open_lan route passes (S2), or a timed lease
@@ -590,6 +582,9 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
         cfg.update(tailscale_https=False, static_cors=False)
     configured_mode = cfg.get("server_mode") or "auto"
     serve_dir = cfg.get("serve_dir") or "."
+    detected_mode, inferred_target = _detect_repo_mode(ctx, repo_dir, repo_path, serve_dir=serve_dir)
+    effective_mode = detected_mode if configured_mode == "auto" else configured_mode
+    require_person_for_repo_code(repo_dir, effective_mode, configured_mode, only_mode)  # #148 stopgap, before any side effect
     port = int(cfg.get("port") or 0)
     lan_allowed = (cfg.get("bind_host") or LOOPBACK_HOST) == LAN_HOST
     if lan_lease is not None and not lan_allowed:
@@ -608,8 +603,6 @@ def start_repo_server(ctx, repo_dir: str, overrides: Optional[Dict[str, Any]] = 
     static_cors = bool(cfg.get("static_cors", False))
 
     # Approval is checked at launch, so a command saved through any settings path still needs a person's approval.
-    detected_mode, inferred_target = _detect_repo_mode(ctx, repo_dir, repo_path, serve_dir=serve_dir)
-    effective_mode = detected_mode if configured_mode == "auto" else configured_mode
     pending = _approval_command_for(effective_mode, entry_target.strip() or (inferred_target if effective_mode == "hugo" else ""))
     if pending and not is_command_approved(ctx.workspace_id, APPROVAL_KIND, repo_dir, pending):
         raise PreviewApprovalRequired(repo_dir, pending)
@@ -752,7 +745,7 @@ def _expire_lan_lease(workspace_id: str, repo_dir: str, entry: Dict[str, Any]) -
     _attestations.revoke(LAN_LEASE_KIND, _lease_subject(workspace_id, repo_dir))
     try:
         ctx = preview_bp.get_context(workspace_id)
-        snapshot = start_repo_server(ctx, repo_dir)
+        snapshot = start_repo_server(ctx, repo_dir, only_mode=entry.get("mode"))  # the same server, or none (#148)
         with _REGISTRY_LOCK:
             new_entry = _PROCESS_REGISTRY.get((workspace_id, repo_dir))
             if new_entry and new_entry.get("logs") is not None:
@@ -780,7 +773,7 @@ def auto_boot_pinned_preview_servers(ctx, workspace_id=None, **kwargs):
     for repo_dir in get_sister_repos(wid):
         try:
             if ctx.settings.get("auto_start", False, repo=repo_dir):
-                start_repo_server(ctx, repo_dir)
+                start_repo_server(ctx, repo_dir)  # as 'system': static, or a mode a person saved (#148)
         except Exception as e:
             print(f"⚠️ [Preview] Auto-start failed for '{repo_dir}' in workspace '{wid}': {e}")
 @preview_bp.on('workspace_shutdown')
@@ -832,10 +825,10 @@ class PreviewApproveCommandPayload(TypedDict):
 
 def _approval_required_response(err: PreviewApprovalRequired):
     return {
-        "status": "needs_approval",
+        "status": getattr(err, "status", "needs_approval"),
         "repo": err.repo,
         "command": err.command,
-        "error": f"This custom command has not been approved: {err.command}. A person must approve it in the Preview tab before it can run.",
+        "error": getattr(err, "reason", None) or f"This custom command has not been approved: {err.command}. A person must approve it in the Preview tab before it can run.",
     }, 403
 @preview_bp.route('status', methods=['GET'], docstring="[sync] Passively inspects server status, sticky ports, and detected modes across all workspace repositories without spawning processes.")
 def api_preview_status(ctx):
@@ -892,6 +885,8 @@ def api_preview_close_lan(ctx):
     _attestations.revoke(LAN_LEASE_KIND, _lease_subject(ctx.workspace_id, repo_dir))
     try:
         return {"status": "success", "server": start_repo_server(ctx, repo_dir)}
+    except PreviewPersonRequired as e:  # a machine may not restart repository code; a LAN-bound one is stopped instead
+        on_lan = (_PROCESS_REGISTRY.get((ctx.workspace_id, repo_dir)) or {}).get("bind_host") == LAN_HOST; return {"status": "success", "server": stop_repo_server(ctx, repo_dir)} if on_lan else _approval_required_response(e)
     except PreviewApprovalRequired as e:
         return _approval_required_response(e)
     except Exception as e:
@@ -919,7 +914,6 @@ def api_preview_stop(ctx):
     if repo_dir not in get_sister_repos(ctx.workspace_id): return {"error": "A configured repo is required"}, 400
     snapshot = stop_repo_server(ctx, repo_dir)
     return {"status": "success", "server": snapshot}
-
 
 @preview_bp.route('logs', methods=['GET'], request_schema=PreviewRepoTargetPayload, docstring="[sync] Returns buffered stdout/stderr lines for a repository's managed preview server.")
 def api_preview_logs(ctx):
