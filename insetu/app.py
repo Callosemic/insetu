@@ -62,6 +62,7 @@ from insetu.core.sdk import (
 )
 import insetu.core.attestations as _attestations
 import insetu.core.protected_changes as _protected_changes
+import insetu.core.session_writes as _session_writes
 from insetu.core.system.ext_manager import (
     current_workspace_extension_fingerprint,
     get_workspace_extensions_root,
@@ -80,6 +81,8 @@ configure_kernel(
 )
 # S8: a change to a protected file is held as a pending change until a person confirms it.
 _protected_changes.install()
+# Q1 (12-18): a machine writes workspace files only inside a person's agent session, and never its read-only files.
+_session_writes.install()
 
 # Fire Drill: Intercept the boot sequence to test the Lifeboat FS
 if os.environ.get("INSETU_SIMULATE_PANIC") == "1" or os.path.exists(".panic_lock"):

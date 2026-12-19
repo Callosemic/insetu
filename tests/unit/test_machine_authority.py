@@ -46,10 +46,22 @@ class TestMachineAuthority(unittest.TestCase):
 
     def test_mcp_list_call_and_routine_ban_agree(self):
         """Fails today: the 32 settings routes are neither MCP tools nor banned in routines, and hooks.execute,
-        system.reboot and system.workspaces.delete are MCP tools although banned in routines."""
+        system.reboot and system.workspaces.delete are MCP tools although banned in routines. Since Decisions 12-18 Q1,
+        MCP is read-only: it lists the machine-callable reads (risk="read", or a GET), and routines may call any."""
         result = run_scenario("exposure")
         summary = sorted({f"{m['cap']} (listed={m['mcp_listed']}, banned={m['routine_banned']})" for m in result["mismatches"]})
-        self.assertEqual(summary, [], "MCP exposure and the routine ban must be one answer.")
+        self.assertEqual(summary, [], "MCP lists exactly the machine-callable read routes; the routine ban is the machine answer.")
+
+    def test_no_machine_capability_writes_a_workspace_file_without_a_session(self):
+        """Decisions 12-18 Q1: every capability a machine may call, called as a routine with no agent session and aimed
+        at a repository's files, changes none of them; the VFS write gate (where the session rule is installed) refuses."""
+        result = run_scenario("machine_writes")
+        self.assertTrue(result["gate_installed"], "App boot must install the session rule in akasa's write gate.")
+        self.assertGreater(result["called"], 50, "The sweep must walk every machine-callable capability.")
+        self.assertEqual(result["changed"], [], "A machine changed a workspace file with no session.")
+        for writer in ("fs.save", "fs.move", "fs.delete"):
+            self.assertIn(writer, result["refused_at_the_gate"], f"{writer} must reach the write gate and be refused there.")
+        self.assertIn("only inside an agent session", result["replies"].get("bridge.sync", ""), "the bridge refuses before its ledger")
 
     def test_mcp_cannot_call_unlisted_capabilities(self):
         """Fails today: tools/call runs any capability by name that tools/list hides, settings writes included."""

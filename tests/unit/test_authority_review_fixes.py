@@ -395,7 +395,7 @@ class TestThirdBlindWholeReviewFindings(unittest.TestCase):
 
         ext = InSetuExtension("third_probe", __name__)
 
-        @ext.route("both", methods=["GET", "POST"], request_schema={"POST": _Body})
+        @ext.route("both", methods=["GET", "POST"], request_schema={"POST": _Body}, risk="read")  # MCP calls reads only (12-18 Q1)
         def _both(ctx):
             return {}
 

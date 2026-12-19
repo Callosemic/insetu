@@ -52,7 +52,7 @@ from insetu.core.llm.engine_llm import (
     validate_output_schema,
 )
 from insetu.core.llm.llm_pool import resolve_tier_execution_target
-from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
+from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp, mcp_may_call
 from insetu.core.prompts.engine_prompts import prompts_bp
 from insetu.core.system.engine_system import system_bp
 from insetu.core.testing.engine_testing import testing_bp
@@ -342,7 +342,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
         self.assertIn("cartographer.extract", tool_names)
         self.assertIn("fs.fetch", tool_names)
-        self.assertIn("bridge.sync", tool_names)
+        self.assertNotIn("bridge.sync", tool_names)  # MCP is read-only (Decisions 12-18 Q1)
 
         # 3. tools/call -> cartographer.extract
         call_resp = handle_mcp_jsonrpc(mcp_ctx, {
@@ -532,10 +532,12 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
             props = schema.get("properties")
             self.assertIsInstance(props, dict, f"Tool '{tool_name}' must define properties dictionary")
             cap_spec = caps.get(tool_name) or {}
-            req = cap_spec.get("request_schema")
-            if isinstance(req, dict):  # per method: only a method a machine may call is offered over MCP (12-08)
-                req = any(req.get(m) for m in cap_spec.get("methods") or [] if is_machine_callable(tool_name, m))
-            if req or cap_spec.get("path_params") or tool_name.startswith("routine."):
+            # Per method: only a method a machine may call is offered over MCP (12-08), and only a read (12-18 Q1).
+            by_method = cap_spec.get("request_schema_by_method") or {}
+            offered = [m for m in cap_spec.get("methods") or [] if is_machine_callable(tool_name, m) and mcp_may_call(tool_name, m)]
+            req = any(by_method.get(m) for m in offered)
+            params = any((cap_spec.get("path_params_by_method") or {}).get(m, cap_spec.get("path_params")) for m in offered)
+            if req or params or tool_name.startswith("routine."):
                 self.assertGreater(len(props), 0, f"Parameterized tool '{tool_name}' must specify at least one property")
 
     def test_scratch_vaulting_boundary_for_large_outputs(self):

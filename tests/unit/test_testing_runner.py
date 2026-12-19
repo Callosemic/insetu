@@ -958,6 +958,7 @@ def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_wo
 
     class _FakeCtx:
         jobs = _FakeJobs()
+        workspace_id = "default"
 
         def call(self, cap, **kwargs):
             calls.append(cap)

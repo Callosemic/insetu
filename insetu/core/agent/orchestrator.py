@@ -36,7 +36,8 @@ from insetu.core.agent.handoff_contract import (
     collect_wavefront_handoff_branches,
 )
 from insetu.core.agent.llm_contract import execute_llm_dag_node
-from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate
+from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate, register_session_readonly_for
+from insetu.core.session_writes import open_write_session
 from insetu.core.agent.routine_grammar import (
     compile_node_wavefronts as _compile_node_wavefronts,
     is_prose_document_uri,
@@ -71,10 +72,11 @@ def interpolate_payload_values(value: Any, scope: Dict[str, Any]) -> Any:
 def execute_declarative_routine(ctx, **kwargs) -> Dict[str, Any]:
     """
     Runs a declarative routine with origin 'routine' (S8): every tool call, file write and job it starts is marked as
-    machine work, so protected files are held for a person and approvals are refused, whoever started the turn.
+    machine work, so protected files are held for a person and approvals are refused, whoever started the turn. A
+    person's turn opens its session's writes; each step's machine writes are checked against the session's read-only set.
     Arguments are those of _execute_declarative_routine_body.
     """
-    with execution_frame(origin="routine"):
+    with open_write_session(kwargs.get("session_id") or "default"), execution_frame(origin="routine"):
         return _execute_declarative_routine_body(ctx, **kwargs)
 
 
@@ -346,6 +348,7 @@ def _execute_declarative_routine_body(
         if isinstance(cur_node_state, dict) and cur_node_state.get("status") in ("completed", "refused"):
             return
         ntype = str(node.get("type", "llm")).lower()
+        register_session_readonly_for(ctx, envelope)  # the write layer checks this step's machine writes against it
         when_clause = node.get("when") or node.get("condition")
         if not evaluate_when_condition(when_clause, envelope.to_scope_dict(ctx)):
             with context_lock:
@@ -415,9 +418,9 @@ def _execute_declarative_routine_body(
                     "status": "refused" if sub_res.get("refused") else "completed",
                     "sub_routine": target_sub_routine, "response": final_response_text,
                     "transaction_id": last_transaction_id,
-                    "refused_readonly": bool(sub_res.get("refused_readonly")),
+                    "refused_readonly": bool(sub_res.get("refused_readonly")), "refused_inexact_uri": bool(sub_res.get("refused_inexact_uri")),
                     "out_of_target_warnings": list(sub_res.get("out_of_target_warnings") or []),
-                    "error": sub_res.get("refusal_error") or sub_res.get("refused_readonly_error") or "",
+                    "error": sub_res.get("refusal_error") or sub_res.get("refused_readonly_error") or sub_res.get("refused_inexact_uri_error") or "",
                 })
             return
         # --- 1. EXEC NODE (Deterministic Capability Invocation via ctx.call) ---
@@ -729,7 +732,7 @@ def _execute_declarative_routine_body(
             "response": refusal_out, "raw_response": refusal_out,
             "unapplied_patches": "", "output": refusal_out,
             "out_of_target_warnings": [], "refused": True, "refusal_error": refused_node_err,
-            "refused_readonly": False,
+            "refused_readonly": False, "refused_inexact_uri": False,
             "effective_intent": envelope.effective_intent, "mode": clean_mode,
             "transaction_id": last_transaction_id, "transaction_ids": turn_transaction_ids,
             "committed_files": committed_files, "envelope": envelope,
@@ -752,6 +755,7 @@ def _execute_declarative_routine_body(
         (str(ns.get("error") or "Patch refused: touches read-only file(s).") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("refused_readonly")),
         "",
     )
+    refused_uri_err = next((str(ns.get("error") or "Patch refused: a file URI isn't exact.") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("refused_inexact_uri")), "")
     out_of_target_warnings = list(dict.fromkeys(
         str(w)
         for ns in envelope.nodes.values()
@@ -760,9 +764,10 @@ def _execute_declarative_routine_body(
         if w
     ))
     parsed_final_blocks = parse_blocks(final_response_text) if (_depth == 0 and final_response_text and "<<<<<<<" in final_response_text) else {}
-    if refused_ro_err and _depth == 0:
+    if (refused_ro_err or refused_uri_err) and _depth == 0:
         prose_only = strip_yomama_blocks_keep_prose(final_response_text) if parsed_final_blocks else final_response_text
-        display_response_text = f"{prose_only}\n\n⛔ {refused_ro_err}".strip() if prose_only else f"⛔ {refused_ro_err}"
+        refusal_shown = refused_ro_err or refused_uri_err  # one gate message names every refusal reason
+        display_response_text = f"{prose_only}\n\n⛔ {refusal_shown}".strip() if prose_only else f"⛔ {refusal_shown}"
     elif parsed_final_blocks:
         prose_only = strip_yomama_blocks_keep_prose(final_response_text)
         total_chunks = sum(len(blks) for blks in parsed_final_blocks.values())
@@ -788,6 +793,7 @@ def _execute_declarative_routine_body(
         "unapplied_patches": unapplied_patches, "output": display_response_text,
         "out_of_target_warnings": out_of_target_warnings,
         "refused_readonly": bool(refused_ro_err), "refused_readonly_error": refused_ro_err,
+        "refused_inexact_uri": bool(refused_uri_err), "refused_inexact_uri_error": refused_uri_err,
         "effective_intent": envelope.effective_intent, "mode": clean_mode,
         "transaction_id": last_transaction_id, "transaction_ids": turn_transaction_ids,
         "committed_files": committed_files, "envelope": envelope,

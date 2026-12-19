@@ -8,7 +8,6 @@ Contains zero SQL writes and zero database commits; session persistence is owned
 
 import copy
 from datetime import datetime
-import fnmatch
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
@@ -24,11 +23,15 @@ from insetu.core.agent.schemas.plan import (
 )
 from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.bridge.parser import (
+    directive_raw_ends,
+    inexact_file_uri_reason,
     parse_blocks,
+    scope_matcher,
     serialize_block_chunk,
     strip_yomama_blocks_keep_prose,
 )
 from insetu.core.sdk import slugify
+from insetu.core.session_writes import register_session_readonly
 from insetu.core.utils_core import (
     InSetuURI,
     get_sister_repos,
@@ -93,18 +96,37 @@ def record_query_context_reads(envelope: RoutineEnvelope, discoveries: Optional[
     return added
 
 
-def _rename_scope_covers_uri(raw_scope: str, canon_uri: str) -> bool:
-    """True when a RENAME SCOPE prefix or glob covers `canon_uri`; glob scopes are decided strictly by fnmatch."""
-    if not raw_scope or not canon_uri:
-        return False
-    if "*" in raw_scope or "?" in raw_scope:
-        full_pat = normalize_plan_uri(raw_scope, strict=False)
-        return bool(full_pat) and fnmatch.fnmatch(canon_uri, full_pat)
-    clean_scope = normalize_plan_uri(raw_scope, strict=False)
-    if not clean_scope:
-        return False
-    prefix = clean_scope.rstrip("/")
-    return canon_uri == prefix or canon_uri.startswith(prefix + "/")
+def _exact_patch_uri(raw: Any) -> Tuple[str, str]:
+    """A patch header or directive end checked with inexact_file_uri_reason, then the strict plan URI rule:
+    `(the URI, "")` when it is written exactly as one canonical file URI, else `("", the refusal with a suggested fix)`."""
+    reason = inexact_file_uri_reason(raw)
+    if reason:
+        return "", reason
+    try:
+        return normalize_plan_uri(raw, strict=True), ""
+    except ValueError:
+        return "", f"'{raw}' doesn't name one file; name it as a full vfs://<repo>/<path> or ctx://<volume>/<path> URI."
+
+
+def _rename_scope_hits(raw_scope: str, readonly_set: Set[str]) -> Set[str]:
+    """The read-only files a RENAME SCOPE covers, by the bridge's own scope test (parser.scope_matcher), so a scope
+    reaches a read-only file here whenever the bridge's resolve_scope_files would rename it. A scope the test can't
+    read covers them all."""
+    try:
+        covers = scope_matcher(raw_scope)
+    except Exception:
+        return set(readonly_set)
+    return {u for u in readonly_set if covers(u)}
+
+
+def register_session_readonly_for(ctx, envelope: RoutineEnvelope) -> List[str]:
+    """Registers the session's read-only set with the write layer (insetu.core.session_writes), which checks every
+    machine write of the session against it: the turn's read-only files (the person's reference attachments, run pins
+    outside the active targets) and the active step's reads. Returns the set."""
+    act_t = first_open_plan_task(envelope.active_plan)
+    uris = normalize_plan_uris(list(envelope.readonly_files) + list((act_t or {}).get("reads") or []), strict=False)
+    register_session_readonly(ctx.workspace_id, envelope.session_id, uris)
+    return uris
 
 
 def check_patch_against_step_scope(
@@ -112,14 +134,18 @@ def check_patch_against_step_scope(
     *,
     active_plan: Optional[Dict[str, Any]] = None,
     readonly_files: Optional[List[str]] = None,
-) -> Tuple[List[str], List[str], str]:
+) -> Tuple[List[str], List[str], str, List[str]]:
     """
     Single Source of Truth read-only and target-scope gate for Yomama patches (both automated routine runs and pasted replies).
-    Returns `(refused_readonly_uris, out_of_target_warnings, refusal_error_message)`.
+    Returns `(refused_readonly_uris, out_of_target_warnings, refusal_error_message, inexact_uris)`. Any refusal refuses
+    the whole batch. The two refusal kinds are kept apart: `refused_readonly_uris` lists only read-only files the patch
+    would write (by header, directive end, or RENAME scope), and `inexact_uris` lists headers and directive ends not
+    written as exact canonical file URIs (each with a suggested fix in the message; the person chooses).
     """
-    parsed_blocks = parse_blocks(patch_text or "")
+    spellings: Dict[str, List[str]] = {}
+    parsed_blocks = parse_blocks(patch_text or "", header_spellings=spellings)  # the parser keys headers canonically
     if not parsed_blocks:
-        return [], [], ""
+        return [], [], "", []
 
     act_t = first_open_plan_task(active_plan)
     readonly_set: Set[str] = set(normalize_plan_uris(readonly_files, strict=False))
@@ -128,9 +154,18 @@ def check_patch_against_step_scope(
     readonly_set.discard("")
 
     ro_hits: Set[str] = set()
+    inexact: Dict[str, str] = {}
     touched_files: List[str] = []
     for raw_file, blks in parsed_blocks.items():
-        cf = normalize_plan_uri(raw_file, strict=False)
+        is_rename_scope = bool(blks) and all(isinstance(b, dict) and b.get("type") == "rename" for b in blks)
+        cf, why = _exact_patch_uri(raw_file) if raw_file and not is_rename_scope else (normalize_plan_uri(raw_file, strict=False), "")
+        spelled = spellings.get(raw_file)  # how the patch wrote the header; the key is the parser's canonical form
+        if why and not spelled:
+            inexact[str(raw_file)] = why
+        for raw_header in ([] if is_rename_scope else spelled or []):
+            why = _exact_patch_uri(raw_header)[1]
+            if why:
+                inexact[raw_header] = why
         if cf and cf in readonly_set:
             ro_hits.add(cf)
         if cf and cf not in touched_files and not any(isinstance(b, dict) and b.get("type") == "rename" for b in (blks or [])):
@@ -139,31 +174,39 @@ def check_patch_against_step_scope(
             if not isinstance(blk, dict):
                 continue
             btype = blk.get("type")
-            if btype in ("relocate", "rename", "move_file", "archive_file", "delete_file"):
+            if btype in ("relocate", "move_file", "archive_file", "delete_file"):
+                for raw_end in directive_raw_ends(blk):  # the parser stores ends canonically; check how they were written
+                    why = inexact_file_uri_reason(raw_end)
+                    if why:
+                        inexact[raw_end] = why
                 for end_key in ("source_uri", "target_uri"):
                     end_val = blk.get(end_key)
                     if end_val:
-                        ce = normalize_plan_uri(end_val, strict=False)
-                        if ce in readonly_set:
+                        ce, why = _exact_patch_uri(end_val)
+                        if why:
+                            inexact[str(end_val)] = why
+                        if ce and ce in readonly_set:
                             ro_hits.add(ce)
                         if ce and ce not in touched_files:
                             touched_files.append(ce)
-                if btype == "rename":
-                    scope_val = str(blk.get("scope") or raw_file or "").strip()
-                    for ro_u in readonly_set:
-                        if _rename_scope_covers_uri(scope_val, ro_u):
-                            ro_hits.add(ro_u)
-                    canon_scope = normalize_plan_uri(scope_val, strict=False)
-                    if canon_scope and canon_scope not in touched_files:
-                        touched_files.append(canon_scope)
+            if btype == "rename":
+                scope_val = str(blk.get("scope_prefix") or raw_file or "")
+                ro_hits.update(_rename_scope_hits(scope_val, readonly_set))
+                canon_scope = normalize_plan_uri(scope_val, strict=False)
+                if canon_scope and canon_scope not in touched_files:
+                    touched_files.append(canon_scope)
 
-    if ro_hits:
-        ro_list = sorted(ro_hits)
-        err = (
-            f"Refused entire patch batch (including target blocks) because it touches read-only file(s) "
-            f"{', '.join(ro_list)}; request a move to targets via TASK_MANAGE UPDATE first."
-        )
-        return ro_list, [], err
+    if ro_hits or inexact:
+        parts = []
+        if ro_hits:
+            parts.append(
+                f"it touches read-only file(s) {', '.join(sorted(ro_hits))}; request a move to targets via TASK_MANAGE UPDATE first"
+            )
+        if inexact:
+            parts.append("these file URIs don't resolve exactly: " + " ".join(inexact[k] for k in sorted(inexact)))
+        err = f"Refused entire patch batch (including target blocks) because {' and '.join(parts)}"
+        err = err if err.endswith(("?", ".")) else err + "."
+        return sorted(ro_hits), [], err, sorted(inexact)
 
     warnings: List[str] = []
     if act_t is not None:
@@ -172,7 +215,7 @@ def check_patch_against_step_scope(
         for tf in touched_files:
             if tf and tf not in allowed_targets:
                 warnings.append(f"Patch modifies '{tf}', which is outside active step [{act_id}] targets.")
-    return [], warnings, ""
+    return [], warnings, "", []
 
 
 def apply_task_manage_to_plan(
@@ -295,11 +338,13 @@ def evaluate_ingested_reply_directives(
     active_plan: Optional[Dict[str, Any]],
     working_set: List[Dict[str, Any]],
     auto_complete: bool = False,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str, str, List[str], str]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str, str, List[str], str, str]:
     """
     Pure pre-transaction gate for pasted/ingested replies: refuses invalid TASK_MANAGE kinds and URIs,
     collects session run pins (minus active targets) as read-only files, and runs `check_patch_against_step_scope`.
-    Returns `(ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err)`.
+    Returns `(ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err, uri_err)`:
+    `ro_err` is set when the patch touches a read-only file, `uri_err` when a file URI isn't exact (each carries the
+    gate's whole message, so a patch refused for both reasons sets both).
     """
     extracted_all, _ = extract_task_manage_directives(raw_text or "")
     invalid_uris = [a for a in extracted_all if a.get("invalid_uri") is not None]
@@ -307,7 +352,7 @@ def evaluate_ingested_reply_directives(
         raise ValueError("; ".join(str(a["invalid_uri"]) for a in invalid_uris))
     invalid_kinds = [dict(a) for a in extracted_all if a.get("invalid_kind") is not None]
     if invalid_kinds:
-        return [], [], "", f"⛔ {format_invalid_kind_feedback(invalid_kinds)}", [], ""
+        return [], [], "", f"⛔ {format_invalid_kind_feedback(invalid_kinds)}", [], "", ""
     plan_arg = active_plan if (isinstance(active_plan, dict) and active_plan.get("tasks")) else None
     ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(
         raw_text, auto_complete=auto_complete, active_plan=plan_arg
@@ -322,13 +367,14 @@ def evaluate_ingested_reply_directives(
         )
         if u not in act_targets
     ]
-    ro_hits, out_of_target_warnings, ro_err = check_patch_against_step_scope(
+    ro_hits, out_of_target_warnings, gate_err, inexact = check_patch_against_step_scope(
         cleaned_patch_text, active_plan=plan_arg, readonly_files=paste_ro_pins
     )
-    if ro_hits:
+    if gate_err:
         cleaned_patch_text = ""
-        clean_prose = f"{clean_prose}\n\n⛔ {ro_err}".strip() if clean_prose else f"⛔ {ro_err}"
-    return ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err
+        clean_prose = f"{clean_prose}\n\n⛔ {gate_err}".strip() if clean_prose else f"⛔ {gate_err}"
+    ro_err, uri_err = (gate_err if ro_hits else ""), (gate_err if inexact else "")
+    return ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err, uri_err
 
 
 def reconcile_plan_file_ticks_on_disk(
@@ -515,14 +561,15 @@ def execute_bridge_sync_and_test_gate(
         if callable(is_cancelled_fn) and is_cancelled_fn():
             raise RuntimeError("Agent turn cancelled by user.")
         parsed_blocks = parse_blocks(patch_text)
-        ro_hits, out_of_target_warnings, ro_err = check_patch_against_step_scope(
+        register_session_readonly_for(ctx, envelope)  # the write point checks this sync (healer blocks included) against it
+        ro_hits, out_of_target_warnings, ro_err, inexact = check_patch_against_step_scope(
             patch_text, active_plan=envelope.active_plan, readonly_files=envelope.readonly_files
         )
-        if ro_hits:
+        if ro_err:
             with context_lock:
                 set_node_state_fn(nid, {
-                    "status": "failed", "can_commit": False, "refused_readonly": True,
-                    "failed_cells": [], "error": ro_err,
+                    "status": "failed", "can_commit": False, "refused_readonly": bool(ro_hits),
+                    "refused_inexact_uri": bool(inexact), "failed_cells": [], "error": ro_err,
                 })
             return final_response_text, last_transaction_id
         target_files = list(parsed_blocks.keys())

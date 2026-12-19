@@ -15,7 +15,7 @@ from akasa.extension import (
     is_machine_callable,
 )
 from akasa.context import (HUMAN_ORIGINS, MACHINE_ORIGINS, SYSTEM_ORIGINS, MissingOriginError, origin_class, origin_may,
-                           register_origin_pass_through, require_human_origin, require_origin, require_origin_permission, start_thread, start_timer)
+                           register_origin_pass_through, require_human_origin, require_origin, require_origin_permission, start_thread, start_timer, get_current_frame, get_control_dir_name)
 register_origin_pass_through(__file__)  # a missing origin is reported at the code that called the SDK's wrappers
 from akasa.settings import (
     SettingsManager,
@@ -133,7 +133,7 @@ from akasa.vfs import (
     set_protected_write_handler,
     execute_confirmed_protected_write,
     is_protected_vfs_target, authorize_vfs_read, authorize_vfs_write,
-    mount_volume,
+    mount_volume, set_vfs_write_authorizer,  # the session rule (session_writes) binds the write gate
     set_mount_authorizer,
     resolve_physical_path,
     sync_vfs_barrier,
@@ -150,6 +150,7 @@ from akasa.vfs import (
     VFSWriteError,
 )
 from akasa.process import JobCancelledError
+from akasa.state import require_config_write_permission  # session_writes chains its rule after this gate
 from akasa.workers import ChainStepSchema, ChainStepArtifact, cancel_immediate_job, resolve_dag_chain, run_parallel
 from akasa.workers.scratch import create_scratch_dir, open_job_output, read_file_range, register_ephemeral_artifact, remove_scratch_dir, write_scratch_files
 
@@ -158,9 +159,7 @@ CORE_MODULES_TUPLE = (
     "security", "topology", "offline", "llm", "agent", "prompts", "mcp", "remote", "testing",
 )
 
-configure_kernel = _akasa.configure
-init_kernel_app = _akasa.init_app
-boot_kernel = _akasa.boot
+configure_kernel, init_kernel_app, boot_kernel = _akasa.configure, _akasa.init_app, _akasa.boot
 
 # Recovery path and control-directory stores (S8): protected against VFS overwrites and import shadowing.
 INSETU_CONTROL_STORE_NAMES = ("attestations.json", "pending_changes", "audit", "recovery")

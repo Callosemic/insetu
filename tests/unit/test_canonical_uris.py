@@ -41,7 +41,7 @@ from insetu.core.gather.engine_gather import (
     VFS_INDEX_SCHEMA,
 )
 from akasa.extension import ExtensionContext
-from insetu.core.sdk import reset_kernel_state
+from insetu.core.sdk import execution_frame, reset_kernel_state
 from insetu.core.utils_core import execute_binary
 
 
@@ -55,6 +55,11 @@ class TestCanonicalURIs(unittest.TestCase):
         self.orig_cwd = akasa_utils.get_daemon_cwd()
         self.orig_env_ctrl = os.environ.get("AKASA_CONTROL_DIR")
         reset_kernel_state(cwd=self.root_path.as_posix(), control_dir=".insetu")
+        # Every write needs an origin (Decisions 12-18 Q1: a missing origin is a machine's, and a machine writes
+        # workspace files only inside a person's agent session). A person drives these calls.
+        person = execution_frame(workspace_id="default", origin="cli")
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
 
         # Create a sample repo with a file
         self.repo_dir = self.root_path / "alpha"

@@ -470,7 +470,7 @@ def settle_ingested_reply(
     auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
     pre_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
     pre_plan, pre_ws = _preview_plan_ws(ctx, session_id, pre_row)
-    ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err = evaluate_ingested_reply_directives(
+    ops_to_apply, staged_for_ui, cleaned_patch_text, clean_prose, out_of_target_warnings, ro_err, uri_err = evaluate_ingested_reply_directives(
         raw_text, active_plan=pre_plan, working_set=pre_ws, auto_complete=auto_comp
     )
 
@@ -525,6 +525,7 @@ def settle_ingested_reply(
         "cleaned_patch_text": cleaned_patch_text,
         "unapplied_patches": cleaned_patch_text,
         "readonly_refusal": ro_err,
+        "inexact_uri_refusal": uri_err,
         "out_of_target_warnings": out_of_target_warnings,
         "active_plan": auto_applied_plan,
         "repair_notices": ingest_repair_notices,

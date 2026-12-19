@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import akasa
 import akasa.utils as akasa_utils
+from akasa.context import execution_frame
 from akasa.db import apply_declarative_schema
 from akasa.utils import load_config
 from akasa.vfs import execute_vfs_save, sync_vfs_barrier
@@ -116,6 +117,11 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         self.orig_cwd = akasa_utils.get_daemon_cwd()
         self.orig_env_ctrl = os.environ.get("AKASA_CONTROL_DIR")
         akasa.reset_state(cwd=self.root_path.as_posix(), control_dir=".insetu")
+        # Every write needs an origin (Decisions 12-18 Q1: a missing origin is a machine's, and a machine writes
+        # workspace files only inside a person's agent session). The host maps repositories as its own upkeep.
+        upkeep = execution_frame(workspace_id="default", origin="system")
+        upkeep.__enter__()
+        self.addCleanup(upkeep.__exit__, None, None, None)
         (self.control_dir / "host.json").write_text(json.dumps({"port": 5005}), encoding="utf-8")
         (self.control_dir / "workspaces.json").write_text(
             json.dumps({"workspaces": {"default": {"config_path": "config.json"}}, "active_workspace": "default"}),

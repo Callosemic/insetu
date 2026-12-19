@@ -71,6 +71,7 @@ insetu/
 │   │   ├── 0109-origins-and-authority-per-method-audience-and-secret-boundaries.md # ADR 0109: Codify the Origins and Authority security boundary (per-method audience, origin classes, thread context propagation, and secret/co...
 │   │   ├── 0110-append-only-signed-protected-change-audit-log-and-checked-protected-writes.md # ADR 0110 (Proposed): the append-only, signed protected-change audit log and protected writes checked by ticket, with the review's decisions,...
 │   │   ├── 0111-session-json-healing-canonical-uri-ingress-and-exact-caller-search.md # ADR 0111 (Accepted) for Sprint A2.8 Part 2a; import-order line corrected to the modules' actual imports.
+│   │   ├── 0112-session-scoped-machine-writes-readonly-mcp-and-exact-bridge-uris.md # ADR 0112: Session-scoped machine writes via Akasa VFS write authorizer chaining, read-only MCP gateway, exact canonical bridge URIs, and per...
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -149,9 +150,11 @@ insetu/
 │   │   ├── agent_orchestrator_and_rag.md # Black-box DAG execution contracts, the 6 volatility-ordered context buckets, fork-join holding confinement, and self-contained healing loops...
 │   │   ├── card_and_action_model.md # Mental model for cards and actions: four card zones, width tiers from the card's column band, fit-then-overflow action rows, and the registry...
 │   │   ├── column_bands.md         # One column unit decides how many columns fit and which layout step every element takes; a separate compact threshold only tightens horizonta...
+│   │   ├── frames.md               # Mental model for frames: a frame is a stance toward the work, defined by its orientations; frames pair across open and fixed goals; grain, r...
 │   │   ├── mddb_and_tracker.md     # Recursive Markdown-as-a-Database records, heading-scoped sub-record spans, Containment vs. Ur-Record intersection graphs, and zero-hack structural lenses.
 │   │   ├── origins_and_authority.md # Mental model: every call carries an origin saying who started it, and its class decides what the call may do (people anything, insetu's upke...
 │   │   ├── proximity_filters_and_domain_jumps.md # Composable RAG retrieval algebra unifying AST call graphs, Hebbian affinity, string fuzziness, vector embeddings, custom multiplex schemas,...
+│   │   ├── testing_profiles.md     # Mental model for testing profiles: named ways to run a repository's tests, approval that follows the code, sandbox levels, the test map and...
 │   │   └── yomama_bridge.md        # Three-phase state machine, canonical ordering, n-1 healing, and content-addressed signature invariants for the Yomama Sync Bridge.
 │   └── plans/                      # Architectural blueprints and multi-sprint implementation plans.
 │       ├── 2026-08-09-keyboard-shortcuts-editor.md # Blueprint: Native Keyboard Shortcuts Hub & Live HUD (sys:shortcuts)
@@ -301,6 +304,7 @@ insetu/
 │   │   │   │   ├── def record_step_read(active_plan, uris) # Records specified URIs on the active task's read list and returns the task and added URIs.
 │   │   │   │   ├── def apply_gather_plan_discoveries(envelope, discoveries) # Agent-side recorder applying gather's returned plan and read discoveries onto envelope.active_plan.
 │   │   │   │   ├── def record_query_context_reads(envelope, discoveries) # Agent-side recorder applying gather's returned QUERY_CONTEXT read discoveries onto envelope.active_plan.
+│   │   │   │   ├── def register_session_readonly_for(ctx, envelope) # Registers the session's read-only set with the write layer (insetu.core.session_writes), which checks every machine write of the session aga...
 │   │   │   │   ├── def check_patch_against_step_scope(patch_text) # Validates Yomama patches against read-only constraints and active step targets.
 │   │   │   │   ├── def apply_task_manage_to_plan(plan_obj, actions) # Pure plan-state reducer wrapper over `reduce_plan_actions` with zero SQL or VFS I/O.
 │   │   │   │   ├── def partition_turn_task_directives(raw_text) # Extracts `TASK_MANAGE` directives and partitions them into `(immediate_ops, staged_for_ui, cleaned_patch_text)`.
@@ -564,6 +568,9 @@ insetu/
 │   │   │   │   ├── def has_distinctive_anchor_line(content, search_str) # Fast pre-check before running multi-tier apply_block_in_memory on fuzzy candidate files: Returns True if `search_str` is empty (genesis) or...
 │   │   │   │   ├── def locate_closest_window(file_lines, search_lines, replace_lines, symbol_hint) # Single Source of Truth window locator for failed SEARCH blocks: 1.
 │   │   │   │   └── def extract_windowed_buffer_context(filepath, buffer_text, failed_blocks, window_radius, ...) # Extracts high-signal windowed slices from `buffer_text` for the AI patch healer: - Always includes the top module header (`Lines 1..40`) on...
+│   │   │   ├── confirmations.py    # The bridge's authority checks: only a person confirms a candidate file, and the session rule before the ledger records anything.
+│   │   │   │   ├── def machine_confirmation_refusal(data) # The refusal when a call that a person didn't start (origin 'ui' or 'cli') supplies a confirmation, else "".
+│   │   │   │   └── def refuse_session_writes(telemetry, workspace_id, written, dry_run) # Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write, or when a confirmed candidate...
 │   │   │   ├── engine_bridge.py    # [Yomama Sync Bridge Transaction Logic]
 │   │   │   │   ├── class BridgeLedgerRecord(TypedDict) # Typed schema for a single bridge_ledger database row.
 │   │   │   │   ├── class BridgeHistoryResponse(TypedDict) # Response schema returning paginated bridge transaction receipts.
@@ -588,7 +595,12 @@ insetu/
 │   │   │   │   ├── def get_base_step_and_diffs(lines) # Analyzes a block of code to find its true structural base indentation unit (LCD > 1).
 │   │   │   │   ├── def compute_block_signature(block, resolution) # Computes a deterministic SHA-256 content signature for a parsed Yomama block and its user resolution.
 │   │   │   │   ├── def blank_example_regions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
-│   │   │   │   ├── def parse_blocks(text) # Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads: - Heals web-chat chevron meltdown (`> > > REPLACE`, `< < < SEA...
+│   │   │   │   ├── def folder_form_reason(uri) # The refusal for a URI written in folder form (a trailing '/'), with a suggested fix; "" when it has none.
+│   │   │   │   ├── def inexact_file_uri_reason(uri) # The read-only gate's rule for a patch's file URI: "" when it is written exactly as its canonical file URI, else the refusal with a suggested...
+│   │   │   │   ├── def group_folder_form_reason(header, blocks) # folder_form_reason for a patch group as the bridge writes it: the FILE header (a RENAME's SCOPE is a folder on purpose and is skipped) and e...
+│   │   │   │   ├── def directive_raw_ends(block) # The FROM/TO/FILE ends of a RELOCATE, MOVE, ARCHIVE or DELETE block as the patch wrote them.
+│   │   │   │   ├── def scope_matcher(scope_prefix) # The test bridge_ast.resolve_scope_files applies to each workspace file for a RENAME SCOPE, so the read-only gate checks the files the bridge...
+│   │   │   │   ├── def parse_blocks(text, header_spellings) # Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads (keyed by canonical file URI; when `header_spellings` is given,...
 │   │   │   │   ├── def flatten_parsed_blocks(parsed_structure) # Returns a flat list of (raw_target_file, block_index_in_file, block_dict) sorted strictly by the canonical 0..n creation order ('order') in...
 │   │   │   │   ├── def serialize_block_chunk(block, filepath, include_file_header, include_id) # Single Source of Truth serializer for a single Yomama block dict.
 │   │   │   │   ├── def strip_yomama_blocks_keep_prose(raw_text) # Strips raw Yomama patch blocks and empty code fences while preserving surrounding conversational prose.
@@ -922,6 +934,7 @@ insetu/
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   └── engine_mcp.py       # JSON-RPC 2.0 MCP gateway exposing capabilities as tools, contexts as resources, and prompt templates.
 │   │   │       ├── class McpJsonRpcPayload(TypedDict) # Request schema for MCP JSON-RPC 2.0 method calls and notifications.
+│   │   │       ├── def mcp_may_call(cap_id, method) # MCP is read-only until it has a use case (Decisions 12-18 Q1): a machine-callable route declared risk="read", or a machine-callable GET.
 │   │   │       ├── def handle_mcp_jsonrpc(ctx, rpc_payload) # Evaluates an MCP JSON-RPC 2.0 request or notification, executing as the 'mcp' origin.
 │   │   │       ├── def api_mcp_rpc(ctx) # Executes an MCP 2025-03-26 JSON-RPC 2.0 request over HTTP or in-process ctx.call('mcp.rpc').
 │   │   │       └── def api_mcp_http_root(workspace_id) # Root HTTP POST /api/<workspace_id>/mcp entrypoint for MCP clients.
@@ -964,7 +977,7 @@ insetu/
 │   │   │   ├── def boot_audit_summary() # Returns the status and summary of the most recent boot-time audit log integrity check.
 │   │   │   └── def reset_boot_audit() # Forgets the boot check's result, and any check still running (reset_kernel_state).
 │   │   ├── protected_changes.py    # Pending protected changes (S8): a change to a protected file waits here until a person confirms or discards it.
-│   │   │   ├── def install()       # Makes this module the kernel's policy for protected writes.
+│   │   │   ├── def install()       # Makes the session rule part of akasa's VFS write gate; called once at boot (app.py).
 │   │   │   ├── def pending_dir()   # <control dir>/pending_changes/, one JSON record per pending change.
 │   │   │   ├── def last_good_dir() # <control dir>/recovery/last_good/: the most recent version of each recovery file that passed its smoke test.
 │   │   │   ├── def recovery_kind(filepath) # 'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None (other protected paths).
@@ -1006,6 +1019,16 @@ insetu/
 │   │   │       ├── class InSetuExtension(AkasaExtension) # Tier 2 workbench Blueprint wrapper supporting VFS volume mounts, dependency contracts, and context injection.
 │   │   │       ├── def is_routine_banned_capability(action) # Whether a declarative routine's `exec` step may not call `action`: the same answer MCP gets, since a routine may call what a machine may cal...
 │   │   │       └── def is_read_only_safe_capability(action) # Whether read-only ('ask') mode may call `action`: declared risk="read" (or listed below), and machine-callable.
+│   │   ├── session_writes.py       # Read-only is the session's (Decisions 12-18 Q1): the session's read-only set, the write session a person's turn opens, and the one check eve...
+│   │   │   ├── class SessionWriteRefused(PermissionError) # A machine write the session rule refuses: a read-only file of its session, or a workspace file with no session.
+│   │   │   ├── def register_session_readonly(workspace_id, session_id, uris) # Sets a session's read-only URIs, replacing the earlier set.
+│   │   │   ├── def session_readonly(workspace_id, session_id) # A session's registered read-only URIs, or None when the session has registered none.
+│   │   │   ├── def open_write_session(session_id) # Opens `session_id`'s writes for the machine work a person's turn starts (frame baggage, inherited by threads and jobs).
+│   │   │   ├── def current_write_session() # The write session open in this frame, or "".
+│   │   │   ├── def session_write_refusal(workspace_id, uris, origin) # The session rule for URIs about to be written, as the write gate will apply it: the refusal, or "".
+│   │   │   ├── def authorize_session_write() # akasa's VFS write gate, as installed: akasa's configuration gate first, then the session rule on the physical paths the write touches.
+│   │   │   ├── def install()       # Makes this module the kernel's policy for protected writes.
+│   │   │   └── def uninstall()     # Puts back akasa's own gate (for tests that install the rule and must leave the process as they found it).
 │   │   ├── step_timer.py           # A small timer that records how long each named step of a request took, so a slow response can report which part was slow.
 │   │   │   └── class StepTimer     # Records how long each step took, in milliseconds, measured from the previous mark (or from creation).
 │   │   ├── system/                 # System lifecycle, settings, and recovery controllers.
@@ -1595,7 +1618,7 @@ insetu/
 │   │   │   │   ├── def api_preview_close_lan(ctx) # Ends a repository's LAN lease early: revokes it and restarts the server on loopback.
 │   │   │   │   ├── def api_preview_approve_command(ctx) # Records a person's approval of one exact custom preview command for a repository.
 │   │   │   │   ├── def api_preview_stop(ctx) # Terminates a running development server process group for a target repository.
-│   │   │   │   └── def api_preview_logs(ctx) # Returns buffered stdout/stderr lines for a repository's managed preview server.
+│   │   │   │   └── def api_preview_logs(ctx) # Returns logs and status for a repository's managed preview server within the requested workspace.
 │   │   │   ├── ext_preview.js      # Live iframe preview surface, server toolbar, and output log drawer.
 │   │   │   │   ├── class InSetuExtPreview # UI component managing preview server status, logs, and auto-reload triggers based on VFS mutations.
 │   │   │   │   └── function openInPreview(data, isDir = false) # Utility to focus the preview slot in the layout and trigger an open-file event.
@@ -1719,18 +1742,18 @@ insetu/
 │   │       │   ├── def api_update_bump(ctx) # Calculates semantic version, bumps pyproject.toml, generates changelog, and pushes the release tag.
 │   │       │   ├── def api_update_preview_publish(ctx) # Evaluates a dry-run distribution publish sequence.
 │   │       │   ├── def api_update_first_release(ctx) # Builds and distributes the initial baseline release and pushes Git tags.
-│   │       │   ├── def api_update_publish(ctx) # Distributes the compiled package to configured registries (e.g.
+│   │       │   ├── def api_update_publish(ctx) # Distributes the compiled package to configured registries like PyPI.
 │   │       │   ├── class UpdateTomlPayload(TypedDict) # Configuration schema for updating repository release settings in pyproject.toml.
 │   │       │   ├── def api_update_toml_config(ctx) # Updates semantic release configuration natively in pyproject.toml.
 │   │       │   ├── class UpdateManualBuildPayload(TypedDict) # Payload requiring a specific build command for manual repository releases.
 │   │       │   ├── def api_update_manual_build(ctx) # Executes a manual packaging build via the configured build command.
-│   │       │   ├── def api_update_status(ctx) # Retrieves the current semantic versioning and build status of a repository.
+│   │       │   ├── def api_update_status(ctx) # Retrieves the current semantic versioning and build status as a background system task.
 │   │       │   ├── class UpdateForceVersionPayload(TypedDict) # Schema for overriding the version string of a repository.
 │   │       │   ├── def api_update_force_version(ctx) # Forces an explicit version bump and Git tag.
 │   │       │   ├── class UpdateInitPayload(TypedDict) # Payload for initializing a repository's release version tracking.
 │   │       │   ├── def api_update_create_dummy_toml(ctx) # Creates a basic pyproject.toml to establish semantic versioning baseline.
 │   │       │   ├── def api_update_eligible_repos(ctx) # Returns a mapping of repositories eligible for semantic updates based on the presence of a pyproject.toml file.
-│   │       │   └── def api_update_scaffold(ctx) # Injects the semantic-release configuration and establishes the initial version directly through the Event Ledger.
+│   │       │   └── def api_update_scaffold(ctx) # Injects semantic-release configuration into an existing pyproject.toml.
 │   │       ├── ext_update.js       # Release preview and publish UI.
 │   │       │   └── class InSetuExtUpdate # Manages the UI for release previews, package configuration, and repository version publishing status.
 │   │       └── vendor.json         # Map of core third-party UI dependencies (Lit, CodeMirror).
@@ -1825,8 +1848,8 @@ insetu/
     │   ├── rules_python.py         # Python AST linter enforcing async barriers and context accessors.
     │   │   ├── def count_direct_settings_access(source) # Number of direct configuration accesses in one file's source (the unit SETTINGS_ACCESS_RATCHET counts).
     │   │   ├── def check_settings_access_ratchet(repo_root, report, ratchet) # Compares each file's direct configuration access count with SETTINGS_ACCESS_RATCHET.
-    │   │   ├── class BackendFitnessVisitor(ast.NodeVisitor)
-    │   │   ├── def check_python_files()
+    │   │   ├── class BackendFitnessVisitor(ast.NodeVisitor) # Enforces backend constraints via AST analysis on async barriers, context accessors, and LLM call patterns.
+    │   │   ├── def check_python_files() # Runs the Python backend linting suite, enforcing security mandates, import resolution, and structural ratchets.
     │   │   ├── def check_internal_imports_resolve(repo_root, report) # Verifies that every `from insetu.<mod> import <name>` across `insetu/` and `tests/` resolves to an existing symbol in `<mod>`.
     │   │   ├── def check_pytest_discovery_mandate(repo_root, report) # PYTEST_DISCOVERY_MANDATE: flags patterns in tests/unit/ that pytest would silently skip.
     │   │   ├── def check_single_test_runner_mandate(repo_root, report) # SINGLE_TEST_RUNNER_MANDATE: bans running test commands outside insetu/core/testing/ (exempting tests/, scripts/, .github/).
@@ -1878,6 +1901,7 @@ insetu/
         │   ├── def scenario_former_baseline() # Verifies that all capabilities in the legacy baseline are correctly registered and handled.
         │   ├── def scenario_unlisted() # Probes system behavior for capabilities not explicitly listed in the MCP tool manifest.
         │   ├── def scenario_configuration() # Tests how system configurations respond to manipulation attempts via MCP and routine channels.
+        │   ├── def scenario_machine_writes() # Decisions 12-18 Q1: a machine writes workspace files only inside a person's agent session.
         │   ├── def scenario_git_config() # #142: an MCP client could save .git/config with core.fsmonitor set, and git status then ran it.
         │   ├── def scenario_bare_sub() # #142 (Opus, check 4): a machine writes a bare repository's files into a subfolder (none is named .git) and asks git to fetch there; git foun...
         │   ├── def scenario_upload_git() # #142 (Fable, check 4): fs.upload wrote files straight to disk, outside akasa's gate, so a machine could put one in a repository's .git/.
@@ -1897,7 +1921,7 @@ insetu/
         ├── route_auth_probe.py     # Probe helper for test_route_auth_inventory.py: boots inSetu (or the lifeboat) in a throwaway workspace and reports which routes answer without a valid token.
         │   └── def main(mode, out_path) # Boots the application in a temporary workspace to probe and report authentication status of all routes.
         ├── test_agent_orchestrator_and_mcp.py # Unit tests for LLM semantic tier routing, declarative YAML routines, /undo rollback, and MCP JSON-RPC.
-        │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase)
+        │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # Tests LLM tier routing, declarative routine execution, file system bridge edits, and MCP JSON-RPC compliance.
         ├── test_akasa_db_and_markdown_ast.py # Unit test suite [S4.T1] verifying akasa/db.py 16-DB pool & declarative constraints, MarkdownLanguageProvider, and topology ctx_events.
         │   └── class TestAkasaDbAndMarkdownAst(unittest.TestCase) # Verification suite [S4.T1] gating Sprint 1 task [S1.T0].
         ├── test_app_update.py      # #151: Update app and Reset app never wipe the offline copy while the server can't be reached.
@@ -1965,14 +1989,14 @@ insetu/
         │   └── class TestIndexClaim(unittest.TestCase) # may_write_index arbitrates CODE_INDEX.md writes through a claim file in the clone's git directory.
         ├── test_cartographer_markers.py # New: markers leave the index, migration, editing verifies, the deterministic and LLM passes, when, the queue, and who may start a run.
         │   ├── class TestMarkersLeaveTheIndex(unittest.TestCase) # The same isolated one-repository workspace as the file-description tests, without their tests.
-        │   ├── class TestMarkerRoutes(unittest.TestCase)
+        │   ├── class TestMarkerRoutes(unittest.TestCase) # Verifies that marker index management routes are restricted from automated machine execution.
         │   └── class TestMarkersReviewFixes(TestMarkersLeaveTheIndex) # The paired check's findings (Fable and Opus, 12-17), each reproduced before its fix.
         ├── test_child_env.py       # S3 tests: purposes, credential stripping for repository code, per-repository passthrough, a real env run showing no token or key, preview's...
         │   ├── class TestChildEnvPurposes(_EnvCase) # Validates environment inheritance and credential filtering based on command purpose.
         │   ├── class TestRepositoryProcesses(_EnvCase) # Preview servers and test runners use repo_code, and a real child sees neither the token nor a key.
         │   └── class TestChildEnvAndFetchRules(unittest.TestCase) # CHILD_ENV_MANDATE, OUTBOUND_FETCH_MANDATE and REMOTE_CODE_URL_BAN flag the raw patterns outside their homes.
         ├── test_claude_cli_disabled.py # The claude CLI driver starts nothing and no setup offers it.
-        │   └── class TestClaudeCliDriverIsDisabled(unittest.TestCase)
+        │   └── class TestClaudeCliDriverIsDisabled(unittest.TestCase) # Ensures the Claude CLI driver is fully disabled and removed from system configurations.
         ├── test_codemirror_bundle.py # Genesis unit test suite verifying the CodeMirror bundle manifest, absence of stale files or CDN specifiers, and Node.js parser execution acr...
         │   └── class TestCodeMirrorBundle(unittest.TestCase) # Every file in static/vendor/codemirror/ is accounted for, free of CDN shims, and parses samples in Node.
         ├── test_column_band_rule.py # Unit coverage for RAW_BAND_WIDTH_BAN (fails against the rule as it was).
@@ -2010,17 +2034,17 @@ insetu/
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
         │   └── class TestForwardedHeaderMembraneRule(unittest.TestCase) # S1: inSetu never reads client-identity forwarding headers; akasa's classify_peer() is the single source of truth.
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
-        │   ├── def git(cwd)
+        │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
         │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.
-        │   ├── def remote_heads(bare)
-        │   ├── class RepoCase(unittest.TestCase)
-        │   ├── class TestReadBranchIdentity(RepoCase)
-        │   ├── class TestPushNeverRecreatesAGoneUpstream(RepoCase)
-        │   ├── class TestTrackRemoteDefault(RepoCase)
+        │   ├── def remote_heads(bare) # Lists the head references available in a bare git repository.
+        │   ├── class RepoCase(unittest.TestCase) # Provides a temporary repository environment for testing git branch tracking and identity logic.
+        │   ├── class TestReadBranchIdentity(RepoCase) # Validates the detection of branch names, upstream status, and remote defaults in various git states.
+        │   ├── class TestPushNeverRecreatesAGoneUpstream(RepoCase) # Verifies that git push attempts are rejected when the remote upstream branch has been deleted.
+        │   ├── class TestTrackRemoteDefault(RepoCase) # Tests logic for syncing local branches to follow a new remote default branch after upstream changes.
         │   ├── class TestStaleBranchCleanup(RepoCase) # After moving to main, a local master left behind can be deleted, but only after a warning about its own work.
         │   ├── class TestRefreshWhenShown(RepoCase) # Opening the Git tab refreshes remote branches, at most once per interval, so a gone upstream shows.
         │   ├── class TestPreviewIncoming(RepoCase) # Fetch & Pull's preview, moved out of engine_git unchanged in behaviour.
-        │   ├── class FakeExec
+        │   ├── class FakeExec      # Wraps subprocess execution to inject mandatory git environment variables during testing.
         │   ├── def fake_ctx(repo_paths, configured, settings, payload, ...) # A real ExtensionContext subclass, so the SDK's worker wrapper accepts it, with only what git workers touch.
         │   ├── class TestSecondReviewFixes(RepoCase) # Fixes from the insetu blind review of the branch identity work.
         │   ├── class TestThirdReviewFixes(RepoCase) # Fixes from the second insetu blind review of the branch identity work.
@@ -2028,9 +2052,9 @@ insetu/
         │   ├── class TestFifthReviewFixes(RepoCase) # Fixes from the fourth insetu blind review of the branch identity work.
         │   ├── class TestBranchRouteValidation(unittest.TestCase) # The new branch routes refuse what they cannot use with a 400, before any job is queued.
         │   ├── class TestGitTabJs(unittest.TestCase) # The Git tab's branch UI in Node through insetu's ESM loader, with the store and API stubbed.
-        │   ├── class TestPublishBranchName(unittest.TestCase)
-        │   ├── class TestPublishToRemote(RepoCase)
-        │   ├── class TestMessages(unittest.TestCase)
+        │   ├── class TestPublishBranchName(unittest.TestCase) # Tests the naming conventions used when publishing new local branches to a remote repository.
+        │   ├── class TestPublishToRemote(RepoCase) # Validates the workflow for initializing and publishing local repositories to a bare remote.
+        │   ├── class TestMessages(unittest.TestCase) # Ensures user feedback messages for git upstream issues are accurate and context-aware.
         │   └── class TestStatusReportsIdentity(RepoCase) # The status route carries the identity, and a gone upstream is not shown as in sync.
         ├── test_git_diff_sieve.py  # New: the anchored vendor pattern, name rules at any depth, extensions, exceptions and force-includes apply to diffs as they do to topology.
         │   └── class TestDiffsFollowTheSieve(unittest.TestCase) # Anchored ignore patterns, exceptions, force-includes and extensions apply to diffs exactly as to topology.
@@ -2134,7 +2158,7 @@ insetu/
         │   ├── class TestCustomCommandApproval(_PreviewCase) # Custom commands run only after a person approves that exact command for that repository.
         │   └── class TestServerHardening(_PreviewCase) # The static server hides dotfiles and symlink escapes, sends CORS only on request, and marimo always has a token.
         ├── test_preview_launch_gate.py # New: machines start static previews only; people, upkeep and auto-start are unchanged.
-        │   └── class TestMachinesStartStaticPreviewsOnly(_exposure._PreviewCase)
+        │   └── class TestMachinesStartStaticPreviewsOnly(_exposure._PreviewCase) # Enforces that automated machines can only start static previews, preventing unauthorized code execution.
         ├── test_protected_audit_log.py # Tests for #48 and #47's barrier: the protected-change audit log only grows, is signed and verifiable, and a protected write is on disk befor...
         │   ├── def captured_errors() # Collects the module's ERROR records without failing when there are none (unlike assertLogs).
         │   ├── class TestTheLogOnlyGrows(_ProtectedCase) # Each event adds one line; no event rewrites more than a segment; a log that can't be read is never shortened.
@@ -2164,6 +2188,10 @@ insetu/
         │   └── class TestKiemmaImportIsolation(unittest.TestCase) # Row 1.10: production code in insetu must never import kiemma (any import form).
         ├── test_python_version_floor_rule.py # Checks the Python version floor rule: the f-string forms only Python 3.12 accepts, newer-only statements and standard-library names, guarded...
         │   └── class TestPythonVersionFloorRule(unittest.TestCase) # PYTHON_VERSION_FLOOR finds newer-only syntax and standard-library names from any Python version.
+        ├── test_readonly_gate_exact_headers.py # Round 1: the read-only gate and the bridge agree on the file a patch writes.
+        │   └── class TestReadonlyGateExactHeaders(unittest.TestCase)
+        ├── test_readonly_gate_round2.py # Round 2: person-only confirmations, RENAME scope coverage by the bridge's resolution, canonical spellings, folder-form directive ends in the...
+        │   └── class TestReadonlyGateRound2(unittest.TestCase)
         ├── test_recovery_path.py   # Test the smoke tests, the last-good lifeboat and credential store, the panic fallback and auth rotate
         │   ├── class TestRecoveryChecks(unittest.TestCase) # insetu/recovery_check.py passes the shipped recovery files and fails broken versions of each.
         │   ├── class TestConfirmingRecoveryFiles(_ProtectedCase) # Confirmed changes and editor saves to recovery files run the smoke test; the lifeboat keeps a last-good copy.
@@ -2201,6 +2229,8 @@ insetu/
         │   └── class TestSdkImprovements(unittest.TestCase) # Tests core SDK utilities including VFS operations, capability dispatch, and agent execution logic.
         ├── test_session_attribution.py # Unit, fitness, and JS behavioral tests for Sprint A2.11 session attribution and LLM gateway origin enforcement.
         │   └── class TestSessionAttribution(unittest.TestCase) # Verifies Sprint A2.11 session_id attribution across bridge_ledger, bridge_heal_audit, llm_telemetry, recovery, and JS stack provenance.
+        ├── test_session_readonly_writes.py # Round 3: read-only is the session's, every machine write checks it where it writes, and MCP is read-only.
+        │   └── class TestSessionReadonlyWrites(unittest.TestCase)
         ├── test_session_transaction_errors.py # 1b tests for #114 (failures inside session transactions raise and roll back) and #115 (_parse_json_field raises on corrupt JSON inside write...
         │   ├── def test_session_transaction_failures_raise_and_rollback(agent_workspace, case) # Row 9: Failures in settle_rename_session, settle_archive_session, and settle_plan_task_action raise inside the transaction, and agent/plan_t...
         │   ├── def test_rename_and_archive_routes_return_404_guard(agent_workspace) # Guard (Row 9): sessions/rename and sessions/archive HTTP routes return 404 on a missing session.
@@ -2412,23 +2442,23 @@ insetu/
         │   ├── def test_restart_failed_job_reads_interrupted(testing_workspace, testing_client) # Tests that failed jobs due to interruption are correctly surfaced as status interrupted.
         │   ├── def test_child_survival_across_restart_probe(testing_workspace, testing_client) # Starts a sleeping run, simulates worker restart, and asserts status='interrupted' and child_survived boolean recorded.
         │   ├── def test_two_repos_share_group_id(testing_workspace_two_repos) # Verifies that multi-repo test runs share a single group ID for coordination.
-        │   ├── def test_run_session_attribution(testing_workspace, testing_client)
+        │   ├── def test_run_session_attribution(testing_workspace, testing_client) # Verifies that test run records correctly attribute their parent session or remain unattributed.
         │   ├── def test_run_retention_and_pinned_baseline(testing_workspace) # Rule: last 20 unpinned runs are kept; pinned runs do not count toward the 20 and are never swept.
         │   ├── def test_scratch_swept_after_restart(testing_workspace) # Guard: expired scratch directory is swept by sweep_ephemeral_artifacts.
-        │   ├── def test_result_classification(exit_code, xml_text, output_tail, timed_out, ...)
-        │   ├── def test_baseline_comparison_categories()
-        │   ├── def test_partial_run_compares_own_tests_only()
-        │   ├── def test_expected_failures_marking()
-        │   ├── def test_patch_target_kind(testing_workspace, kind, patch_text, expect_ok, ...)
-        │   ├── def test_patch_run_removes_scratch_after_pass_fail_or_stop(testing_workspace, testing_client, outcome, expected_status)
-        │   ├── def test_patch_single_repo_resolves_sibling_akasa(testing_workspace)
-        │   ├── def test_patch_two_repos_sees_both_patched_copies(testing_workspace_two_repos)
-        │   ├── def test_patch_touching_protected_file_applies_in_scratch_without_live_hold(testing_workspace)
-        │   ├── def test_patch_ignores_task_manage_and_query_context(testing_workspace)
-        │   ├── def test_ref_target_refused(testing_workspace, testing_client)
-        │   ├── def test_single_test_runner_rule_catches_form(rel_path, source)
+        │   ├── def test_result_classification(exit_code, xml_text, output_tail, timed_out, ...) # Tests the classification logic mapping test run outputs and exit codes to semantic result statuses.
+        │   ├── def test_baseline_comparison_categories() # Tests the comparison logic for categorizing test results between baseline and current runs.
+        │   ├── def test_partial_run_compares_own_tests_only() # Verifies that partial test runs correctly isolate comparisons to the tests actually executed.
+        │   ├── def test_expected_failures_marking() # Tests the labeling logic for expected versus unexpected test failures.
+        │   ├── def test_patch_target_kind(testing_workspace, kind, patch_text, expect_ok, ...) # Validates that patch operations correctly modify scratch files without altering the real workspace tree.
+        │   ├── def test_patch_run_removes_scratch_after_pass_fail_or_stop(testing_workspace, testing_client, outcome, expected_status) # Ensures scratch directories created for patch-based test runs are cleaned up after completion or cancellation.
+        │   ├── def test_patch_single_repo_resolves_sibling_akasa(testing_workspace) # Verifies that patch application correctly resolves relative imports or dependencies in sibling directories.
+        │   ├── def test_patch_two_repos_sees_both_patched_copies(testing_workspace_two_repos) # Tests that multi-repo patches correctly apply changes to both target repositories simultaneously.
+        │   ├── def test_patch_touching_protected_file_applies_in_scratch_without_live_hold(testing_workspace) # Verifies that patching a protected file succeeds in a scratch directory without modifying the repo.
+        │   ├── def test_patch_ignores_task_manage_and_query_context(testing_workspace) # Ensures patches containing task management or query context blocks process successfully.
+        │   ├── def test_ref_target_refused(testing_workspace, testing_client) # Confirms that requests to execute against forbidden 'ref' targets are rejected with a 400 error.
+        │   ├── def test_single_test_runner_rule_catches_form(rel_path, source) # Validates that the single test runner mandate correctly flags prohibited testing execution patterns.
         │   ├── def test_single_test_runner_rule_exempts_allowed_paths(rel_path) # Guard: tests/, scripts/, .github/, and insetu/core/testing/ are exempt.
-        │   ├── def test_pytest_discovery_mandate_catches_form(rel_path, source)
+        │   ├── def test_pytest_discovery_mandate_catches_form(rel_path, source) # Validates that the pytest discovery mandate correctly identifies invalid or problematic test files.
         │   ├── def test_pytest_discovery_mandate_allows_valid_forms(rel_path, source) # Guard: TestCase subclasses with any name, conftest.py, and helper modules are allowed.
         │   ├── def test_requested_patch_run_persists_patch_and_verifies_digest(testing_workspace, testing_client) # Item 2i: testing.request stores patch text and digest; testing.run uses stored patch and refuses tampering.
         │   ├── def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_workspace) # Decision 1a: #53 gate calls testing.request without failing in non-strict mode, and refuses strict mode before commit.
@@ -2463,13 +2493,13 @@ insetu/
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
         ├── test_turn_settlement.py # Unit and fitness tests for Sprint A2.9 atomic turn settlement, single SQL writer per session table, concurrent seq allocation, cross-DB comm...
-        │   └── class TestTurnSettlement(unittest.TestCase) # Verifies atomic turn settlement, concurrent seq allocation, cross-DB recovery, and session-table fitness rules.
+        │   └── class TestTurnSettlement(unittest.TestCase) # Verifies atomic turn settlement, concurrent sequence allocation, cross-DB recovery, and session state integrity.
         ├── test_vendor_lock.py     # Tests sutram.lock.json and codemirror.lock.json provenance, stale-file pruning, drift detection, and the committed vendor trees.
         │   └── class TestVendorLock(unittest.TestCase) # The vendor locks record vendored build provenance and catch drift against committed files.
         ├── test_vfs_three_way_merge.py # Unit tests for 3-way OCC text merging, ancestor ring buffers, and conflict fallback files.
         │   └── class TestVfsThreeWayMerge(unittest.TestCase) # Tests OCC-based three-way text merging, ancestor tracking, and collision conflict resolution.
         ├── test_view_activated_ban.py # Synthetic tests for LEGACY_VIEW_ACTIVATED_BAN: flags a handler and a call, allows the new hook and mentions in comments.
-        │   └── class TestViewActivatedBan(unittest.TestCase)
+        │   └── class TestViewActivatedBan(unittest.TestCase) # Tests that LEGACY_VIEW_ACTIVATED_BAN flags prohibited handlers and calls while allowing new hooks.
         ├── test_wave1_ratchets.py  # Wave 1 line-count ratchets and re-export contract tests for the System & Core Utils decomposition.
         │   └── class TestWave1Ratchets(unittest.TestCase) # Enforces Wave 1 A4 fitness ratchets, including banned imports, membrane boundaries, and module size limits.
         ├── test_workspace_extension_approval.py # Tests that .insetu/extensions/ code loads and is served only while its files match a person's approval, and that only a person can approve.

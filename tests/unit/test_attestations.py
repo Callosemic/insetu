@@ -120,7 +120,7 @@ class TestDispatchersMarkMachineOrigins(_StoreCase):
     def test_mcp_tool_calls_run_as_mcp(self):
         probe = InSetuExtension("origin_probe", __name__, title="Origin Probe", core=True)
 
-        @probe.route("whoami", methods=["POST"], docstring="[sync] Reports the call's origin.")
+        @probe.route("whoami", methods=["POST"], risk="read", docstring="[sync] Reports the call's origin.")  # MCP calls reads only (12-18 Q1)
         def _whoami(ctx):
             return {"origin": get_current_origin()}
 

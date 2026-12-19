@@ -7,7 +7,8 @@ from insetu.core.sdk import is_protected_vfs_target
 from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_KEY, SOURCE_KEY as _PROTECTED_SOURCE_KEY
 from insetu.core.languages import PythonLanguageProvider
 from insetu.core.topology.engine_topology import get_omniscient_workspace_files
-from .parser import LEDGER_CHUNK_TYPES, compute_block_signature, flatten_parsed_blocks, parse_blocks
+from .parser import LEDGER_CHUNK_TYPES, compute_block_signature, flatten_parsed_blocks, group_folder_form_reason, parse_blocks
+from .confirmations import machine_confirmation_refusal, refuse_session_writes
 from .bridge_fuzzy import (
     apply_block_in_memory,
     apply_textedit_in_memory,
@@ -394,6 +395,10 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
         "summary": {"total_patches": 0, "resolved": 0, "auto_skipped": 0, "action_required": 0, "failed": 0},
         "patches": []
     }
+    refusal = machine_confirmation_refusal(data)  # only a person chooses which file a header means
+    if refusal:
+        telemetry.update({"status": "failed", "can_commit": False, "message": refusal, "error": refusal})
+        return (telemetry, {}, []) if return_buffers else telemetry
     tree = BridgeWorkingTree(vfs)
     omniscient_cache = None
     deferred_failures = []
@@ -579,7 +584,7 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
             telemetry["summary"]["failed"] += 1
             telemetry["patches"].append(patch_tel)
             continue
-        ban_reason = _is_banned_bridge_target(uri, norm_target, protected_substrings)
+        ban_reason = group_folder_form_reason(target_file, blocks) or _is_banned_bridge_target(uri, norm_target, protected_substrings)
         if ban_reason:
             telemetry["can_commit"] = False
             patch_tel = {
@@ -1126,13 +1131,15 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
                     pctx.resolution_type = "direct_match"
                     pctx.handled = True
 
-            def resolve_pinned_shortcut():
-                if len(allowed_repos) == 1 and not effective_deep_search:
-                    cand = f"vfs://{allowed_repos[0]}/{norm_target}"
-                    if tree.read(cand) is not None:
-                        pctx.resolved_path = cand
-                        pctx.resolution_type = "pinned_shortcut"
-                        pctx.handled = True
+            def resolve_unknown_repository():  # 'scheme://' is the protocol and the root: 'vfs://core/x' names a repository 'core'
+                if uri.scheme != "vfs" or uri.repo in sister_repos:
+                    return
+                hits = [f"vfs://{r}/{norm_target}" for r in allowed_repos if tree.read(f"vfs://{r}/{norm_target}") is not None]
+                hint = f"; did you mean '{hits[0]}'?" if len(hits) == 1 else "; name the file as vfs://<repo>/<path>."
+                patch_tel.update({"status": "failed", "resolution_type": "unknown_repository", "error_message": f"'{target_file}' names a repository '{uri.repo}' that isn't mounted{hint}"})
+                telemetry["can_commit"] = False  # refused, never offered as a candidate: nothing is filled in for a write
+                telemetry["summary"]["failed"] += 1
+                pctx.handled = True
 
             def resolve_fuzzy_path():
                 if effective_deep_search and content is not None:
@@ -1161,16 +1168,8 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
                             best_search_cand = cand
                             cand_list.append({"filepath": cand, "score": 1.0, "match_type": "search_block"})
 
-                if len(cand_list) == 1:
-                    pctx.resolved_path = cand_list[0]["filepath"]
-                    pctx.resolution_type = "scored_path_auto"
-                    if cand_list[0]["match_type"] == "replace_block":
-                        patch_tel.update({"resolved_file": pctx.resolved_path, "status": "auto_skipped", "error_message": "Already Applied: The target file natively matches the desired state (Fuzzy Resolved)."})
-                        patch_tel["flags"].append("already_applied")
-                        telemetry["summary"]["auto_skipped"] += 1
-                    pctx.handled = True
-                elif best_search_cand or best_replace_cand:
-                    patch_tel.update({"status": "needs_confirmation", "resolution_type": "scored_path", "candidates": cand_list})
+                if best_search_cand or best_replace_cand:  # even one candidate is a guess: the person chooses
+                    patch_tel.update({"status": "needs_confirmation", "resolution_type": "scored_path", "candidates": cand_list, "error_message": f"'{target_file}' doesn't name an existing file; a person chooses among {', '.join(c['filepath'] for c in cand_list)}, or resend the patch with the exact URI."})
                     if best_replace_cand:
                         patch_tel["flags"].append("already_applied")
                     patch_tel["available_actions"].extend(["confirm_candidate", "deselect_patch"])
@@ -1209,7 +1208,7 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
                         pctx.handled = True
 
             # Execute Phase 1 Path Resolution (pure pointer resolution)
-            for resolver in [resolve_noop, resolve_confirmed, resolve_genesis, resolve_direct_path, resolve_pinned_shortcut, resolve_fuzzy_path, resolve_deep_search]:
+            for resolver in [resolve_noop, resolve_unknown_repository, resolve_confirmed, resolve_genesis, resolve_direct_path, resolve_fuzzy_path, resolve_deep_search]:
                 resolver()
                 if pctx.handled:
                     break
@@ -1446,6 +1445,7 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
                 telemetry["status"] = "failed"
                 telemetry["message"] = f"Concurrency Guard Triggered: '{filepath}' was modified on disk during transaction evaluation."
                 break
+    refuse_session_writes(telemetry, workspace_id, [fp for fp, tl in tree.timelines.items() if tl.is_modified], dry_run)  # the session's read-only files, before the ledger
     # Phase 4 & 5: Settlement and Ledger Staging
     if not dry_run and telemetry["can_commit"]:
         db_conn = ctx.db

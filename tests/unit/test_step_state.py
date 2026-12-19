@@ -1183,7 +1183,7 @@ def test_out_of_target_warning_fires_when_active_step_has_empty_targets():
     }
     c_open, c_sep, c_rep = "<" * 7, "=" * 7, ">" * 7 + " REPLACE"
     patch_txt = f"{c_open} FILE: vfs://alpha/unlisted.py\n{c_open} SEARCH\nU = 1\n{c_sep}\nU = 2\n{c_rep}"
-    ro_hits, warnings, _ = check_patch_against_step_scope(patch_txt, active_plan=plan)
+    ro_hits, warnings, _, _inexact = check_patch_against_step_scope(patch_txt, active_plan=plan)
     assert ro_hits == []
     assert any("unlisted.py" in w for w in warnings), f"Expected out-of-target warning when targets=[], got {warnings}"
 
@@ -2469,11 +2469,11 @@ def test_plan_ledger_active_task_skips_completed_active_task_id():
 
     c_open, c_sep, c_rep = "<" * 7, "=" * 7, ">" * 7 + " REPLACE"
     open_read_patch = f"{c_open} FILE: vfs://alpha/open_read.py\n{c_open} SEARCH\nX = 1\n{c_sep}\nX = 2\n{c_rep}"
-    ro_hits, _, _ = check_patch_against_step_scope(open_read_patch, active_plan=plan)
+    ro_hits, _, _, _inexact = check_patch_against_step_scope(open_read_patch, active_plan=plan)
     assert ro_hits == ["vfs://alpha/open_read.py"]
 
     done_read_patch = f"{c_open} FILE: vfs://alpha/done_read.py\n{c_open} SEARCH\nX = 1\n{c_sep}\nX = 2\n{c_rep}"
-    ro_done, warn_done, _ = check_patch_against_step_scope(done_read_patch, active_plan=plan)
+    ro_done, warn_done, _, _inexact = check_patch_against_step_scope(done_read_patch, active_plan=plan)
     assert ro_done == [], f"Completed T1's read must not block T2: {ro_done}"
     assert any("done_read.py" in w for w in warn_done)
 
@@ -2877,7 +2877,7 @@ def test_rename_glob_scope_does_not_overmatch_and_warns_outside_targets(case):
             "tasks": [{"id": "T1", "targets": ["vfs://alpha/src/mod_a.py"], "reads": ["vfs://alpha/src/readme.md"], "completed": False}],
         }
         patch_txt = f"{c_open} RENAME\nTARGET: foo\nREPLACE_WITH: bar\nSCOPE: vfs://alpha/src/*.py\n{c_exe}"
-        ro_hits, _, _ = check_patch_against_step_scope(patch_txt, active_plan=plan)
+        ro_hits, _, _, _inexact = check_patch_against_step_scope(patch_txt, active_plan=plan)
         assert ro_hits == [], f"Glob *.py must not match readme.md via prefix fallthrough: {ro_hits}"
     else:
         plan = {
@@ -2885,7 +2885,7 @@ def test_rename_glob_scope_does_not_overmatch_and_warns_outside_targets(case):
             "tasks": [{"id": "T1", "targets": ["vfs://alpha/src/mod_a.py"], "reads": [], "completed": False}],
         }
         patch_txt = f"{c_open} RENAME\nTARGET: foo\nREPLACE_WITH: bar\nSCOPE: vfs://alpha/other/unlisted.py\n{c_exe}"
-        ro_hits, warnings, _ = check_patch_against_step_scope(patch_txt, active_plan=plan)
+        ro_hits, warnings, _, _inexact = check_patch_against_step_scope(patch_txt, active_plan=plan)
         assert ro_hits == []
         assert any("unlisted.py" in w for w in warnings), f"RENAME outside targets must emit out-of-target warning, got {warnings}"
 

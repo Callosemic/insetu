@@ -2,11 +2,11 @@ import ast
 import io
 import re
 import json
-import fnmatch
 import tokenize
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from insetu.core.utils_core import InSetuURI, get_sister_repos
+from .parser import scope_matcher
 from insetu.core.cartographer.cartographer import extract_symbol_source_slice
 from insetu.core.languages import PythonLanguageProvider, first_sentence as _first_sentence
 from insetu.core.topology.engine_topology import get_omniscient_workspace_files
@@ -234,17 +234,8 @@ def resolve_scope_files(workspace_id: str, scope_prefix: str, allowed_repos: Opt
     """Resolves a URI prefix or glob pattern (e.g. vfs://insetu/insetu/core/**/*.js) into canonical VFS URIs."""
     repos = allowed_repos or get_sister_repos(workspace_id)
     omniscient = get_omniscient_workspace_files(workspace_id, repos)
-    all_uris = [fp for _, fp in omniscient]
-    if not scope_prefix or scope_prefix.strip() in ("*", "vfs://", "vfs://*"):
-        return all_uris
-    norm_scope = str(InSetuURI.from_external_input(scope_prefix))
-    matched = []
-    for uri_str in all_uris:
-        if uri_str == norm_scope or uri_str.startswith(norm_scope.rstrip("/") + "/"):
-            matched.append(uri_str)
-        elif fnmatch.fnmatch(uri_str, norm_scope) or fnmatch.fnmatch(InSetuURI(uri_str).path, scope_prefix):
-            matched.append(uri_str)
-    return matched
+    covers = scope_matcher(scope_prefix)  # the read-only gate checks a RENAME with the same test
+    return [fp for _, fp in omniscient if covers(fp)]
 
 
 def generate_commit_message_from_ledger(ctx, repo: Optional[str] = None, transaction_id: Optional[str] = None, limit: int = 10) -> Dict[str, Any]:

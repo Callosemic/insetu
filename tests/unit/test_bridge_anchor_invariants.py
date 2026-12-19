@@ -7,6 +7,7 @@ from pathlib import Path
 
 import akasa
 import akasa.utils as akasa_utils
+from akasa.context import execution_frame
 from unittest.mock import patch
 from insetu.core.bridge.bridge_fuzzy import (
     find_all_block_anchors,
@@ -589,7 +590,8 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
 
         # 4. Pointer-change invalidation: remapping the pointer to a different target file forces fresh signature evaluation
         vfs.files["vfs://repo/file_a_copy.py"] = file_a
-        with patch.object(_bvfs, "apply_block_in_memory", wraps=_bvfs.apply_block_in_memory) as spy_apply_remap:
+        # A selected_uri is a person's choice of file (only a person may make it), so this step runs as one.
+        with patch.object(_bvfs, "apply_block_in_memory", wraps=_bvfs.apply_block_in_memory) as spy_apply_remap, execution_frame(workspace_id="default", origin="ui"):
             tel_4 = process_sync_transaction(
                 vfs,
                 workspace_id="default",

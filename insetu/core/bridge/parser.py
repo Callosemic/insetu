@@ -1,8 +1,9 @@
 """Compiler-grade two-phase lexer, lookahead parser, and content-addressed signature computer for Yomama Bridge payloads."""
+import fnmatch
 import hashlib
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from insetu.core.utils_core import InSetuURI
 
 LEDGER_CHUNK_TYPES = frozenset({
@@ -208,9 +209,91 @@ def blank_example_regions(text: str) -> str:
     return _EXAMPLE_REGION_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
-def parse_blocks(text: str) -> Dict[str, List[Dict[str, Any]]]:
+_FILE_URI_SCHEMES = ("vfs", "ctx", "ws")
+_FULL_FILE_URI_HINT = "name it as a full vfs://<repo>/<path> or ctx://<volume>/<path> URI"
+
+
+def _canonical_file_uri(raw: str) -> str:
+    """raw as the bridge would spell it, when that is a file URI (scheme://<repo or volume>/<path>, no '.', '..' or ':'
+    segment); else ""."""
+    try:
+        canon = str(InSetuURI.from_external_input(raw, default_scheme="vfs"))
+    except Exception:
+        return ""
+    scheme, sep, rest = canon.partition("://")
+    segs = rest.split("/")
+    if not sep or scheme not in _FILE_URI_SCHEMES or len(segs) < 2 or any(s in ("", ".", "..") or ":" in s for s in segs):
+        return ""
+    return canon
+
+
+def folder_form_reason(uri: Any) -> str:
+    """The refusal for a URI written in folder form (a trailing '/'), with a suggested fix; "" when it has none.
+    The bridge resolves 'x.py/' to the file x.py, while a check that compares text would not. The bridge applies this to
+    file headers and to RELOCATE and MOVE ends; the read-only gate applies inexact_file_uri_reason, which includes it."""
+    clean = str(uri or "").strip()
+    if not clean.endswith("/"):
+        return ""
+    canon = _canonical_file_uri(clean.rstrip("/"))
+    fix = f"did you mean '{canon}'?" if canon else f"{_FULL_FILE_URI_HINT}."
+    return f"'{clean}' names a folder, not a file; {fix}"
+
+
+def inexact_file_uri_reason(uri: Any) -> str:
+    """The read-only gate's rule for a patch's file URI: "" when it is written exactly as its canonical file URI, else
+    the refusal with a suggested fix (the person chooses; nothing is fixed silently). Refused: folder form; any spelling
+    the bridge would rewrite (scheme case, backslashes, doubled slashes, '.' or '..' segments, a missing or single-slash
+    scheme); and a URI with no file form (no repository and path, '..' above the repository, ':' in a segment, another
+    scheme). Whitespace around a header belongs to its line, not the URI. Which repository a repository-less URI means
+    is not decided here: the bridge asks the person."""
+    clean = str(uri or "").strip()
+    reason = folder_form_reason(clean)
+    if reason:
+        return reason
+    canon = _canonical_file_uri(clean)
+    if not canon:
+        return f"'{clean}' doesn't name one file; {_FULL_FILE_URI_HINT}."
+    return "" if canon == clean else f"'{clean}' isn't written canonically; did you mean '{canon}'?"
+
+
+def group_folder_form_reason(header: Any, blocks: List[Dict[str, Any]]) -> str:
+    """folder_form_reason for a patch group as the bridge writes it: the FILE header (a RENAME's SCOPE is a folder on
+    purpose and is skipped) and every RELOCATE, MOVE, ARCHIVE and DELETE end. The first refusal, or ""."""
+    is_rename = any(isinstance(b, dict) and b.get("type") == "rename" for b in blocks or [])
+    ends = [b.get(k) for b in blocks or [] if isinstance(b, dict) for k in ("source_uri", "target_uri") if b.get(k)]
+    return next((r for r in map(folder_form_reason, ([] if is_rename else [header]) + ends) if r), "")
+
+
+def directive_raw_ends(block: Dict[str, Any]) -> List[str]:
+    """The FROM/TO/FILE ends of a RELOCATE, MOVE, ARCHIVE or DELETE block as the patch wrote them. The parser stores
+    the ends in canonical form, so a check of how they were spelled reads them here."""
+    kv = _parse_kv_directive_lines(str(block.get("raw_directive") or "").splitlines())
+    keys = (("FROM", "FILE"), ("TO", "DEST")) if block.get("type") in ("relocate", "move_file") else (("FILE", "FROM"),)
+    return [v for v in (next((kv[k] for k in pair if kv.get(k)), "") for pair in keys) if v]
+
+
+def scope_matcher(scope_prefix: str) -> Callable[[str], bool]:
+    """The test bridge_ast.resolve_scope_files applies to each workspace file for a RENAME SCOPE, so the read-only gate
+    checks the files the bridge would rename. It covers every file for an empty scope, '*', 'vfs://' or 'vfs://*'; else
+    the scope's own file and files under it, and a glob ('*', '?', '[...]') matching the full URI or the path alone."""
+    if not scope_prefix or scope_prefix.strip() in ("*", "vfs://", "vfs://*"):
+        return lambda _uri: True
+    norm_scope = str(InSetuURI.from_external_input(scope_prefix))
+
+    def covers(uri: str) -> bool:
+        if uri == norm_scope or uri.startswith(norm_scope.rstrip("/") + "/") or fnmatch.fnmatch(uri, norm_scope):
+            return True
+        try:
+            return fnmatch.fnmatch(InSetuURI(uri).path, scope_prefix)
+        except Exception:
+            return False
+    return covers
+
+
+def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """
-    Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads:
+    Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads (keyed by canonical file URI; when
+    `header_spellings` is given, it is filled with each key's FILE headers as the patch wrote them):
     - Heals web-chat chevron meltdown (`> > > REPLACE`, `< < < SEARCH`, `{{ymm:...}}`, `````).
     - Tolerates leading indentation on markers caused by Markdown/HTML copy-paste.
     - Uses lookahead across SEARCH..REPLACE spans to disambiguate literal `=======` lines inside code payloads.
@@ -469,6 +552,8 @@ def parse_blocks(text: str) -> Dict[str, List[Dict[str, Any]]]:
             if current_file:
                 files.setdefault(current_file, [])
                 file_header_lines.setdefault(current_file, line_no)
+                if header_spellings is not None:
+                    header_spellings.setdefault(current_file, []).append(raw_file_target)
             current_id = None
             comment_lines = []
             state = "OUTSIDE"

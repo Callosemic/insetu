@@ -100,7 +100,7 @@ def test_all_plan_ingress_paths_normalize_via_from_external_input(raw_input, exp
     assert reduced["tasks"][0]["reads"] == ["vfs://alpha/ref.py"]
 
     paste_raw = f"Refining.\n{c_open} TASK_MANAGE\nUPDATE: T1 | targets: {raw_input} | Promote\n{c_exe}"
-    _, staged_ui, _, _, _, _ = evaluate_ingested_reply_directives(
+    _, staged_ui, _, _, _, _, _ = evaluate_ingested_reply_directives(
         paste_raw,
         active_plan={"active_task_id": "T1", "tasks": [{"id": "T1", "targets": [], "reads": [expected], "completed": False}]},
         working_set=[],
@@ -151,7 +151,7 @@ def test_full_ctx_uris_survive_every_plan_ingress_path_guard(ctx_input):
     assert reduced["tasks"][0]["reads"] == [ctx_input]
 
     paste_raw = f"Update.\n{c_open} TASK_MANAGE\nUPDATE: T1 | targets: {ctx_input} | Promote ctx\n{c_exe}"
-    _, staged_ui, _, _, _, _ = evaluate_ingested_reply_directives(
+    _, staged_ui, _, _, _, _, _ = evaluate_ingested_reply_directives(
         paste_raw,
         active_plan={"active_task_id": "T1", "tasks": [{"id": "T1", "targets": [], "reads": [ctx_input], "completed": False}]},
         working_set=[],

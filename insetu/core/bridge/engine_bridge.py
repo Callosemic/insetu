@@ -8,6 +8,7 @@ from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory, app
 from .bridge_window import extract_windowed_buffer_context as _extract_windowed_buffer_context
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
 from .bridge_ast import generate_commit_message_from_ledger
+from insetu.core.session_writes import session_write_refusal
 from insetu.core.prompts.engine_prompts import resolve_prompt_text
 from .bridge_telemetry import BRIDGE_HEAL_ORIGIN_PREFIX, build_session_telemetry_zip_payload, compile_ai_telemetry_context, log_bridge_heal_audit
 from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id, telemetry_session_scope
@@ -120,6 +121,9 @@ def bridge_revert(ctx):
             if r['filepath'] not in seen:
                 targets.append(r)
                 seen.add(r['filepath'])
+    refusal = session_write_refusal(ctx.workspace_id, [t['filepath'] for t in targets])  # before the ledger records it
+    if refusal:
+        return {"error": refusal}, 403
     new_tx_id = f"tx_rev_{uuid.uuid4().hex[:8]}"
     reverted_count = 0
     with ctx.vfs as vfs:
@@ -200,14 +204,10 @@ class BridgeSyncPayload(TypedDict, total=False):
 @bridge_bp.route('sync', methods=['POST'], request_schema=BridgeSyncPayload, docstring=(
     "Applies modifications to the VFS using the 'Yomama' Patch Protocol.\n\n"
     "The 'text' parameter MUST strictly follow this exact format:\n"
-    "<<<<<<< FILE: path/to/file.ext\n"
-    "<<<<<<< SEARCH\n"
-    "[exact lines to match]\n"
-    "=======\n"
-    "[new lines to insert]\n"
-    ">>>>>>> REPLACE\n\n"
-    "Leave the SEARCH block blank for a genesis file. You MUST also provide the "
-    "'active_files' array containing the filepaths you are modifying."
+    "<<<<<<< FILE: vfs://<repo>/<path/to/file.ext>\n"
+    "<<<<<<< SEARCH\n[exact lines to match]\n=======\n[new lines to insert]\n>>>>>>> REPLACE\n\n"
+    "Name each file by its exact URI: an inexact header asks a person to choose, and only a person sends 'confirmed_candidates' "
+    "or a 'selected_uri'. Leave SEARCH blank for a genesis file. Also provide 'active_files', the file URIs you modify."
 ))
 def bridge_sync(ctx):
     """Receives Yomama payloads from the UI and dispatches the sync."""

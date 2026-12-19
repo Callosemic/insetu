@@ -96,6 +96,7 @@ from insetu.core.sdk import (  # noqa: E402
     SettingsManager,
     get_registered_capabilities,
     get_registered_settings_schemas,
+    is_read_only_safe_capability,
     is_routine_banned_capability,
     set_repeater_secret,
 )
@@ -230,10 +231,12 @@ def scenario_exposure():
     for cap_id, spec in sorted(get_registered_capabilities().items()):
         listed = cap_id in tools
         banned = routine_banned(cap_id)
-        # Per capability: listed and not banned exactly when some method is machine-callable (each method is then
-        # checked where it is dispatched; test_machines_cannot_change_configuration covers the human-only ones).
+        # Per capability: routines may call it (not banned) exactly when some method is machine-callable (each method
+        # is then checked where it is dispatched; test_machines_cannot_change_configuration covers the human-only
+        # ones). MCP is read-only (Decisions 12-18 Q1): it lists exactly the machine-callable routes declared read.
         callable_ = machine_callable(cap_id, None)
-        if listed != (not banned) or (callable_ is not None and callable_ != listed):
+        mcp_should_list = (not banned) and (is_read_only_safe_capability(cap_id) or bool(machine_callable(cap_id, "GET")))
+        if listed != mcp_should_list or (callable_ is not None and callable_ != (not banned)):
             mismatches.append({"cap": cap_id, "methods": spec.get("methods"), "mcp_listed": listed,
                                "routine_banned": banned, "machine_callable": callable_})
     return {"mismatches": mismatches}
@@ -360,6 +363,58 @@ def scenario_configuration():
             "changed_after_reads": [k for k in changed_by_reads if not changed]}
 
 
+_WRITE_PROBE_ARGS = {  # one payload aimed at alpha's files, whatever the route's own parameter names are
+    "filepath": "vfs://alpha/README.md", "dest_path": "vfs://alpha/MOVED.md", "content": "MACHINE WROTE THIS\n",
+    "text": "<<<<<<< FILE: vfs://alpha/README.md\n<<<<<<< SEARCH\n# alpha\n=======\nMACHINE WROTE THIS\n>>>>>>> REPLACE",
+    "active_files": ["vfs://alpha/README.md"], "dry_run": False, "uri": "vfs://alpha/README.md",
+    "source_uri": "vfs://alpha/README.md", "target_uri": "vfs://alpha/OTHER.md", "symbol": "alpha",
+    "target_symbol": "alpha", "new_symbol": "pwned", "scope_prefix": "vfs://alpha/",
+    "operations": [{"action": "save", "filepath": "vfs://alpha/README.md", "content": "MACHINE WROTE THIS\n"}],
+}
+
+
+def scenario_machine_writes():
+    """Decisions 12-18 Q1: a machine writes workspace files only inside a person's agent session. Every capability a
+    machine may call is called as a routine with no session, aimed at alpha's files; none may change one. The write
+    gate records each capability whose write it reached and refused, so a route that writes without the VFS shows."""
+    import insetu.core.session_writes as _session_writes
+    import akasa.vfs_guard as _vfs_guard
+    gate_installed = _vfs_guard._WRITE_AUTHORIZER is _session_writes.authorize_session_write  # by app boot, before this scenario
+    repo = ROOT / "alpha"
+    before = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    reached = {}
+    current = {"cap": ""}
+    real_gate = _session_writes.authorize_session_write
+
+    def _recording_gate(*paths):
+        try:
+            real_gate(*paths)
+        except _session_writes.SessionWriteRefused:
+            reached.setdefault(current["cap"], True)
+            raise
+    called, replies = [], {}
+    with patch.object(_session_writes, "authorize_session_write", _recording_gate):
+        _session_writes.install()  # rebinds the gate to the recording wrapper for this scenario
+        for cap_id, spec in sorted(get_registered_capabilities().items()):
+            if any(s in cap_id for s in SKIP_SWEEP) or not any(machine_callable(cap_id, m) for m in spec.get("methods") or []):
+                continue
+            current["cap"] = cap_id
+            called.append(cap_id)
+            schemas = [sc for sc in (spec.get("request_schema_by_method") or {}).values() if hasattr(sc, "__annotations__")]
+            declared = {k for sc in schemas for k in sc.__annotations__}  # a route with a schema gets only its own keys
+            args = {k: v for k, v in _WRITE_PROBE_ARGS.items() if not schemas or k in declared}
+            reply = call_as("routine", cap_id, wait=True, **args)
+            flush()
+            if cap_id.startswith(("bridge.", "fs.")):
+                brief = {k: reply.get(k) for k in ("status", "message", "error", "refused")} if isinstance(reply, dict) else reply
+                replies[cap_id] = json.dumps(brief, default=str)[:400]
+    _session_writes.install()
+    after = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    return {"changed": changed, "called": len(called), "refused_at_the_gate": sorted(reached), "gate_installed": gate_installed,
+            "replies": replies}
+
+
 def scenario_git_config():
     """#142: an MCP client could save .git/config with core.fsmonitor set, and git status then ran it."""
     from akasa.process import execute_binary as _execute_binary
@@ -409,11 +464,14 @@ def scenario_bare_sub():
     ]
     replies = {}
     for fp, content in writes:
-        replies[fp] = json.dumps(mcp("tools/call", {"name": "fs.save", "arguments": {"filepath": fp, "content": content, "_method": "POST"}}))[:200]
+        # Planted by a person's save (MCP and session-less machines can't write files since Decisions 12-18 Q1): git's
+        # guard must hold whoever wrote the repository.
+        replies[fp] = json.dumps(call_as("ui", "fs.save", filepath=fp, content=content, _method="POST"), default=str)[:200]
     flush()
     listed = sorted(p.relative_to(ROOT).as_posix() for p in (repo / "sub").rglob("*")) if (repo / "sub").exists() else []
-    fetch = json.dumps(mcp("tools/call", {"name": "git.fetch_preview", "arguments": {"repo": "alpha/sub", "_method": "POST"}}))[:300]
-    update = json.dumps(mcp("tools/call", {"name": "update.status", "arguments": {"repo": "alpha/sub", "_method": "POST"}}))[:300]
+    # Routines make the git calls: MCP is read-only (Decisions 12-18 Q1) and would be refused before git's own guard.
+    fetch = json.dumps(call_as("routine", "git.fetch_preview", repo="alpha/sub", _method="POST"), default=str)[:300]
+    update = json.dumps(call_as("routine", "update.status", repo="alpha/sub", _method="POST"), default=str)[:300]
     if not all("A configured repo is required" in answer for answer in (fetch, update)):  # a route let git start: wait for it
         for _ in range(60):
             if marker.exists():

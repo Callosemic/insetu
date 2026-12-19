@@ -8,6 +8,7 @@ from insetu.core.sdk import (
     get_registered_capabilities,
     extract_template_variables,
     is_machine_callable,
+    is_read_only_safe_capability,
 )
 from insetu.core.utils_core import (
     InSetuURI,
@@ -59,6 +60,14 @@ def _resolve_capability_id(tool_name: str, capabilities: Dict[str, Dict[str, Any
     return None
 
 
+def mcp_may_call(cap_id: str, method: str = "") -> bool:
+    """MCP is read-only until it has a use case (Decisions 12-18 Q1): a machine-callable route declared risk="read",
+    or a machine-callable GET. With no method given, whether any read is open (what tools/list shows)."""
+    if is_read_only_safe_capability(cap_id):
+        return True
+    return method.upper() in ("", "GET") and is_machine_callable(cap_id, "GET")
+
+
 def _build_mcp_tools_list(ctx) -> List[Dict[str, Any]]:
     capabilities = get_registered_capabilities()
     tools: List[Dict[str, Any]] = []
@@ -68,10 +77,12 @@ def _build_mcp_tools_list(ctx) -> List[Dict[str, Any]]:
             continue
         if not is_machine_callable(cap_id):
             continue  # Listed exactly when a machine may call some method of it: the one predicate (Layer 1).
+        if not mcp_may_call(cap_id):
+            continue  # MCP is read-only until it has a use case (Decisions 12-18 Q1): reads only.
 
         # The schema of a method a machine may call (one that has a schema first), never a human-only one's.
         by_method = spec.get("request_schema_by_method") or {}
-        machine_methods = [m for m in (spec.get("methods") or []) if is_machine_callable(cap_id, m)]
+        machine_methods = [m for m in (spec.get("methods") or []) if is_machine_callable(cap_id, m) and mcp_may_call(cap_id, m)]
         machine_method = next((m for m in machine_methods if by_method.get(m)), machine_methods[0] if machine_methods else None)
         req_schema = by_method.get(machine_method)
         if req_schema and hasattr(req_schema, "__annotations__"):
@@ -302,6 +313,15 @@ def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str
                     "id": req_id,
                     "error": {"code": -32601, "message": f"Unknown tool: '{raw_name}'"},
                 }
+            requested = str(tool_args.get("_method") or "").upper()
+            if not mcp_may_call(cap_id, requested):  # hidden from tools/list for the same reason
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"MCP is read-only: '{raw_name}' {requested or 'POST'} isn't a read, so MCP can't call it."},
+                }
+            if not requested and not is_read_only_safe_capability(cap_id):
+                tool_args["_method"] = "GET"  # its read, never the write ctx.call would choose for arguments
             try:
                 # ctx.call checks the method it dispatches: a human-only method of a listed capability is refused.
                 call_res = ctx.call(cap_id, wait=True, **tool_args)
