@@ -22,6 +22,7 @@ from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent.handoff_contract import build_web_chat_handoff_branch
 from insetu.core.agent.llm_contract import prepare_llm_prompt_and_system
 from insetu.core.agent.orchestrator import execute_declarative_routine
+import insetu.core.agent.orchestrator as orchestrator_mod
 from insetu.core.agent.plan_ledger import (
     apply_gather_plan_discoveries,
     apply_task_manage_to_plan,
@@ -3124,3 +3125,128 @@ def test_user_pins_survive_rotation_and_promotion_approval(workspace, case):
     if case == "rotate_next_task":
         step1_row = next((w for w in ws_after if w.get("filepath") == "vfs://alpha/step1.py"), None)
         assert step1_row is not None and step1_row["tier"] == "reference", "Non-user-pinned prior target must still demote"
+
+
+def test_a_step_whose_writes_were_not_confirmed_says_so(workspace):
+    """Gate-fix round 4 (the owner's call 12-22): a bridge transaction whose writes akasa didn't confirm in time is
+    `not_confirmed`; the step reports that, never as a failed verification, and lists no failed cell (each patch
+    resolved; only its landing is unknown)."""
+    (workspace["repo"] / "mod_a.py").write_text("A = 1\n", encoding="utf-8")
+    force_topology_scan("default")
+    agent_ctx = agent_bp.get_context("default")
+    env = RoutineEnvelope(
+        session_id="ses_not_confirmed", pinned_repos=["alpha"],
+        active_plan={"title": "Plan", "active_task_id": "T1", "tasks": [
+            {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/mod_a.py"], "reads": [], "completed": False}]},
+    )
+    c_open, c_sep, c_rep = "<" * 7, "=" * 7, ">" * 7 + " REPLACE"
+    patch_txt = f"{c_open} FILE: vfs://alpha/mod_a.py\n{c_open} SEARCH\nA = 1\n{c_sep}\nA = 2\n{c_rep}"
+    env.set_node("generate_patch", {"status": "completed", "text": patch_txt})
+    message = "Not confirmed: the writes were sent, but akasa didn't confirm them within 30 s."
+    answer = {"status": "not_confirmed", "can_commit": False, "message": message, "error": message,
+              "unconfirmed_files": ["vfs://alpha/mod_a.py"],
+              "patches": [{"status": "resolved", "resolved_file": "vfs://alpha/mod_a.py", "flags": ["not_confirmed"]}]}
+    with patch.object(agent_ctx, "call", lambda name, **_k: answer if name == "bridge.sync" else {}):
+        text, tx_id = execute_bridge_sync_and_test_gate(
+            agent_ctx, {"id": "apply_and_verify", "payload": {"dry_run": False}}, {"id": "code"}, "code", env, threading.RLock(),
+            cur_step=1, total_nodes=1, user_prompt="Edit", has_raw_patches=False, is_ai_assisted=False,
+            active_profile_id=None, primary_repo_name="alpha", run_tests_val=False, strict_test_val=False,
+            history_messages=None, final_response_text=patch_txt, last_transaction_id=None,
+            turn_transaction_ids=[], committed_files=[], is_cancelled_fn=None, set_node_state_fn=env.set_node,
+        )
+    gate_node = env.get_node("apply_and_verify") or {}
+    assert gate_node.get("status") == "not_confirmed", gate_node
+    assert gate_node.get("failed_cells") == [], gate_node
+    assert "Patch Verification Failed" not in text
+    assert "Not confirmed" in text and message in str(gate_node.get("error"))
+    assert tx_id is None
+
+
+def test_a_loop_stops_when_its_sync_was_not_confirmed(workspace):
+    """The r4 check (Fable): a loop node stopped only on a refused body, so a body whose bridge.sync wasn't confirmed
+    (sent, may still land) was sent again on the next iteration."""
+    routine = {"id": "r4_loop", "title": "R4 loop", "nodes": [
+        {"id": "apply_loop", "type": "loop", "max_iterations": 3, "parents": [],
+         "body": [{"id": "apply", "type": "exec", "action": "bridge.sync", "parents": []}]}]}
+    calls = []
+
+    def fake_gate(ctx, node, routine_def, routine_id, envelope, lock, *, set_node_state_fn, final_response_text,
+                  last_transaction_id, **_k):
+        calls.append(node["id"])
+        set_node_state_fn(node["id"], {"status": "not_confirmed", "error": "Not confirmed"})
+        return final_response_text, last_transaction_id
+
+    agent_ctx = agent_bp.get_context("default")
+    with patch.object(orchestrator_mod, "load_routine_definition", return_value=routine), \
+            patch.object(orchestrator_mod, "execute_bridge_sync_and_test_gate", fake_gate):
+        orchestrator_mod.execute_declarative_routine(agent_ctx, routine_id="r4_loop", user_prompt="apply")
+    assert calls == ["apply"], calls
+
+
+def test_nothing_runs_after_a_sync_that_was_not_confirmed(workspace):
+    """The recheck (Fable 3, Opus C): a later node still ran after a sync akasa didn't confirm, and a resumed run sent
+    the same sync again. Both now treat not_confirmed like a refusal."""
+    routine = {"id": "r4_chain", "title": "R4 chain", "nodes": [
+        {"id": "apply1", "type": "exec", "action": "bridge.sync", "parents": []},
+        {"id": "apply2", "type": "exec", "action": "bridge.sync", "parents": ["apply1"]}]}
+    calls = []
+
+    def fake_gate(ctx, node, routine_def, routine_id, envelope, lock, *, set_node_state_fn, final_response_text,
+                  last_transaction_id, **_k):
+        calls.append(node["id"])
+        set_node_state_fn(node["id"], {"status": "not_confirmed", "error": "Not confirmed"})
+        return final_response_text, last_transaction_id
+
+    agent_ctx = agent_bp.get_context("default")
+    with patch.object(orchestrator_mod, "load_routine_definition", return_value=routine), \
+            patch.object(orchestrator_mod, "execute_bridge_sync_and_test_gate", fake_gate):
+        result = orchestrator_mod.execute_declarative_routine(agent_ctx, routine_id="r4_chain", user_prompt="apply")
+        assert calls == ["apply1"], calls
+        resumed = orchestrator_mod.execute_declarative_routine(agent_ctx, routine_id="r4_chain", user_prompt="apply",
+                                                               envelope=result["envelope"])
+    assert calls == ["apply1"], calls
+    assert resumed["envelope"].get_node("apply1")["status"] == "not_confirmed"
+
+
+def test_a_sub_routines_unconfirmed_sync_stops_its_parent(workspace):
+    """The second recheck (Fable 3): a nested routine's node read `completed` unless the child was refused, so the
+    parent's next sync ran after the child's wasn't confirmed."""
+    child = {"id": "r4_child", "title": "Child", "nodes": [{"id": "apply1", "type": "exec", "action": "bridge.sync", "parents": []}]}
+    parent = {"id": "r4_parent", "title": "Parent", "nodes": [
+        {"id": "sub", "type": "routine", "routine": "r4_child", "parents": []},
+        {"id": "apply2", "type": "exec", "action": "bridge.sync", "parents": ["sub"]}]}
+    calls = []
+
+    def fake_gate(ctx, node, routine_def, routine_id, envelope, lock, *, set_node_state_fn, final_response_text,
+                  last_transaction_id, **_k):
+        calls.append(node["id"])
+        set_node_state_fn(node["id"], {"status": "not_confirmed", "error": "Not confirmed"})
+        return final_response_text, last_transaction_id
+
+    agent_ctx = agent_bp.get_context("default")
+    with patch.object(orchestrator_mod, "load_routine_definition", side_effect=lambda *a, **k: child if "r4_child" in a or k.get("routine_id") == "r4_child" else parent), \
+            patch.object(orchestrator_mod, "execute_bridge_sync_and_test_gate", fake_gate):
+        result = orchestrator_mod.execute_declarative_routine(agent_ctx, routine_id="r4_parent", user_prompt="apply")
+    assert calls == ["apply1"], calls
+    assert result["envelope"].get_node("sub")["status"] == "not_confirmed"
+
+
+def test_a_loop_body_stops_after_a_sync_that_was_not_confirmed(workspace):
+    """The third recheck (Fable 3): inside a loop's body, later waves still ran after a sync akasa didn't confirm."""
+    routine = {"id": "r4_body", "title": "R4 body", "nodes": [
+        {"id": "apply_loop", "type": "loop", "max_iterations": 3, "parents": [],
+         "body": [{"id": "apply1", "type": "exec", "action": "bridge.sync", "parents": []},
+                  {"id": "apply2", "type": "exec", "action": "bridge.sync", "parents": ["apply1"]}]}]}
+    calls = []
+
+    def fake_gate(ctx, node, routine_def, routine_id, envelope, lock, *, set_node_state_fn, final_response_text,
+                  last_transaction_id, **_k):
+        calls.append(node["id"])
+        set_node_state_fn(node["id"], {"status": "not_confirmed", "error": "Not confirmed"})
+        return final_response_text, last_transaction_id
+
+    agent_ctx = agent_bp.get_context("default")
+    with patch.object(orchestrator_mod, "load_routine_definition", return_value=routine), \
+            patch.object(orchestrator_mod, "execute_bridge_sync_and_test_gate", fake_gate):
+        orchestrator_mod.execute_declarative_routine(agent_ctx, routine_id="r4_body", user_prompt="apply")
+    assert calls == ["apply1"], calls

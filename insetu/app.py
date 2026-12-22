@@ -84,12 +84,14 @@ _protected_changes.install()
 # Q1 (12-18): a machine writes workspace files only inside a person's agent session, and never its read-only files.
 _session_writes.install()
 
-# Fire Drill: Intercept the boot sequence to test the Lifeboat FS
-if os.environ.get("INSETU_SIMULATE_PANIC") == "1" or os.path.exists(".panic_lock"):
+# Fire Drill: Intercept the boot sequence to test the Lifeboat FS. The flag lives in the control folder, a control
+# store no machine can create (the owner's call 12-22), never in the workspace root.
+PANIC_LOCK = Path(os.getcwd()) / os.environ.get("AKASA_CONTROL_DIR", ".insetu") / ".panic_lock"
+if os.environ.get("INSETU_SIMULATE_PANIC") == "1" or PANIC_LOCK.exists():
     if "INSETU_SIMULATE_PANIC" in os.environ:
         del os.environ["INSETU_SIMULATE_PANIC"]
-    if os.path.exists(".panic_lock"):
-        os.remove(".panic_lock")
+    if PANIC_LOCK.exists():
+        PANIC_LOCK.unlink()
     raise SyntaxError("Simulated Kernel Panic (Triggered via UI Fire Drill)")
 
 from flask import Flask, render_template, request, jsonify, send_file, Response
@@ -736,7 +738,8 @@ def api_system_panic():
         except Exception: pass
         time.sleep(0.5)
         # Drop breadcrumb for external process supervisors (like Gunicorn) to read on boot
-        with open(".panic_lock", "w") as f: f.write("1")
+        PANIC_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        PANIC_LOCK.write_text("1")
         os._exit(1)
 
     start_thread(crash_and_restart)

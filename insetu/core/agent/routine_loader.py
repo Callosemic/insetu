@@ -536,6 +536,9 @@ def approve_routine_uri_fix_payload(ctx, raw_payload: Dict[str, Any]) -> Tuple[D
         f">>>>>>> REPLACE"
     )
     bridge_res = ctx.call("bridge.sync", text=patch_text, active_files=[filepath], dry_run=False, wait=True)
+    if isinstance(bridge_res, dict) and bridge_res.get("status") == "not_confirmed":  # sent; it may still land
+        return {"status": "not_confirmed", "message": bridge_res.get("message"), "filepath": filepath,
+                "transaction_id": bridge_res.get("transaction_id")}, 202
     if not isinstance(bridge_res, dict) or not bridge_res.get("can_commit"):
         return {"error": "Bridge failed to apply routine URI fix.", "bridge": bridge_res}, 422
     return {

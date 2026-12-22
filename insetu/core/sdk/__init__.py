@@ -129,7 +129,7 @@ from akasa.vfs import (
     DefaultVFSDriver,
     InterWorkspaceVFSDriver,
     register_driver,
-    register_protected_vfs_targets,
+    register_protected_folders, register_protected_volumes, register_protected_vfs_targets,
     set_protected_write_handler,
     execute_confirmed_protected_write,
     is_protected_vfs_target, authorize_vfs_read, authorize_vfs_write,
@@ -162,11 +162,9 @@ CORE_MODULES_TUPLE = (
 configure_kernel, init_kernel_app, boot_kernel = _akasa.configure, _akasa.init_app, _akasa.boot
 
 # Recovery path and control-directory stores (S8): protected against VFS overwrites and import shadowing.
-INSETU_CONTROL_STORE_NAMES = ("attestations.json", "pending_changes", "audit", "recovery")
+INSETU_CONTROL_STORE_NAMES = ("attestations.json", "pending_changes", "audit", "recovery", ".panic_lock")  # .panic_lock: the fire drill (12-22)
 INSETU_PROTECTED_VFS_TARGETS = (
-    ("insetu", "cli.py"),
-    ("insetu", "fallback_bridge.py"),
-    ("akasa/auth", "credentials.py"),
+    ("insetu", "cli.py"), ("insetu", "fallback_bridge.py"), ("akasa/auth", "credentials.py"),
     # The four directive documents (P13): repository shared and local, workspace (ctx://settings/agent.md) and user
     # (ctx://settings/.templates/user/agent.md). Writes to them from anything but a person's editor wait for confirmation.
     (".insetu-data/settings", "agent.md"),
@@ -176,6 +174,7 @@ INSETU_PROTECTED_VFS_TARGETS = (
     ("", "conftest.py"), ("tests", "run_unit_tests.py"), ("", "pyproject.toml"),
     (".insetu-data/settings", "testing.md"), (".insetu-data/settings.local", "testing.md"),
 ) + tuple((".insetu", name) for name in INSETU_CONTROL_STORE_NAMES)
+INSETU_PROTECTED_VOLUMES = ("ctx://prompts", "ctx://routines")  # 12-22: a machine only proposes changes here
 
 _REGISTERED_EXTENSION_INSTANCES: List["InSetuExtension"] = []
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -228,6 +227,7 @@ def mount_declared_volume(workspace_id: str, scheme: str, volume: str) -> bool:
 hooks.register_trusted_namespace("insetu.core.")
 hooks.register_extension_namespace("insetu.extensions.")
 register_protected_vfs_targets(*INSETU_PROTECTED_VFS_TARGETS)
+register_protected_volumes(*INSETU_PROTECTED_VOLUMES)
 for _core_mod in CORE_MODULES_TUPLE:
     register_core_module(_core_mod)
 

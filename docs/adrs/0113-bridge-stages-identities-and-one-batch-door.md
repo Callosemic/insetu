@@ -75,7 +75,7 @@ recorded. A refusal of that second call (a session's set changed between the two
 are recorded (new files' COMMENTs still reach the Cartographer), and each patch with a file that didn't land is
 reported failed, naming the refusal; a patch whose files all landed, or that changed none, stays resolved. When akasa
 doesn't confirm the plain writes in time (the owner's call 12-21), the outcome is unknown: they may have landed or may
-still land. The batch is reported not confirmed: the transaction's status is `failed` (not committed), and its message
+still land. The batch is reported not confirmed: the transaction's status is `not_confirmed` (ADR 0114; `failed` until then), and its message
 never says the writes failed. Nothing goes in the ledger (Undo won't cover it), no protected change is sent, and each patch with a file among them stays resolved, flagged `not_confirmed`.
 A way to settle that outcome (akasa withdrawing a batch that hasn't started and announcing each ticket's outcome; ledger
 rows written as pending first) is later work. An authority refusal during the stages is a refusal, not a system fault. A pinned RENAME over several

@@ -27,17 +27,23 @@ def machine_confirmation_refusal(data: Dict[str, Any]) -> str:
 
 
 def refuse_session_writes(telemetry: Dict[str, Any], workspace_id: str, written: List[str], dry_run: bool) -> None:
-    """Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write,
-    or when a confirmed candidate is a read-only file of the session it was confirmed in (a person confirming inside
-    an agent session is still the session's flow; the session is the open write session, else the call's session_id).
-    A dry run writes nothing, so without a session it is not refused; inside one it reports what the commit would."""
+    """Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write.
+    A candidate a person confirmed (only a person may: machine_confirmation_refusal) that is a read-only file of the
+    session it was confirmed in goes ahead: read-only stops machines, not the person, and their pick counts as their
+    okay (authorship §4; the owner's call 12-22). Its patch is flagged `read_only_okayed` and the answer says the file
+    is read-only in this session (the session is the open write session, else the call's session_id). A dry run writes
+    nothing, so without a session it is not refused; inside one it reports what the commit would."""
     sid = current_write_session() or str(get_current_baggage().get("session_id") or "")
     refusal = session_write_refusal(workspace_id, written) if (sid or not dry_run) else ""
     readonly = session_readonly(workspace_id, sid) if sid else None
-    confirmed = sorted({p.get("resolved_file") for p in telemetry.get("patches") or []
-                        if p.get("resolution_type") == "confirmed_candidate"} & set(readonly or ()))
-    if not refusal and confirmed:
-        refusal = (f"Refused: '{confirmed[0]}' is read-only in session '{sid}'; a candidate confirmed in that session "
-                   "can't be one of its read-only files.")
+    okayed = sorted({p.get("resolved_file") for p in telemetry.get("patches") or []
+                     if p.get("resolution_type") == "confirmed_candidate" and p.get("okayed")} & set(readonly or ()))
+    for patch in telemetry.get("patches") or []:
+        if patch.get("resolved_file") in okayed and "read_only_okayed" not in (patch.get("flags") or []):
+            patch["flags"] = list(patch.get("flags") or []) + ["read_only_okayed"]
+    if okayed and not refusal:
+        names = ", ".join(f"'{fp}'" for fp in okayed)
+        telemetry["warning"] = (f"{names} is read-only in session '{sid}'; it is written because you picked it, as your "
+                                "own change.")
     if refusal:
         telemetry.update({"can_commit": False, "status": "failed", "message": refusal, "error": refusal})

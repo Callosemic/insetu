@@ -124,14 +124,17 @@ class TestSessionReadonlyWrites(unittest.TestCase):
         self.assertIn("MCP is read-only", json.dumps(resp))
         self.assertEqual((self.repo_dir / "core" / "free.py").read_text(), FREE_ORIG)
 
-    def test_person_confirming_a_read_only_candidate_in_a_session_is_refused(self):
-        """A person confirms a candidate inside an agent session (the UI sends the session id): the write is still the
-        session's machine flow, so a candidate in the session's read-only set is refused, named as read-only."""
+    def test_person_confirming_a_read_only_candidate_in_a_session_goes_ahead_and_says_so(self):
+        """Authorship §4 (round 4; the owner's call 12-22: a candidate a person picks counts as okayed): read-only stops
+        machines, not the person. A person who picks a candidate in the session's read-only set has a person's
+        permission, so the write goes ahead, and the answer says plainly that the file is read-only in this session."""
         with execution_frame(workspace_id="default", origin="ui"):
             res = self._sync(_sr("vfs://alpha/core/r0.py"), session_id=SID, confirmed_candidates={"vfs://alpha/core/r0.py": RO})
-        self.assertFalse(res.get("can_commit"), res)
-        self.assertIn(f"'{RO}' is read-only", json.dumps(res))
-        self.assertEqual(self._ro_text(), ORIG)
+        self.assertTrue(res.get("can_commit"), res)
+        self.assertNotEqual(self._ro_text(), ORIG)
+        [p] = res["patches"]
+        self.assertIn("read_only_okayed", p.get("flags") or [], p)
+        self.assertIn(f"'{RO}' is read-only in session '{SID}'", json.dumps(res))
 
     def test_routine_exec_ast_rename_on_a_read_only_scope_is_refused(self):
         """A routine exec node takes the generic ctx.call branch: bridge.ast_rename over a scope holding ro.py."""

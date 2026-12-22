@@ -484,7 +484,7 @@ def _background_resolve_state(ctx, repo: str, action: str):
 class GitResolveStatePayload(TypedDict):
     repo: str
     action: str
-@git_bp.route('resolve_state', methods=['POST'], request_schema=GitResolveStatePayload, docstring="Continues or aborts an active rebase/merge state.")
+@git_bp.route('resolve_state', methods=['POST'], request_schema=GitResolveStatePayload, risk="exec", docstring="Continues or aborts an active rebase/merge state. Rewrites the work tree, so a person's only (write rules §4).")
 def api_git_resolve_state(ctx):
     """Continues or aborts an active rebase/merge state."""
     data = ctx.payload or {}

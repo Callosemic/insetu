@@ -5,7 +5,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import akasa
 import akasa.utils as akasa_utils
@@ -65,8 +64,7 @@ class TestApprovalStaysHuman(unittest.TestCase):
 
     def test_mcp_neither_lists_nor_calls_hidden_capabilities(self):
         ctx = type("Ctx", (), {"workspace_id": "default"})()
-        with patch.object(engine_mcp, "list_available_routines", return_value=[]):
-            names = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
+        names = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
         self.assertNotIn(APPROVE_CAPABILITY, names)
         self.assertNotIn("testing.run", names)
         reply = engine_mcp.handle_mcp_jsonrpc(ctx, {

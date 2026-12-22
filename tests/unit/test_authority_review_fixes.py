@@ -24,6 +24,7 @@ import insetu.core.utils_core as utils_core
 import insetu.core.mcp.engine_mcp as engine_mcp
 import insetu.core.llm.engine_llm  # noqa: F401  (registers llm.profiles)
 import insetu.core.system.engine_system  # noqa: F401  (registers system.*)
+import insetu.extensions.git.engine_git  # noqa: F401  (registers git.resolve_state)
 import insetu.core.system.engine_system as engine_system
 import insetu.extensions.hooks.engine_hooks  # noqa: F401  (registers hooks.*)
 import insetu.core.agent.engine_agent  # noqa: F401  (registers agent.messages)
@@ -138,35 +139,41 @@ class TestCumulativeReviewFindings(unittest.TestCase):
     def setUp(self):
         self.ctx = SimpleNamespace(workspace_id="default")
 
-    def test_mcp_calls_only_the_routines_it_lists(self):
-        """tools/list showed only routines declaring mcp_expose: true, but tools/call ran any routine by name; and a
-        run's reply crashed serializing its envelope after the routine had already acted."""
+    def test_mcp_lists_and_runs_no_routine(self):
+        """The owner's call (12-18 20:50, built in gate-fix round 4): MCP's routine tools are hidden, all of them, and
+        refused if called, until a use case for MCP running routines decides how its caller gets a session. Before,
+        a routine declaring mcp_expose: true was listed and ran under one shared session ('mcp_session')."""
         ran = []
         routines = [{"id": "hidden", "title": "Hidden"}, {"id": "shown", "title": "Shown", "mcp_expose": True}]
 
         def _run(ctx, routine_id=None, **kw):
             ran.append(routine_id)
-            return {"status": "ok", "envelope": object()}
+            return {"status": "ok"}
 
-        with patch.object(engine_mcp, "list_available_routines", return_value=routines), \
-                patch.object(engine_mcp, "execute_declarative_routine", side_effect=_run):
-            hidden = engine_mcp.handle_mcp_jsonrpc(self.ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                              "params": {"name": "routine.hidden", "arguments": {}}})
-            shown = engine_mcp.handle_mcp_jsonrpc(self.ctx, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                                             "params": {"name": "routine.shown", "arguments": {}}})
-        self.assertEqual(ran, ["shown"])
-        self.assertEqual(hidden["error"]["code"], -32601)
-        self.assertFalse(shown["result"]["isError"], shown)
+        with patch.object(engine_mcp, "list_available_routines", return_value=routines, create=True), \
+                patch.object(engine_mcp, "execute_declarative_routine", side_effect=_run, create=True), \
+                patch.object(engine_mcp, "is_extension_enabled", return_value=True):
+            tools = [t["name"] for t in engine_mcp._build_mcp_tools_list(self.ctx)]
+            answers = [engine_mcp.handle_mcp_jsonrpc(self.ctx, {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                                                "params": {"name": name, "arguments": {}}})
+                       for i, name in enumerate(("routine.shown", "routine__shown", "routine.hidden"))]
+        self.assertEqual([t for t in tools if t.startswith("routine")], [])
+        self.assertEqual(ran, [])
+        self.assertEqual([a.get("error", {}).get("code") for a in answers], [-32601, -32601, -32601], answers)
 
     def test_mcp_offers_the_schema_of_the_method_a_machine_may_call(self):
         """llm.profiles and system.config were listed with their human-only POST schema."""
-        with patch.object(engine_mcp, "list_available_routines", return_value=[]), \
-                patch.object(engine_mcp, "is_extension_enabled", return_value=True):
+        with patch.object(engine_mcp, "is_extension_enabled", return_value=True):
             tools = {t["name"]: t for t in engine_mcp._build_mcp_tools_list(self.ctx)}
         for cap_id, write_field in (("llm.profiles", "active_profile_id"), ("system.config", "extensions")):
             with self.subTest(capability=cap_id):
                 self.assertIn(cap_id, tools)
                 self.assertNotIn(write_field, tools[cap_id]["inputSchema"].get("properties", {}))
+
+    def test_git_resolve_state_is_human_only(self):
+        """Write rules §4 (round 4): until P18's staging no machine starts a tier-3 writer. resolve_state aborts or
+        continues a rebase or merge and commits, rewriting the work tree, so only a person may call it."""
+        self.assertFalse(is_machine_callable("git.resolve_state"))
 
     def test_workspace_writes_and_the_host_folder_browser_are_human_only(self):
         """The old list named them as system.CreateWorkspace and system.SwitchWorkspace (never routes), so creating
@@ -251,23 +258,10 @@ class TestBlindWholeReviewFindings(unittest.TestCase):
         """The install key signs a person's approvals and sits beside the master key, but the gate did not know it."""
         self.assertIn("install.key", akasa_state._REGISTERED_SECRET_FILE_NAMES)
 
-    def test_a_routine_reply_leaves_out_the_envelope(self):
-        """A routine run's reply serialized its internal envelope (working set, prompts) into the MCP answer."""
-        routines = [{"id": "shown", "title": "Shown", "mcp_expose": True}]
-        with patch.object(engine_mcp, "list_available_routines", return_value=routines), \
-                patch.object(engine_mcp, "execute_declarative_routine",
-                             return_value={"status": "ok", "envelope": "INTERNAL-STATE"}):
-            reply = engine_mcp.handle_mcp_jsonrpc(self.ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                             "params": {"name": "routine.shown", "arguments": {}}})
-        text = reply["result"]["content"][0]["text"]
-        self.assertNotIn("INTERNAL-STATE", text)
-        self.assertIn('"status": "ok"', text)
-
     def test_a_tool_asks_only_for_its_own_path_parameters(self):
         """agent.messages' machine GET (messages/<session_id>) was told it also needed the human-only DELETE's
         message_id."""
-        with patch.object(engine_mcp, "list_available_routines", return_value=[]), \
-                patch.object(engine_mcp, "is_extension_enabled", return_value=True):
+        with patch.object(engine_mcp, "is_extension_enabled", return_value=True):
             tools = {t["name"]: t for t in engine_mcp._build_mcp_tools_list(self.ctx)}
         self.assertEqual(tools["agent.messages"]["inputSchema"]["required"], ["session_id"])
         self.assertNotIn("message_id", tools["agent.messages"]["inputSchema"]["properties"])
@@ -399,8 +393,7 @@ class TestThirdBlindWholeReviewFindings(unittest.TestCase):
         def _both(ctx):
             return {}
 
-        with patch.object(engine_mcp, "list_available_routines", return_value=[]), \
-                patch.object(engine_mcp, "is_extension_enabled", return_value=True):
+        with patch.object(engine_mcp, "is_extension_enabled", return_value=True):
             tools = {t["name"]: t for t in engine_mcp._build_mcp_tools_list(SimpleNamespace(workspace_id="default"))}
         self.assertIn("topic", tools["third_probe.both"]["inputSchema"].get("properties", {}))
 

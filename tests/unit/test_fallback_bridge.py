@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -161,6 +162,29 @@ class TestFallbackBridge(unittest.TestCase):
             self.assertEqual(reboot_res.status_code, 200)
             reboot_data = reboot_res.get_json()
             self.assertEqual(reboot_data.get("status"), "success")
+
+
+    def test_the_reboot_clears_the_fire_drill_flag_in_the_control_folder(self):
+        """The owner's call 12-22: .panic_lock lives in the control folder, where app.py reads it at boot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".insetu" / ".panic_lock"
+            lock.parent.mkdir()
+            lock.write_text("1", encoding="utf-8")
+            old_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch("threading.Thread.start", lambda thread: thread._target(*thread._args)), \
+                        patch("time.sleep"), patch("os.execv"):
+                    self.assertEqual(self.client.post("/api/system/reboot", headers=self.auth).status_code, 200)
+                self.assertEqual(lifeboat._control_dir() / ".panic_lock", lock.resolve())
+            finally:
+                os.chdir(old_cwd)
+            self.assertFalse(lock.exists())
+
+    def test_app_reads_the_flag_where_the_lifeboat_clears_it(self):
+        import insetu.app as _app
+        self.assertEqual(_app.PANIC_LOCK.parts[-2:], (os.environ.get("AKASA_CONTROL_DIR", ".insetu"), ".panic_lock"))
+        self.assertEqual(_app.PANIC_LOCK.parent.parent.resolve(), lifeboat._control_dir().parent.resolve())
 
 
 if __name__ == "__main__":

@@ -32,7 +32,8 @@ def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_S
     parts_lower = [p.lower() for p in norm_lower.split("/") if p]
     if not allow_protected and is_protected_vfs_target(str(uri)):
         return "Kernel Guardrail (S8): Protected files cannot be moved, renamed or archived. Change them in place; the change waits for your confirmation."
-    # Workspace extensions (.insetu/extensions/) may be written here: insetu only runs files a person approved (S8).
+    # Workspace extensions (.insetu/extensions/) may be written here: a machine's write waits for a person (12-22), and
+    # insetu only runs files a person approved (S8).
     if base_lower in _BANNED_CONTROL_PLANE_FILENAMES or ".git" in parts_lower or base_lower == ".env" or base_lower.startswith(".env."):
         return f"Security Guardrail: Control-plane and credential file '{uri}' cannot be modified via the Yomama Bridge."
     for prot in (extra_protected_Substrings or []):
@@ -119,12 +120,25 @@ def genesis_overwrite_gate(tx: BridgeTransaction, cell_id: Optional[str], target
     return False
 
 
+def record_authorship(tx: BridgeTransaction, patch: Dict[str, Any]) -> None:
+    """Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer
+    rewrote beyond a match fix) and whether a person okayed it: content a person wrote or saw, a candidate file they
+    picked included (the owner's call 12-22)."""
+    healed = str(patch.get("cell_id") or "") in tx.healed_by_machine
+    patch["author"] = "machine" if healed else tx.author
+    # A pick okays the file, not content the healer wrote (the r4 checks): a picked candidate is okayed when its
+    # content is the person's; the confirmed candidate itself can come only from a person (machine_confirmation_refusal).
+    patch["okayed"] = patch["author"] == "person"
+
+
 def close_checks(tx: BridgeTransaction) -> None:
     """Orders the patches, flags the protected ones (S8: a person learns before the commit which files will wait for
     their confirmation instead of being written), and fails an empty batch."""
     telemetry = tx.telemetry
     telemetry["patches"].sort(key=lambda p: p.get("patch_index", 0))
+    telemetry["author"] = tx.author
     for patch in telemetry["patches"]:
+        record_authorship(tx, patch)
         flags = list(patch.get("flags") or [])
         if patch.get("status") == "resolved" and PROTECTED_CONFIRMATION_FLAG not in flags:
             if is_protected_vfs_target(patch.get("resolved_file"), tx.workspace_id) or (

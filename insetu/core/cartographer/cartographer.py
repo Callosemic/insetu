@@ -403,9 +403,8 @@ def api_cartographer_verify_symbols(ctx):
     _CARTOGRAPHER_SIG_CACHE.clear()
     _CARTOGRAPHER_SYMBOL_CACHE.clear()
     target_repos = [repo] if repo else None
-    map_repositories(ctx.workspace_id, target_repos=target_repos, as_upkeep=False)  # the caller's own action
-    ctx.sync_vfs_barrier()
-    return {"status": "success", "verified_count": updated}
+    pending = map_repositories(ctx.workspace_id, target_repos=target_repos, as_upkeep=False)  # the caller's own action
+    return {"status": "success", "verified_count": updated, **({"index_pending": pending} if pending else {})}
 
 
 class CartographerClaimIndexPayload(TypedDict):
@@ -418,9 +417,9 @@ def api_cartographer_claim_index(ctx):
     if not repo:
         return {"error": "'repo' is required."}, 400
     _CARTOGRAPHER_SIG_CACHE.pop((ctx.workspace_id or "default", repo), None)
-    map_repositories(ctx.workspace_id, target_repos=[repo], claim_index=True, as_upkeep=False)  # the person's own action
-    ctx.sync_vfs_barrier()
-    return {"status": "success", "repo": repo}
+    pending = map_repositories(ctx.workspace_id, target_repos=[repo], claim_index=True, as_upkeep=False)  # the person's own action
+    # The map waited for its own index write; one it couldn't confirm is recorded stale and named here, not waited on again.
+    return {"status": "success", "repo": repo, **({"index_pending": pending} if pending else {})}
 
 
 class CartographerEnrichPayload(TypedDict, total=False):

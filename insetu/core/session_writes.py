@@ -10,7 +10,8 @@ each path's identity (akasa's: `==` and `contains`, never a spelling):
   in a read-only folder) is refused. Nothing is exempt from this rule: not a protected file, not a control folder, not
   the host's own upkeep ('system').
 - Protected (rule 4): a protected path is left to akasa's protected-change handler, which holds it for a person or
-  refuses it. It is judged path by path: one protected path never exempts the rest of a write.
+  refuses it. It is judged path by path: one protected path never exempts the rest of a write. akasa sends a
+  machine's write in a protected volume (ctx://prompts, ctx://routines) to the same handler, after this rule.
 - No session (rule 5): any other origin (a missing one included) writes a workspace file only inside a write session
   that a person's turn opened (`open_write_session`). A machine can't open one, so MCP and scheduled runs write no
   workspace file. The host's upkeep skips this rule. "Workspace file" means any path outside the real control folders
@@ -61,12 +62,22 @@ class _Held(NamedTuple):
 
 
 _READONLY: Dict[Tuple[str, str], _Held] = {}
+_SESSION_LOCKS: Dict[Tuple[str, str], "threading.RLock"] = {}
+
+
+def _session_lock(workspace_id: str, session_id: str):
+    """One session's lease decisions, one thread at a time: a turn's end decides "mine" and releases under it, so a
+    step can't register under the instance being released (bc-r3r-O-01, round 4). Taken before _LOCK, never inside
+    it. Reentrant: a lookup under it can run hooks, and one that registers in the same thread must not deadlock."""
+    with _LOCK:
+        return _SESSION_LOCKS.setdefault((workspace_id, session_id), threading.RLock())
 
 
 def _reset_state() -> None:
     with _LOCK:
         _READONLY.clear()
         _IDLE_MINUTES.clear()
+        _SESSION_LOCKS.clear()
 
 
 register_state_reset(_reset_state)
@@ -168,14 +179,15 @@ def register_session_readonly(workspace_id: str, session_id: str, uris: Iterable
     (insetu.core.upkeep_stale), so a step that moves on doesn't start a redo storm."""
     if session_id:
         wid = workspace_id or "default"
-        lease_id = _take_lease(wid, session_id)
-        frozen = frozenset(str(u) for u in uris or [] if u)
-        with _LOCK:
-            prior = _READONLY.get((wid, session_id))
-        known = prior.prints if prior is not None and prior.lease_id == lease_id and not prior.settled else {}
-        prints = {uri: known[uri] if uri in known else _print(uri, wid) for uri in frozen}
-        with _LOCK:
-            _READONLY[(wid, session_id)] = _Held(lease_id, frozen, prints, False, _current_turn())
+        with _session_lock(wid, session_id):
+            lease_id = _take_lease(wid, session_id)
+            frozen = frozenset(str(u) for u in uris or [] if u)
+            with _LOCK:
+                prior = _READONLY.get((wid, session_id))
+            known = prior.prints if prior is not None and prior.lease_id == lease_id and not prior.settled else {}
+            prints = {uri: known[uri] if uri in known else _print(uri, wid) for uri in frozen}
+            with _LOCK:
+                _READONLY[(wid, session_id)] = _Held(lease_id, frozen, prints, False, _current_turn())
 
 
 def unregister_session_readonly(workspace_id: str, session_id: str, turn: Optional[str] = None) -> None:
@@ -185,14 +197,15 @@ def unregister_session_readonly(workspace_id: str, session_id: str, turn: Option
     its own set, or a finished turn's set its lease took back, never a later turn's (a cancelled turn's thread can end
     after the next turn started). None (a cancel, the session archived or deleted) ends whatever the session holds."""
     wid = workspace_id or "default"
-    with _LOCK:
-        held = _READONLY.get((wid, session_id or ""))
-        mine = held is not None and (turn is None or not held.turn or held.turn == turn or held.settled)
-        if mine:
-            _READONLY[(wid, session_id or "")] = held._replace(settled=True)
-    if not mine:
-        return
-    release_lease(held.lease_id, wait_for_work=True)
+    with _session_lock(wid, session_id or ""):  # decided and released as one step (bc-r3r-O-01)
+        with _LOCK:
+            held = _READONLY.get((wid, session_id or ""))
+            mine = held is not None and (turn is None or not held.turn or held.turn == turn or held.settled)
+            if mine:
+                _READONLY[(wid, session_id or "")] = held._replace(settled=True)
+        if not mine:
+            return
+        release_lease(held.lease_id, wait_for_work=True)
     if _live((wid, session_id or "")) is None:
         from insetu.core.upkeep_stale import release_due as _release_due
         _release_due(wid)
@@ -210,6 +223,11 @@ def resume_session_lease(workspace_id: str, session_id: str, idle_minutes=None, 
         _set_idle_minutes(wid, idle_minutes)
     if not session_id:
         return []
+    with _session_lock(wid, session_id):  # never between a turn end's decision and its release
+        return _resume(wid, session_id, turn)
+
+
+def _resume(wid: str, session_id: str, turn: str) -> List[str]:
     with _LOCK:
         held = _READONLY.get((wid, session_id))
     if held is not None and held.settled and not lease_is_live(held.lease_id):
@@ -235,9 +253,13 @@ def resume_session_lease(workspace_id: str, session_id: str, idle_minutes=None, 
 def turn_lease(workspace_id: str, session_id: str) -> Iterator[str]:
     """Around the submit of a session's turn: the session's lease (taken or renewed: a turn is activity) is carried, so
     the turn's own run holds it until it ends, as any work the session starts does."""
-    lease_id = _take_lease(workspace_id or "default", session_id)  # the turn itself resumes a lapsed set and says
-    with carry_lease(lease_id):                                     # what changed (`resume_session_lease`)
-        yield lease_id
+    wid = workspace_id or "default"
+    # Under the session's lock until the submit (the run's hold) is in: a turn's end can't release the instance
+    # between the take and the hold (the r4 check). The submit only queues the turn, so the lock is short.
+    with _session_lock(wid, session_id or ""):
+        lease_id = _take_lease(wid, session_id)  # the turn itself resumes a lapsed set and says what changed
+        with carry_lease(lease_id):              # (`resume_session_lease`)
+            yield lease_id
 
 
 def session_lease_id(workspace_id: str, session_id: str) -> str:
@@ -294,10 +316,13 @@ def open_write_session(session_id: Optional[str]) -> Iterator[None]:
     if session_id and origin_class(get_current_origin()) == "human":
         frame = get_current_frame()
         wid = (frame.workspace_id if frame is not None else None) or "default"
-        resume_session_lease(wid, str(session_id))  # a lapsed session's set is held again under its new instance
-        lease_id = session_lease_id(wid, str(session_id)) or _take_lease(wid, str(session_id))
-        with execution_frame(baggage={WRITE_SESSION_KEY: str(session_id)}), carry_lease(lease_id):
-            yield
+        with contextlib.ExitStack() as held:
+            with _session_lock(wid, str(session_id)):  # a turn's end can't release the instance before it is carried
+                resume_session_lease(wid, str(session_id))  # a lapsed session's set is held again under its new instance
+                lease_id = session_lease_id(wid, str(session_id)) or _take_lease(wid, str(session_id))
+                held.enter_context(carry_lease(lease_id))
+            with execution_frame(baggage={WRITE_SESSION_KEY: str(session_id)}):
+                yield
     else:
         yield
 

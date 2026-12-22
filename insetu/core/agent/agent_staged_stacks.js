@@ -313,6 +313,7 @@ export class InSetuAgentExecutionTrace extends InSetuElement {
         if (status === 'paused') return { icon: 'pause-circle', intent: 'warning', badge: 'Paused' };
         if (status === 'skipped') return { icon: 'skip-forward', intent: 'neutral', badge: 'Skipped' };
         if (status === 'failed') return { icon: 'alert-triangle', intent: 'danger', badge: 'Failed' };
+        if (status === 'not_confirmed') return { icon: 'alert-triangle', intent: 'warning', badge: 'Not confirmed' };
         return { icon: 'circle', intent: 'neutral', badge: status || 'Pending' };
     }
 
@@ -529,7 +530,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                             } else {
                                                 this.setStatus(`✅ Applied ${activeFiles.length} file(s)!`, 2500);
                                             }
-                                        } else if (isAiAssisted && bStore.repairMode !== 'off') {
+                                        } else if (isAiAssisted && bStore.repairMode !== 'off' && tel?.status !== 'not_confirmed') {  // sent, may still land: never repaired and resent
                                             this.setStatus('✨ Running dry-run AI repair on failed patch(es) for review...', null);
                                             const healJob = this.api.bindJobAction('bridge/sync', {
                                                 text: textVal,

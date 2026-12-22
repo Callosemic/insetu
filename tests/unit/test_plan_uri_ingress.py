@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 from unittest.mock import patch
 
+import akasa.extension as akasa_extension
 from akasa.vfs import sync_vfs_barrier
 from flask import Flask
 import pytest
@@ -844,6 +845,35 @@ def test_strict_uri_ingress_refuses_instead_of_crashing_and_stored_plan_reads_st
     assert isinstance(disc, dict)
     added, _, _ = resolve_envelope_query_directives(agent_ctx, env_leg, ["vfs://alpha/mod_a.py"])
     assert "vfs://alpha/mod_a.py" in added
+
+
+def test_approve_uri_fix_reports_a_fix_not_confirmed(agent_workspace):
+    """Gate-fix round 4: a fix whose write akasa didn't confirm in time may still land; the route says so (the bridge's
+    own message), never that the bridge failed."""
+    agent_ctx = agent_bp.get_context("default")
+    md = "---\nid: late_fix\ntitle: Late\nincludes:\n  - contexts/foo.txt\n---\n\nBody.\n"
+    with execution_frame(workspace_id="default", origin="ui"):
+        agent_ctx.vfs.save("ctx://routines/late_fix.md", md)
+    sync_vfs_barrier("default")
+    message = "Not confirmed: the writes were sent, but akasa didn't confirm them within 30 s."
+    real_call = akasa_extension.ExtensionContext.call
+
+    def late_bridge(self, name, *a, **k):
+        if name == "bridge.sync":
+            return {"status": "not_confirmed", "can_commit": False, "message": message, "transaction_id": "tx_late"}
+        return real_call(self, name, *a, **k)
+
+    app = as_person(Flask(__name__))
+    app.register_blueprint(agent_bp.bp)
+    with patch.object(akasa_extension.ExtensionContext, "call", late_bridge), \
+            execution_frame(workspace_id="default", origin="ui"):
+        r = app.test_client().post("/api/default/agent/routines/approve_uri_fix", json={
+            "filepath": "ctx://routines/late_fix.md", "field": "includes", "raw_uri": "contexts/foo.txt",
+            "proposed_fix": "ctx://contexts/foo.txt", "expected_hash": hashlib.sha256(md.encode("utf-8")).hexdigest()})
+    body = r.get_json()
+    assert r.status_code == 202, (r.status_code, body)
+    assert body["status"] == "not_confirmed" and body["message"] == message, body
+    assert "failed" not in json.dumps(body).lower(), body
 
 
 def test_approve_uri_fix_rejects_arbitrary_fixes_handles_yaml_and_empty_single_slash(agent_workspace):

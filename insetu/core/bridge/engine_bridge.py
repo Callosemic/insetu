@@ -1,10 +1,11 @@
 import hashlib, json, re, time, traceback, uuid, zlib
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict, Union
-from insetu.core.sdk import InSetuExtension, validate_session_id
+from insetu.core.sdk import InSetuExtension, get_current_origin, origin_class, validate_session_id
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256, get_sister_repos, get_workspace_physics
 from insetu.core.languages import format_interleaved_file_diff
 from .parser import LEDGER_CHUNK_TYPES, parse_blocks, serialize_block_chunk, serialize_blocks_to_yomama as _serialize_blocks_to_yomama
 from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory, apply_textedit_in_memory
+from .bridge_sandwich import hold_machine_heals, machine_written
 from .bridge_window import extract_windowed_buffer_context as _extract_windowed_buffer_context
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
 from .bridge_ast import generate_commit_message_from_ledger
@@ -466,6 +467,7 @@ def _background_bridge_sync(
         heal_attempt = 0
         attempted_cell_ids = set()
         healed_cells_map: Dict[str, Any] = {}
+        machine_cells, persons_live_call = set(), not dry_run and origin_class(get_current_origin()) == "human"  # authorship §3
 
         while heal_attempt < effective_max_passes and not sync_data.get("can_commit") and deferred_failures:
             scoped_failures = [
@@ -477,9 +479,7 @@ def _background_bridge_sync(
                 break
 
             heal_attempt += 1
-            ctx.jobs.update_progress(
-                f"✨ AI-Repairing {len(scoped_failures)} failed chunk(s) in parallel (pass {heal_attempt}/{effective_max_passes})..."
-            )
+            ctx.jobs.update_progress(f"✨ AI-Repairing {len(scoped_failures)} failed chunk(s) in parallel (pass {heal_attempt}/{effective_max_passes})...")
 
             parsed_all = parse_blocks(current_text)
             all_blocks_by_file: Dict[str, List[Dict[str, Any]]] = {}
@@ -784,6 +784,7 @@ def _background_bridge_sync(
                         if extra_fp != fp_key:
                             merged_by_file.setdefault(extra_fp, []).append(extra_rb)
                     replaced_in_place = True
+                machine_cells |= machine_written(orig_blk, verified_pairs, fp_key) if replaced_in_place else set()
                 if replaced_in_place and cell_id:
                     serialized_cells = [
                         {
@@ -803,6 +804,7 @@ def _background_bridge_sync(
             current_text = _serialize_blocks_to_yomama(merged_by_file)
             sync_payload["text"] = current_text
             sync_payload["active_files"] = list(merged_by_file.keys())
+            sync_payload.update(healed_by_machine=sorted(machine_cells), **({"dry_run": True} if persons_live_call and machine_cells else {}))
 
             with ctx.vfs as vfs:
                 sync_data, post_valid_buffers, deferred_failures = process_sync_transaction(
@@ -810,6 +812,7 @@ def _background_bridge_sync(
                 )
             sync_data["healed_attempts"] = heal_attempt
             sync_data["healed_payload"] = current_text
+            hold_machine_heals(sync_data, machine_cells, persons_live_call)  # the person sees the healer's content first
             if healed_cells_map:
                 sync_data["healed_cells"] = dict(healed_cells_map)
             if target_cell_id:
@@ -828,9 +831,6 @@ def _background_bridge_sync(
             if n_minus_1_buffers:
                 sync_data["post_valid_buffers"] = n_minus_1_buffers
 
-        if sync_data.get("status") == "committed":
-            ctx.jobs.update_progress("Awaiting VFS disk settlement...")
-            ctx.sync_vfs_barrier(timeout=5.0)
         return {"message": "Transaction evaluated.", "artifact": sync_data}
     except Exception as e:
         tb_str = traceback.format_exc()
@@ -845,7 +845,7 @@ def _background_bridge_sync(
             )
         except Exception:
             pass
-        err_tel = json.loads(execute_bridge_sync(ctx.workspace_id, sync_payload, ctx=ctx))
+        err_tel = json.loads(execute_bridge_sync(ctx.workspace_id, {**sync_payload, "dry_run": True}, ctx=ctx))  # describes, never writes
         err_tel["worker_error"] = f"{type(e).__name__}: {e}"
         err_tel["heal_error"] = err_tel.get("heal_error") or f"{type(e).__name__}: {e}"
         return {"message": err_tel.get("message", f"Transaction failed ({type(e).__name__}: {e})."), "artifact": err_tel}

@@ -5,7 +5,7 @@ import ast
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from .core import (
-    PROJECT_ROOT, BACKEND_DIR, AKASA_DIR, AKASA_MEMBRANE_WHITELIST, VFS_WRITE_WHITELIST,
+    PROJECT_ROOT, BACKEND_DIR, AKASA_DIR, AKASA_MEMBRANE_WHITELIST, DECLARED_DIRECT_WRITERS,
     SQLITE_WHITELIST, SUBPROCESS_WHITELIST, EXECUTE_BINARY_WHITELIST, report_violation, collect_unique_files
 )
 from .rules_exec_routes import check_exec_routes
@@ -396,6 +396,18 @@ def _package_scope_of_module(module_name: str) -> str:
     return ""
 
 
+DIRECT_WRITERS_SEEN: set = set()  # declared direct writers seen writing in this sweep (DIRECT_WRITER_STALE)
+_IO_MODULES = ("os", "shutil", "io", "codecs", "tarfile", "gzip", "bz2", "lzma", "zipfile")
+_MODE_SECOND = frozenset(["io.open", "codecs.open", "io.FileIO", "tarfile.open", "tarfile.TarFile", "gzip.open", "gzip.GzipFile", "bz2.open",
+                          "bz2.BZ2File", "lzma.open", "lzma.LZMAFile", "zipfile.ZipFile", "zipfile.PyZipFile"])
+_MODE_TEXT = re.compile(r"^[rwxabtU+]{1,4}$")  # what a mode looks like, as opposed to a name or a URL
+_MEMORY_BUFFERS = {"BytesIO", "StringIO", "SpooledTemporaryFile", "TemporaryFile"}
+_READ_FLAGS = {"O_RDONLY", "O_CLOEXEC", "O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_BINARY", "O_NOCTTY", "O_NOATIME"}
+_DIRECT_WRITE_CALLS = frozenset(
+    [f"os.{n}" for n in ("rename", "renames", "replace", "unlink", "remove", "removedirs", "rmdir", "symlink", "link", "truncate", "open", "mkfifo")]
+    + [f"shutil.{n}" for n in ("copy", "copy2", "copyfile", "copytree", "copymode", "copystat", "move", "rmtree", "unpack_archive", "make_archive")])
+
+
 class BackendFitnessVisitor(ast.NodeVisitor):
     def __init__(self, filepath, filename, is_test=False):
         self.filepath = filepath
@@ -409,6 +421,10 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         except ValueError:
             self.rel_posix = Path(filepath).as_posix()
         self.is_membrane_whitelisted = any(self.rel_posix.endswith(w) for w in AKASA_MEMBRANE_WHITELIST)
+        self.is_declared_writer = self.rel_posix in DECLARED_DIRECT_WRITERS
+        self._io_module_aliases = {m: m for m in _IO_MODULES}
+        self._io_name_aliases: dict = {}
+        self._buffer_names: set = set()
         self.has_save_json = False
         self.has_cache_clear = False
         self.top_level_imports = set()
@@ -940,7 +956,66 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 "LLM 'caller_tag' must be a named origin constant (Name, Attribute, or f-string with a constant prefix), never a bare string literal.",
             )
 
+    def _declared_writer(self) -> bool:
+        """Whether this file is a declared direct writer (DECLARED_DIRECT_WRITERS); records that it used the entry."""
+        if self.is_declared_writer:
+            DIRECT_WRITERS_SEEN.add(self.rel_posix)
+        return self.is_declared_writer
+
+    def _check_direct_write(self, node):
+        """DIRECT_WRITE_BAN (write rules §4, round 4): any direct write outside the declared writers, whatever it is
+        imported as. os and shutil writers, os.open unless only for reading, io/codecs/tarfile/gzip/bz2/lzma opens and
+        ZipFile/FileIO for writing, builtin open with a mode the sweep can't read, Path.open for writing (bound or not),
+        touch/symlink_to/hardlink_to/rename, one-argument replace (Path.replace; str.replace takes two), extractall
+        and akasa's atomic writers. Forms the older checks below report as written stay theirs. Not caught: a writer
+        reached by getattr or through a variable, and folders made (mkdir) or temp files placed (mkstemp(dir=))."""
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
+        owner = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else ""
+        module = self._io_module_aliases.get(owner, "")
+        canon = self._io_name_aliases.get(name, "") if isinstance(func, ast.Name) else (f"{module}.{name}" if module else "")
+        builtin_open = isinstance(func, ast.Name) and name == "open" and not canon
+        unbound_path_open = owner == "Path" and name == "open"  # Path.open(p, mode)
+        path_open = isinstance(func, ast.Attribute) and not module and name == "open" and not unbound_path_open
+        mode_at = 1 if (canon in _MODE_SECOND or builtin_open or unbound_path_open) else (0 if path_open else None)
+        mode = node.args[mode_at] if mode_at is not None and len(node.args) > mode_at else None
+        if path_open and not (isinstance(mode, ast.Constant) and _MODE_TEXT.match(str(mode.value))):
+            mode = None  # x.open('data.json') or opener.open(request): an argument, not a mode
+        mode = next((k.value for k in node.keywords if k.arg == "mode"), mode) if mode_at is not None else None
+        target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg in ("file", "filename", "name")), None)
+        if canon in _MODE_SECOND and (target is None or (isinstance(target, ast.Name) and target.id in self._buffer_names)
+                                      or (isinstance(target, ast.Call) and getattr(target.func, "attr", getattr(target.func, "id", "")) in _MEMORY_BUFFERS)):
+            mode = None  # into a BytesIO, a spooled temp file or a fileobj: nothing reaches a named file
+        mode_kind = re.split(r"[:|]", str(mode.value))[0] if isinstance(mode, ast.Constant) else ""  # 'r:xz' reads
+        writes_mode = mode is not None and (not isinstance(mode, ast.Constant) or any(m in mode_kind for m in "wax+"))
+        older = (owner == "os" and name in ("remove", "rmdir")) or (owner == "shutil" and name in ("move", "rmtree"))
+        flags = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "flags"), None)
+        flag_names = [n.attr if isinstance(n, ast.Attribute) else n.id for n in ast.walk(flags) if isinstance(n, (ast.Attribute, ast.Name))] if flags is not None else []
+        reads_only = (canon == "os.open" and bool(set(flag_names) - {"os"}) and set(flag_names) - {"os"} <= _READ_FLAGS
+                      and all(isinstance(n, (ast.Attribute, ast.Name, ast.BinOp, ast.BitOr, ast.Load)) for n in ast.walk(flags)))
+        hit = (name in ("atomic_write_text", "atomic_write_bytes")
+               or (canon in _DIRECT_WRITE_CALLS and not older and not reads_only)
+               or (canon in _MODE_SECOND and writes_mode)
+               or (builtin_open and mode is not None and not isinstance(mode, ast.Constant))
+               or ((path_open or unbound_path_open) and writes_mode)
+               or (isinstance(func, ast.Attribute) and not module and (
+                   name in ("rename", "touch", "symlink_to", "hardlink_to", "extractall")
+                   or (name == "replace" and (owner == "Path" or (len(node.args) == 1 and not node.keywords))))))
+        if hit and not self._declared_writer():
+            report_violation("DIRECT_WRITE_BAN", self.filepath, node.lineno,
+                             f"Direct write '{canon or name}' outside the declared writers. Write through the VFS, or declare the writer in DECLARED_DIRECT_WRITERS with why.")
+
+    def _track_io_import(self, node):
+        """Remembers what os, shutil, io and codecs (and their writers) are called here, for DIRECT_WRITE_BAN."""
+        for alias in node.names:
+            if isinstance(node, ast.Import) and alias.name in _IO_MODULES:
+                self._io_module_aliases[alias.asname or alias.name] = alias.name
+            elif isinstance(node, ast.ImportFrom) and node.module in _IO_MODULES:
+                self._io_name_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+
     def visit_Call(self, node):
+        if not self.is_test:
+            self._check_direct_write(node)
         if not self.is_test:
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
@@ -1293,7 +1368,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             return
 
         if isinstance(node.func, ast.Name):
-            if node.func.id == 'open' and self.filename not in VFS_WRITE_WHITELIST:
+            if node.func.id == 'open' and not self._declared_writer():
                 if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and any(m in node.args[1].value for m in ['w', 'a', 'x', '+']):
                     report_violation("EVENT_LEDGER_SENTINEL", self.filepath, node.lineno, "Native file write detected. Route through execute_vfs_save to maintain Event Ledger parity (ADR 0018).")
                 for kw in node.keywords:
@@ -1306,7 +1381,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
 
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in ('write_text', 'write_bytes', 'unlink', 'rmdir'):
-                if self.filename not in VFS_WRITE_WHITELIST:
+                if not self._declared_writer():
                     report_violation("VFS_CONSTRAINT_BYPASS", self.filepath, node.lineno, f"pathlib.{node.func.attr}() bypass detected. Route through the async VFS queue.")
 
             if node.func.attr == 'import_module' and self.filename not in SQLITE_WHITELIST:
@@ -1340,10 +1415,10 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                         print(f"⚠️ [WARNING: IO_BLOCK_BAN_BYPASS] {self.filename}:{node.lineno}\n   ↳ os.system/popen bypass detected (permitted but flagged).")
 
                 if node.func.value.id == 'os' and node.func.attr in ('remove', 'rmdir'):
-                    if self.filename not in VFS_WRITE_WHITELIST:
+                    if not self._declared_writer():
                         report_violation("VFS_CONSTRAINT", self.filepath, node.lineno, "Synchronous os.remove/rmdir detected. Route through the async VFS queue.")
                 if node.func.value.id == 'shutil' and node.func.attr in ('move', 'rmtree'):
-                    if self.filename not in VFS_WRITE_WHITELIST:
+                    if not self._declared_writer():
                         report_violation("VFS_CONSTRAINT", self.filepath, node.lineno, "Synchronous shutil.move/rmtree detected. Route through the async VFS queue.")
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Attribute):
             if getattr(node.func.value.value, 'id', '') == 'os' and node.func.value.attr == 'path':
@@ -1414,11 +1489,12 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 if isinstance(func, ast.Name) and func.id == 'open':
                     args = item.context_expr.args
                     if len(args) > 1 and isinstance(args[1], ast.Constant) and any(m in args[1].value for m in ['w', 'a', 'x', '+']):
-                        if self.filename not in VFS_WRITE_WHITELIST:
+                        if not self._declared_writer():
                             report_violation("EVENT_LEDGER_SENTINEL", self.filepath, node.lineno, "Native 'open' in write mode detected. Route through execute_vfs_save to maintain Event Ledger parity (ADR 0018).")
         self.generic_visit(node)
     def visit_Import(self, node):
         self._check_sqlite_import(node)
+        self._track_io_import(node)
         for alias in node.names:
             if not self.is_test and (alias.name == 'kiemma' or alias.name.startswith('kiemma.')):
                 report_violation(
@@ -1645,6 +1721,8 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         self._agent_db_aliases = prev_db_aliases
 
     def visit_Assign(self, node):
+        if isinstance(node.value, ast.Call) and getattr(node.value.func, "attr", getattr(node.value.func, "id", "")) in _MEMORY_BUFFERS:
+            self._buffer_names.update(t.id for t in node.targets if isinstance(t, ast.Name))  # an archive written into memory
         if isinstance(node.value, ast.Name) and node.value.id in self._uri_class_aliases:
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
@@ -1711,6 +1789,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node):
         self._check_sqlite_import(node)
+        self._track_io_import(node)
         for alias in node.names:
             if alias.name == "InSetuURI":
                 self._uri_class_aliases.add(alias.asname or alias.name)
@@ -2183,6 +2262,9 @@ def check_python_files():
     check_settings_access_ratchet(PROJECT_ROOT, report=True)
     # Enforce Wave 1 A4.3 Module Size Ratchet across core and extensions
     check_module_size_ratchet(PROJECT_ROOT, report=True)
+    # DIRECT_WRITER_STALE: a declared direct writer that no longer writes directly comes off the list (it may only shrink)
+    for stale in sorted(set(DECLARED_DIRECT_WRITERS) - DIRECT_WRITERS_SEEN):
+        report_violation("DIRECT_WRITER_STALE", PROJECT_ROOT / stale, 1, f"'{stale}' is a declared direct writer but writes nothing directly now: remove its entry.")
     # EXEC_ROUTE_RISK_MANDATE: routes that can run a command are hidden from MCP and banned in routines, or reviewed (until S5)
     check_exec_routes(PROJECT_ROOT, report=True)
     # THREAD_ORIGIN_MANDATE: one-off threads carry their starter's context; long-lived loops start clean (reviewed)

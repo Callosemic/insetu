@@ -36,7 +36,7 @@ from insetu.core.agent.handoff_contract import (
     collect_wavefront_handoff_branches,
 )
 from insetu.core.agent.llm_contract import execute_llm_dag_node
-from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate, register_session_readonly_for
+from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate, not_confirmed_in, register_session_readonly_for
 from insetu.core.session_writes import open_write_session
 from insetu.core.agent.routine_grammar import (
     compile_node_wavefronts as _compile_node_wavefronts,
@@ -345,7 +345,7 @@ def _execute_declarative_routine_body(
             raise RuntimeError("Agent turn cancelled by user.")
         nid = node["id"]
         cur_node_state = envelope.get_node(nid)
-        if isinstance(cur_node_state, dict) and cur_node_state.get("status") in ("completed", "refused"):
+        if isinstance(cur_node_state, dict) and cur_node_state.get("status") in ("completed", "refused", "not_confirmed"):  # never run again
             return
         ntype = str(node.get("type", "llm")).lower()
         register_session_readonly_for(ctx, envelope)  # the write layer checks this step's machine writes against it
@@ -415,7 +415,7 @@ def _execute_declarative_routine_body(
                     if cf not in committed_files:
                         committed_files.append(cf)
                 _set_node_state(nid, {
-                    "status": "refused" if sub_res.get("refused") else "completed",
+                    "status": "refused" if sub_res.get("refused") else ("not_confirmed" if not_confirmed_in(sub_res) else "completed"),
                     "sub_routine": target_sub_routine, "response": final_response_text,
                     "transaction_id": last_transaction_id,
                     "refused_readonly": bool(sub_res.get("refused_readonly")), "refused_inexact_uri": bool(sub_res.get("refused_inexact_uri")),
@@ -524,29 +524,25 @@ def _execute_declarative_routine_body(
                     }
                     for bnode in body_nodes:
                         envelope.nodes.pop(bnode["id"], None)
+                stopped_body = lambda: next((st for st in (envelope.get_node(bn["id"]) for bn in body_nodes)  # noqa: E731
+                                             if isinstance(st, dict) and st.get("status") in ("refused", "not_confirmed")), None)
                 for b_wave in body_waves:
+                    if stopped_body() is not None:  # nothing in the body runs after a refusal or an unconfirmed write
+                        break
                     if len(b_wave) == 1:
                         _run_single_dag_node(b_wave[0])
                     else:
                         ctx.jobs.map_parallel(_run_single_dag_node, b_wave)
-                refused_body = next(
-                    (
-                        envelope.get_node(bn["id"])
-                        for bn in body_nodes
-                        if isinstance(envelope.get_node(bn["id"]), dict)
-                        and envelope.get_node(bn["id"]).get("status") == "refused"
-                    ),
-                    None,
-                )
-                if refused_body is not None:
-                    loop_status = "refused"
+                refused_body = stopped_body()
+                if refused_body is not None:  # a refusal, or writes sent but not confirmed: never sent again by the loop
+                    loop_status = refused_body.get("status")
                     with context_lock:
-                        _set_node_state(nid, {"status": "refused", "iterations": it_idx, "error": refused_body.get("error", "")})
+                        _set_node_state(nid, {"status": loop_status, "iterations": it_idx, "error": refused_body.get("error", "")})
                     break
                 if until_expr and evaluate_when_condition(until_expr, envelope.to_scope_dict(ctx)):
                     loop_status = "converged"
                     break
-            if loop_status != "refused":
+            if loop_status not in ("refused", "not_confirmed"):
                 with context_lock:
                     _set_node_state(nid, {"status": "completed" if loop_status == "converged" else loop_status, "iterations": it_idx})
             record_trace_step(
@@ -607,12 +603,14 @@ def _execute_declarative_routine_body(
     for w_idx, wave in enumerate(wavefronts):
         if w_idx < min_handoff_wave_idx:
             continue
+        if any(isinstance(st, dict) and st.get("status") in ("refused", "not_confirmed") for st in (envelope.get_node(n["id"]) for w in wavefronts[:w_idx] for n in w)):
+            break  # a resumed run stops where the last one did
         active_wave_nodes = []
         scope_wave = envelope.to_scope_dict(ctx)
         for n in wave:
             nid = n["id"]
             n_cur = envelope.get_node(nid)
-            if isinstance(n_cur, dict) and n_cur.get("status") in ("completed", "refused"):
+            if isinstance(n_cur, dict) and n_cur.get("status") in ("completed", "refused", "not_confirmed"):  # never run again
                 continue
             w_clause = n.get("when") or n.get("condition")
             if not evaluate_when_condition(w_clause, scope_wave):
@@ -686,7 +684,7 @@ def _execute_declarative_routine_body(
         for n in active_wave_nodes:
             n_state = envelope.get_node(n["id"])
             if isinstance(n_state, dict):
-                if n_state.get("status") == "refused":
+                if n_state.get("status") in ("refused", "not_confirmed"):  # nothing after a write akasa didn't confirm
                     wave_refused = True
                     break
                 if n_state.get("status") == "paused_for_query_hop":
@@ -719,10 +717,8 @@ def _execute_declarative_routine_body(
         if wave_refused:
             break
 
-    refused_node_err = next(
-        (str(ns.get("error") or "Step refused.") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("status") == "refused"),
-        "",
-    )
+    refused_node_err = next((str(ns.get("error") or "Step refused.") for ns in envelope.nodes.values()
+                             if isinstance(ns, dict) and ns.get("status") == "refused"), "")
     if refused_node_err:
         envelope.staged_task_actions = []
         refusal_out = f"⛔ {refused_node_err}"

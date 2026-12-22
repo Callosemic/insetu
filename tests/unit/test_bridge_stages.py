@@ -5,13 +5,17 @@ import unittest
 from insetu.core.bridge import bridge_resolve
 from insetu.core.bridge.bridge_transaction import BridgeTransaction
 from insetu.core.bridge.bridge_vfs import bridge_cache_stats, reset_bridge_cache_stats
+from insetu.core.sdk import execution_frame
 from tests.unit.bridge_harness import BridgeCase, file_patch
 
 
 class TestTheTransactionObject(unittest.TestCase):
     def test_it_carries_its_surface_and_author(self):
         tx = BridgeTransaction(None, "default", {"text": ""}, ["alpha"], "/tmp", ctx=None)
-        self.assertEqual((tx.surface, tx.author), ("bridge", None))
+        self.assertEqual((tx.surface, tx.author), ("bridge", "machine"), "a missing origin counts as a machine's")
+        with execution_frame(origin="ui"):
+            tx = BridgeTransaction(None, "default", {"text": ""}, ["alpha"], "/tmp", ctx=None)
+        self.assertEqual(tx.author, "person", "a person's call: their content, unless the caller says otherwise")
         tx = BridgeTransaction(None, "default", {"text": ""}, ["alpha"], "/tmp", ctx=None, surface="agent_chat", author="person")
         self.assertEqual((tx.surface, tx.author), ("agent_chat", "person"))
 

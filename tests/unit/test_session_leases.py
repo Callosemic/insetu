@@ -648,5 +648,87 @@ class TestASubmitThatFails(_TurnCase):
                          "the failed submit frees the session for its next prompt")
 
 
+
+class TestTheLateTurnEndRace(_TurnCase):
+    """Bridge-cut find bc-r3r-O-01 (round 4): a turn's end decided "mine" under the lock but released the lease outside
+    it, so a step registered in that gap renewed the same instance, which the release then ended."""
+
+    def test_a_step_registered_while_a_turn_ends_keeps_its_set(self):
+        with session_writes.session_turn("t1"):
+            session_writes.register_session_readonly("default", "s1", [A])
+        real_release = akasa_leases.release_lease
+        next_step = threading.Thread(target=self.next_step)
+
+        def release_with_a_step_in_the_gap(lease_id, **kw):
+            next_step.start()
+            next_step.join(timeout=0.5)  # without the fix the step registers here, under the instance being released
+            real_release(lease_id, **kw)
+
+        with patch.object(session_writes, "release_lease", release_with_a_step_in_the_gap):
+            session_writes.unregister_session_readonly("default", "s1", turn="t1")
+        next_step.join(timeout=5)
+        self.assertFalse(next_step.is_alive())
+        self.assertEqual(session_writes.session_readonly("default", "s1"), frozenset({A, B}),
+                         "the next step's set is held under a live instance")
+        self.assertTrue(lease_is_live(self.lease()))
+
+    def next_step(self):
+        with session_writes.session_turn("t2"):
+            session_writes.register_session_readonly("default", "s1", [A, B])
+
+    def test_a_turn_end_waits_while_a_turn_resumes(self):
+        with session_writes.session_turn("t1"):
+            session_writes.register_session_readonly("default", "s1", [A])
+        real_take, blocked = session_writes._take_lease, []
+        ending = threading.Thread(target=session_writes.unregister_session_readonly, args=("default", "s1"), kwargs={"turn": "t1"})
+
+        def take_with_an_end_in_the_gap(wid, sid):
+            lease_id = real_take(wid, sid)
+            if not ending.is_alive() and not blocked:
+                ending.start()
+                ending.join(timeout=0.3)
+                blocked.append(ending.is_alive())
+            return lease_id
+
+        with patch.object(session_writes, "_take_lease", take_with_an_end_in_the_gap):
+            session_writes.resume_session_lease("default", "s1", turn="t2")
+        ending.join(timeout=5)
+        self.assertEqual(blocked, [True], "a turn's end ran inside a resume's lease decision")
+
+    def test_a_turn_end_waits_until_a_new_turns_submit_holds_the_lease(self):
+        """The r4 check (Fable): turn_lease took its lease outside the session's lock, so a turn's end between the take
+        and the submit's hold ended the instance the new turn then carried. The end now waits for the submit."""
+        with session_writes.session_turn("t1"):
+            session_writes.register_session_readonly("default", "s1", [A])
+        ending = threading.Thread(target=session_writes.unregister_session_readonly, args=("default", "s1"), kwargs={"turn": "t1"})
+        with session_writes.turn_lease("default", "s1"):
+            ending.start()
+            ending.join(timeout=0.3)
+            self.assertTrue(ending.is_alive(), "the turn's end released the lease before the new turn's submit")
+        ending.join(timeout=5)
+        self.assertFalse(ending.is_alive())
+
+    def test_a_turn_end_waits_until_an_opened_session_carries_its_lease(self):
+        """The recheck (Fable 4): open_write_session resumed, then carried, outside the session's lock, so a turn's end
+        in between released the instance and the turn's first write was refused. The end now waits for the carry, and
+        not for the session's work."""
+        with session_writes.session_turn("t1"):
+            session_writes.register_session_readonly("default", "s1", [A])
+        real_carry, blocked = session_writes.carry_lease, []
+        ending = threading.Thread(target=session_writes.unregister_session_readonly, args=("default", "s1"), kwargs={"turn": "t1"})
+
+        def carry_after_an_end_tries(lease_id):
+            if not ending.is_alive() and not blocked:
+                ending.start()
+                ending.join(timeout=0.3)
+                blocked.append(ending.is_alive())
+            return real_carry(lease_id)
+
+        with patch.object(session_writes, "carry_lease", carry_after_an_end_tries), execution_frame(origin="ui"):
+            with session_writes.open_write_session("s1"):
+                ending.join(timeout=5)
+                self.assertFalse(ending.is_alive(), "the turn's end waited for the session's work")
+        self.assertEqual(blocked, [True], "a turn's end ran between the resume and the carry")
+
 if __name__ == "__main__":
     unittest.main()

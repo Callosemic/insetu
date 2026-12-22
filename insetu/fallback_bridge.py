@@ -848,11 +848,10 @@ def system_reboot():
         os.environ.pop("INSETU_SIMULATE_PANIC", None)
         os.environ.pop("WERKZEUG_RUN_MAIN", None)
         os.environ.pop("WERKZEUG_SERVER_FD", None)
-        if os.path.exists(".panic_lock"):
-            try:
-                os.remove(".panic_lock")
-            except OSError:
-                pass
+        try:  # the fire drill's flag, in the control folder (12-22), as app.py reads it
+            (_control_dir() / ".panic_lock").unlink(missing_ok=True)
+        except OSError:
+            pass
         python_exe = sys.executable
         cli_script = os.path.abspath(sys.argv[0])
         os.execv(python_exe, [python_exe, cli_script] + sys.argv[1:])

@@ -398,6 +398,57 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(http_res.status_code, 200)
         self.assertEqual(http_res.get_json()["id"], 99)
 
+    def _person_heals(self, healed_block):
+        """A person's live sync with AI repair on, whose second block's SEARCH is stale; the healer answers
+        `healed_block`. Returns the telemetry and the file afterwards."""
+        target_py = self.repo_dir / "heal_me.py"
+        target_py.write_text("def first():\n    x = 1\n    return x\n", encoding="utf-8")
+        force_topology_scan(workspace_id="default")
+        llm_bp.get_context("default").settings.update({
+            "compute_endpoints": [{"id": "anthropic_main", "driver": "anthropic", "api_key": "sk-test"}],
+        })
+        raw_payload = (
+            "<<<<<<< FILE: vfs://alpha/heal_me.py\n<<<<<<< ID: cell_1\n<<<<<<< SEARCH\n"
+            "def first():\n    x = 10\n    return x\n=======\ndef first():\n    x = 2\n    return x\n>>>>>>> REPLACE"
+        )
+        with patch("insetu.core.llm.engine_llm._run_single_inference", return_value=(healed_block, None)), \
+                execution_frame(workspace_id="default", origin="ui"):
+            res = system_bp.get_context("default").call(
+                "bridge.sync", text=raw_payload, active_files=["vfs://alpha/heal_me.py"], dry_run=False, auto_heal=True, wait=True)
+        sync_vfs_barrier("default")
+        return res, target_py.read_text(encoding="utf-8")
+
+    def test_a_heal_that_keeps_the_sandwich_stays_the_persons_and_lands(self):
+        """Authorship §3 (round 4): the SEARCH's first and last lines match exactly, only lines between them differ,
+        the replacement is unchanged and lands in the file the person named: a match fix, the person's."""
+        res, text = self._person_heals(
+            "<<<<<<< FILE: vfs://alpha/heal_me.py\n<<<<<<< SEARCH\ndef first():\n    x = 1\n    return x\n=======\n"
+            "def first():\n    x = 2\n    return x\n>>>>>>> REPLACE")
+        self.assertTrue(res.get("can_commit"), res)
+        self.assertEqual(res.get("mode"), "live", res)
+        self.assertIn("x = 2", text)
+        [p] = res["patches"]
+        self.assertEqual((p.get("author"), p.get("okayed")), ("person", True), p)
+
+    def test_a_heal_that_changes_an_edge_waits_for_the_person(self):
+        """A heal whose SEARCH edges changed may delete code the person didn't mean to touch: shown to them first, not
+        written; the repaired block comes back to the panel, where applying it is their okay."""
+        res, text = self._person_heals(
+            "<<<<<<< FILE: vfs://alpha/heal_me.py\n<<<<<<< SEARCH\n    x = 1\n=======\n    x = 2\n>>>>>>> REPLACE")
+        self.assertEqual(text, "def first():\n    x = 1\n    return x\n", "nothing written before the person sees it")
+        self.assertIn("cell_1", res.get("healed_cells", {}), res)
+        self.assertNotEqual(res.get("status"), "committed", res)
+        [p] = res["patches"]
+        self.assertEqual((p.get("author"), p.get("okayed")), ("machine", False), p)
+        self.assertIn("review", str(res.get("message")).lower(), res)
+
+    def test_a_heal_that_changes_the_replacement_waits_for_the_person(self):
+        res, text = self._person_heals(
+            "<<<<<<< FILE: vfs://alpha/heal_me.py\n<<<<<<< SEARCH\ndef first():\n    x = 1\n    return x\n=======\n"
+            "def first():\n    x = 3\n    return x\n>>>>>>> REPLACE")
+        self.assertNotIn("x = 3", text)
+        self.assertNotEqual(res.get("status"), "committed", res)
+
     def test_bridge_auto_heal_repairs_in_canonical_order_from_n_minus_1_state(self):
         """bridge.sync with auto_heal=True heals a failed chunk n against the exact n-1 virtual buffer state and substitutes the repaired chunk in-place without reordering."""
         target_py = self.repo_dir / "overlap.py"
@@ -466,7 +517,16 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
             )
 
         sync_vfs_barrier("default")
-        self.assertTrue(res.get("can_commit"), f"Expected canonical in-place heal to commit cleanly: {res}")
+        self.assertTrue(res.get("can_commit"), f"Expected canonical in-place heal to evaluate cleanly: {res}")
+        # Its SEARCH's first line changed, so the heal is the healer's content (authorship §3): a person's call shows it
+        # to them first; applying the repaired payload is their okay.
+        self.assertEqual(res.get("mode"), "dry_run", res)
+        self.assertEqual(res.get("held_for_review"), ["cell_bad_2"], res)
+        self.assertNotIn("return 10", target_py.read_text(encoding="utf-8"))
+        res_applied = sys_ctx.call("bridge.sync", text=res["healed_payload"], active_files=["vfs://alpha/overlap.py"],
+                                   dry_run=False, wait=True)
+        sync_vfs_barrier("default")
+        self.assertEqual(res_applied.get("status"), "committed", res_applied)
         self.assertEqual(res.get("healed_attempts"), 1)
         self.assertEqual(len(captured_prompts), 1)
         used_model, healer_prompt = captured_prompts[0]

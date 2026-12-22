@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from insetu.core.utils_core import InSetuURI
 from insetu.core.sdk import (
      apply_declarative_schema,
     get_connection,
@@ -220,6 +221,30 @@ class TestAkasaDbAndMarkdownAst(unittest.TestCase):
         self.assertNotIn("ctx://contexts/alpha_context.txt", ctx_uris)
         self.assertNotIn("ctx://diffs/alpha_diffs.txt", ctx_uris)
 
+
+    def test_4_topology_events_say_who_wrote_them(self):
+        """Round 4: each resolved event carries its writer's class (from the buffer's origin_class), so hooks can start
+        only for a person's write; a row with none counts as a machine's."""
+        captured = []
+
+        @hooks.on("topology_resolved")
+        def _on_resolved_writers(workspace_id=None, events=None, ctx_events=None, **kwargs):
+            if workspace_id == self.workspace_id:
+                captured.extend({**e, "filepath": str(InSetuURI(e["filepath"]))} for e in list(events or []) + list(ctx_events or []))
+
+        for name in ("p.py", "m.py", "u.py"):
+            (self.repo_dir / name).write_text("x = 1\n", encoding="utf-8")
+        conn = get_connection("topology", self.workspace_id)
+        conn.executemany(
+            "INSERT INTO topology_event_buffer (filepath, mutation_type, timestamp, origin_class) VALUES (?, ?, ?, ?)",
+            [("vfs://alpha/p.py", "save", 1.0, "human"), ("vfs://alpha/m.py", "save", 1.0, "machine"),
+             ("vfs://alpha/u.py", "save", 1.0, None), ("ctx://notes/n.md", "save", 1.0, "human")],
+        )
+        conn.commit()
+        resolve_topology_buffer(self.workspace_id)
+        writers = {e["filepath"]: e.get("writer") for e in captured}
+        self.assertEqual(writers, {"vfs://alpha/p.py": "human", "vfs://alpha/m.py": "machine",
+                                   "vfs://alpha/u.py": "machine", "ctx://notes/n.md": "human"})
 
 if __name__ == "__main__":
     unittest.main()

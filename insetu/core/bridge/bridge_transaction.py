@@ -3,11 +3,13 @@
 It holds the request as read once, the parsed blocks and their groups, the identities the resolve stage settles, the
 per-file timelines of the apply stage's overlay (`BridgeWorkingTree`), the results (telemetry, deferred failures),
 and two facts about the whole batch: the surface that sent it (the Yomama bridge, agent chat) and its author (who
-wrote its content; the authorship rules are not yet applied). The stages assume nothing else about the caller.
+wrote its content: the authorship model, judged per block since round 4). The stages assume nothing else about the
+caller.
 """
 import random
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from insetu.core.sdk import get_current_origin, origin_class
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
 from .parser import LEDGER_CHUNK_TYPES
 
@@ -204,7 +206,10 @@ class BridgeTransaction:
                  surface: str = "bridge", author: Optional[str] = None):
         self.vfs, self.workspace_id, self.data, self.ctx, self.ws_root = vfs, workspace_id, data, ctx, ws_root
         self.surface = surface
-        self.author = author  # who wrote the content (authorship model); recorded, not yet judged (round 4)
+        # Who wrote the content (authorship model, round 4): as the caller says, else the caller's class. Blocks the
+        # healer rewrote beyond a match fix are the machine's (`healed_by_machine`, from the heal passes).
+        self.author = author or ("person" if origin_class(get_current_origin()) == "human" else "machine")
+        self.healed_by_machine: Set[str] = {str(c) for c in data.get("healed_by_machine") or []}
         self.sister_repos = sister_repos
         self.active_files = data.get("active_files", [])
         self.dry_run = data.get("dry_run", False)

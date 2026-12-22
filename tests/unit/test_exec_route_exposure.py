@@ -60,8 +60,7 @@ class TestExecRoutesAreHidden(unittest.TestCase):
     def test_each_is_hidden_from_mcp_and_banned_in_routines(self):
         capabilities = get_registered_capabilities()
         ctx = SimpleNamespace(workspace_id="default")
-        with patch.object(engine_mcp, "list_available_routines", return_value=[]), \
-                patch.object(engine_mcp, "is_extension_enabled", return_value=True):
+        with patch.object(engine_mcp, "is_extension_enabled", return_value=True):
             listed = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
         for cap in HIDDEN_CAPABILITIES:
             with self.subTest(capability=cap):

@@ -174,10 +174,11 @@ class TestSdkImprovements(unittest.TestCase):
         _force_scan(workspace_id=self.workspace_id)
 
         ctx = agent_bp.get_context(self.workspace_id)
-        ctx.vfs.save(
-            "ctx://routines/morning_briefing.md",
-            "---\nid: morning_briefing\ntitle: Morning Briefing\ndomain: Routines\nincludes:\n  - vfs://alpha/note.md\n---\n\nSummarize the note.",
-        )
+        with execution_frame(origin="ui"):  # a person writes the routine: a machine's routine write waits for them
+            ctx.vfs.save(
+                "ctx://routines/morning_briefing.md",
+                "---\nid: morning_briefing\ntitle: Morning Briefing\ndomain: Routines\nincludes:\n  - vfs://alpha/note.md\n---\n\nSummarize the note.",
+            )
         sync_vfs_barrier(self.workspace_id)
 
         llm_ctx = llm_bp.get_context(self.workspace_id)

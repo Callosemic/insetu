@@ -22,6 +22,7 @@ from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id
 from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_KEY, SOURCE_KEY as _PROTECTED_SOURCE_KEY
 from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, is_protected_vfs_target, sync_vfs_barrier
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
+from .bridge_check import PROTECTED_CONFIRMATION_FLAG
 from .bridge_transaction import BridgeTransaction
 
 LEDGER_TTL_SECONDS = 172800.0  # 48 hours, for metronome housekeeping
@@ -52,7 +53,7 @@ def settle(tx: BridgeTransaction) -> None:
         _commit(tx)
     elif tx.dry_run:
         telemetry["status"] = "dry_run_evaluated"
-    if not telemetry["can_commit"]:
+    if not telemetry["can_commit"] and telemetry.get("status") != "not_confirmed":  # _commit's own status stands
         telemetry["status"] = "action_required" if telemetry["summary"]["action_required"] > 0 else "failed"
 
 
@@ -137,7 +138,8 @@ def write_batch(tx: BridgeTransaction, ops: List[Dict[str, Any]]) -> Tuple[List[
 
 def _ledger_chunks(tl) -> List[Dict[str, Any]]:
     transitions = sorted(tl.transitions, key=lambda tr: tr.get("order", 0))
-    ledger_chunks = [tr["ledger_chunk"] for tr in transitions]
+    ledger_chunks = [{**tr["ledger_chunk"], "author": tr["patch_tel"].get("author"), "okayed": tr["patch_tel"].get("okayed")}
+                     for tr in transitions]  # who wrote each block, and whether a person okayed it (authorship)
     if not ledger_chunks:
         ledger_chunks = [{
             "comment": "File deleted/relocated" if tl.is_deleted else "",
@@ -202,6 +204,7 @@ def _commit(tx: BridgeTransaction) -> None:
         landed, failures, answers = write_batch(tx, compile_operations(tx)) if changed else ([], [], [])
     except PermissionError as exc:  # the door refused the batch: nothing is written and nothing is recorded
         telemetry.update({"can_commit": False, "status": "failed", "message": f"Refused: {exc}", "error": f"Refused: {exc}"})
+        _unflag_unsent_protected(tx)
         return
     except WritesNotConfirmed as unconfirmed:
         _report_not_confirmed(tx, unconfirmed.files)
@@ -220,6 +223,7 @@ def _commit(tx: BridgeTransaction) -> None:
         message = f"Partly written: {len(failures)} write(s) did not land ({names}); the ledger records only what did."
         telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message})
         _fail_unlanded_patches(tx, landed_set, failures)
+        _unflag_unsent_protected(tx, answers)
         _publish_created(tx, recorded, rows)  # the new files that landed are described all the same
         return
     telemetry["status"] = "committed"
@@ -231,24 +235,35 @@ def _commit(tx: BridgeTransaction) -> None:
             if result and result["status"] not in ("pending_confirmation", "accepted"):
                 patch["status"] = "failed"
                 patch["error_message"] = result.get("message") or "The protected change was refused."
+                patch["flags"] = [f for f in patch.get("flags") or [] if f != PROTECTED_CONFIRMATION_FLAG]
     _publish_created(tx, recorded, rows)
 
 
 def _report_not_confirmed(tx: BridgeTransaction, files: List[str]) -> None:
     """The plain writes were sent but not confirmed in time: no ledger row (Undo can't know what landed), no protected
     change sent, no new file described. Each resolved patch whose files were among them keeps its status (it resolved)
-    and is flagged `not_confirmed`; the transaction is not committed."""
+    and is flagged `not_confirmed`; the transaction's status is `not_confirmed` (the owner's call 12-22), not `failed`."""
     message = (f"Not confirmed: the writes were sent, but akasa didn't confirm them within {LANDING_TIMEOUT_SECONDS:.0f} s. "
                f"They may have landed or may still land ({', '.join(files)}); check those files before sending the patch "
                f"again. Nothing was recorded, so Undo won't cover this batch.")
-    tx.telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message,
+    tx.telemetry.update({"can_commit": False, "status": "not_confirmed", "message": message, "error": message,
                          "unconfirmed_files": files})
+    _unflag_unsent_protected(tx)
     sent = set(files)
     for fp, tl in tx.tree.timelines.items():
         for step in (tl.transitions if tl.is_modified and fp in sent else []):
             patch = step["patch_tel"]
             if patch.get("status") == "resolved" and "not_confirmed" not in patch.setdefault("flags", []):
                 patch["flags"].append("not_confirmed")
+
+
+def _unflag_unsent_protected(tx: BridgeTransaction, answers: List[Dict[str, Any]] = ()) -> None:
+    """A protected change that was never handed to the handler doesn't wait for anyone: its patch loses the flag that
+    says it waits for the person's confirmation (the g3 check)."""
+    sent = {a.get("filepath") for a in answers or []}
+    for patch in tx.telemetry["patches"]:
+        if PROTECTED_CONFIRMATION_FLAG in (patch.get("flags") or []) and patch.get("resolved_file") not in sent:
+            patch["flags"] = [f for f in patch["flags"] if f != PROTECTED_CONFIRMATION_FLAG]
 
 
 def _fail_unlanded_patches(tx: BridgeTransaction, landed: set, failures: List[Dict[str, Any]]) -> None:

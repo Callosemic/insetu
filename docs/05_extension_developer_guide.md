@@ -13,7 +13,7 @@ All backend extensions must be instantiated using the `InSetuExtension` wrapper,
 ### Workspace Extensions (`.insetu/extensions/`)
 Bundled extensions live in the package (`insetu/extensions/`). Extensions you build yourself live outside it, in `.insetu/extensions/<name>/` under the workspace root, so they survive a `pip install --upgrade` and never touch the installed package. Each one is a folder holding `engine_<name>.py` (with `__depends__ = [...]` and a `<name>_bp = InSetuExtension(...)`), and optionally `ext_<name>.js` and other assets.
 
-Anyone may write these files: you in the Files editor, the Yomama bridge, or an agent. insetu only **runs** an extension whose exact files a person approved (S8):
+You write these files in the Files editor or through the Yomama bridge; an agent's, a routine's or an MCP client's write there waits for a person's confirmation, like prompts and routines (the owner's call 12-22). insetu only **runs** an extension whose exact files a person approved (S8):
 
 1. At boot, insetu fingerprints every file in each folder (SHA-256 of each file, `__pycache__` and `.pyc` skipped). An extension loads only if its fingerprint matches the approval recorded in the attestation store (`.insetu/attestations.json`), and the bytes that were fingerprinted are the bytes that run.
 2. A new or edited extension stays off. The banner shows it as waiting; **Review Files** lists what was added, changed or removed since the last approval, and **Approve & Restart** records the approval and restarts. If the files changed after you reviewed them, the approval is refused and you review again. Once running, it appears in Settings as `<Title> (workspace)` and is enabled per workspace like a bundled extension.

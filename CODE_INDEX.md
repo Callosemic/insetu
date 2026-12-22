@@ -73,6 +73,7 @@ insetu/
 │   │   ├── 0111-session-json-healing-canonical-uri-ingress-and-exact-caller-search.md # ADR 0111 (Accepted) for Sprint A2.8 Part 2a; import-order line corrected to the modules' actual imports.
 │   │   ├── 0112-session-scoped-machine-writes-readonly-mcp-and-exact-bridge-uris.md # ADR 0112: Session-scoped machine writes via Akasa VFS write authorizer chaining, read-only MCP gateway, exact canonical bridge URIs, and per...
 │   │   ├── 0113-bridge-stages-identities-and-one-batch-door.md # ADR 0113: the bridge's five stages over one transaction object, every path resolved once to akasa's file identity, one batch through akasa's write door; amends ADR 0112.
+│   │   ├── 0114-gate-fix-round-4-authorship-protected-configuration-and-writers.md # Round 4's ADR: authorship per block, protected prompts and routines, every writer declared, MCP runs no routine, the session lock, the lefto...
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -316,7 +317,8 @@ insetu/
 │   │   │   │   ├── def resolve_canonical_plan_uri(ctx, title, repo, tasks, ...) # Single Source of Truth resolver for canonical `vfs://<repo>/docs/plans/<date>-<slug>.md` URIs.
 │   │   │   │   ├── def ensure_plan_file_payload(ctx, data) # Resolves or creates a canonical Markdown plan file URI for the `/plan` routine.
 │   │   │   │   ├── def build_promoted_plan_state(ctx, session_id, plan_obj, repo) # Computes the promoted plan URI, updated plan dictionary, and canonical Markdown body without writing SQL or VFS.
-│   │   │   │   └── def execute_bridge_sync_and_test_gate(ctx, node, routine, routine_id, ...) # Executes `bridge.sync` verification/commit, handling test-healing and strict test enforcement requirements.
+│   │   │   │   ├── def execute_bridge_sync_and_test_gate(ctx, node, routine, routine_id, ...) # Executes `bridge.sync` verification/commit, handling test-healing and strict test enforcement requirements.
+│   │   │   │   └── def not_confirmed_in(sub_res) # A sub-routine whose writes akasa didn't confirm: its parent's node says so, so nothing after it runs.
 │   │   │   ├── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │   │   ├── routine_authoring_guide.md # Authoring guide for declarative Markdown-as-Code (ctx://routines/*.md) wavefront routines.
 │   │   │   │   ├── start_session_protocol.md # Initializes an engineering or editorial session with repository landmarks, architectural directives, and the Yomama Patch Protocol.
@@ -545,6 +547,7 @@ insetu/
 │   │   │   │   ├── def header_refusal(tx, group) # (message, flag) when a group's header is refused before anything is applied; bans and pins compare identities.
 │   │   │   │   ├── def refuse_header(tx, target_file, refusal) # Reports a failed patch status to the transaction for a given file and refusal reason.
 │   │   │   │   ├── def genesis_overwrite_gate(tx, cell_id, target_file, patch_tel, ...) # A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits.
+│   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
 │   │   │   │   ├── def close_checks(tx) # Orders the patches, flags the protected ones, and fails an empty batch.
 │   │   │   │   └── def session_rule(tx) # The session's read-only files, before the commit (the same rule as akasa's write gate).
 │   │   │   ├── bridge_commit.py    # The bridge's commit stage: the working tree compiled to plain operations, written through akasa's one door as one batch, then the ledger.
@@ -598,7 +601,11 @@ insetu/
 │   │   │   │   └── def resolve_block(r) # Flags an inexact header for a person, else runs BLOCK_RESOLVERS in order until one handles the block.
 │   │   │   ├── bridge_sandwich.py  # Extract Tier 2 deterministic sandwich-weighted anchor healer and 3-way overlap rebaser into bridge_sandwich.py per gemini_offline_bridge_fol...
 │   │   │   │   ├── def find_sandwich_fuzzy_anchor(file_lines, block_lines) # Tier 2 deterministic sandwich-weighted anchor healer that matches verbatim start/end lines and fuzzy-matches content in between.
-│   │   │   │   └── def rebase_overlapping_block(original_content, current_content, block) # Tier 2 Deterministic Overlap Rebaser: 1.
+│   │   │   │   ├── def rebase_overlapping_block(original_content, current_content, block) # Tier 2 Deterministic Overlap Rebaser: 1.
+│   │   │   │   ├── def heal_keeps_sandwich(original, healed, filepath) # Authorship §3 (round 4): a heal is a match fix, and stays the content's author's, only when it is one exact block in the file the block name...
+│   │   │   │   ├── def middle_likeness(old, new) # How alike two middles are (the owner's design, 12-22): each line trimmed of whitespace at both ends; the characters alike from the front and...
+│   │   │   │   ├── def machine_written(original, healed, filepath) # The ids of the healed blocks the healer wrote (empty when the heal keeps the sandwich).
+│   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # A person's live call whose heal wrote blocks beyond a match fix was evaluated, not written: say so, and which.
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   └── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
@@ -1033,6 +1040,7 @@ insetu/
 │   │   │   └── def reset_boot_audit() # Forgets the boot check's result, and any check still running (reset_kernel_state).
 │   │   ├── protected_changes.py    # Pending protected changes (S8): a change to a protected file waits here until a person confirms or discards it.
 │   │   │   ├── def install()       # Makes the session rule part of akasa's VFS write gate; called once at boot (app.py).
+│   │   │   ├── def configuration_folders(workspace_id) # The folders whose files a machine only proposes, besides the two protected volumes (ctx://prompts, ctx://routines), for every workspace, not...
 │   │   │   ├── def pending_dir()   # <control dir>/pending_changes/, one JSON record per pending change.
 │   │   │   ├── def last_good_dir() # <control dir>/recovery/last_good/: the most recent version of each recovery file that passed its smoke test.
 │   │   │   ├── def recovery_kind(filepath) # 'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None (other protected paths).
@@ -2072,6 +2080,15 @@ insetu/
         │   ├── class TestRoundF1d(MovedCase) # The f1c check's finds: a file moved onto the start name (or a new-file block over the moved file) ends the offer; a moved path is rewritten,...
         │   ├── class TestRoundF1e(MovedCase) # The f1d check's finds: the offer's "same file" test (no removal, no replacement) stays in the offer's walk, so a patch with no moves still r...
         │   └── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
+        ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
+        │   ├── class TestNotConfirmed(BridgeCase)
+        │   ├── class TestAuthorshipIsRecordedPerBlock(BridgeCase) # Authorship §1 (round 4): who wrote each block's content, and whether a person okayed it, is on the transaction and on its ledger entry, so a...
+        │   ├── class TestRecordAuthorship(unittest.TestCase)
+        │   ├── class TestTheSandwichTest(unittest.TestCase)
+        │   ├── class TestACommittedSyncUnderASlowQueue(BridgeCase)
+        │   ├── class TestTheSyncJobsErrorPath(BridgeCase)
+        │   ├── class TestTopologyNamesAPersonsBuckets(BridgeCase)
+        │   └── class TestTheIndexRoutesUnderASlowQueue(BridgeCase)
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...
         │   ├── class TestACacheHitNeverSkipsTheEdge(BridgeCase) # Verifies that cache hits do not bypass edge validation and ensures transaction flags impact signature generation.
         │   ├── class TestOneCheckForEveryResolvedIdentity(BridgeCase) # Validates that all resolved identity operations, including renames and moves, undergo mandatory security checks.
@@ -2139,6 +2156,8 @@ insetu/
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...
         │   ├── class TestDevTelemetryAndScrubbing(unittest.TestCase) # Verifies S9 secret scrubbing on dev.db error tables, client_error ingestion, bounded get_dev_metrics previews, and extension BoundedCache pu...
         │   └── class TestDevModeGate(unittest.TestCase) # Dev routes switch on only with a restart: enabling dev in config at runtime does not open them.
+        ├── test_direct_write_rule.py # Round 4: DIRECT_WRITE_BAN catches each write form and stays quiet on reads.
+        │   └── class TestTheDirectWriteRule(unittest.TestCase)
         ├── test_directives.py      # New test suite verifying 4-tier directive assembly, acceptance logic, and protected target configuration.
         │   └── class TestDirectivesAndAcceptance(unittest.TestCase) # Verifies 4-tier directive assembly, attestation acceptance, route guards, and S8 VFS protection.
         ├── test_editor_vendorize.py # S4 tests: bundled and local language descriptors resolve, local entries cannot shadow bundled ids, unknown packs are not downloaded, and invalid names are refused.
@@ -2260,6 +2279,7 @@ insetu/
         │   ├── def test_record_query_context_reads_runs_inside_context_lock_on_both_hops(agent_workspace, seed_api_llm_profile, hop_kind) # I-30: llm_contract.execute_llm_dag_node calls record_query_context_reads while holding context_lock on both Web-Chat and API QUERY_CONTEXT h...
         │   ├── def test_routine_grammar_purity_and_top_level_imports() # I-22: routine_grammar.py imports nothing from engine_prompts and keeps step_state imports at module top level.
         │   ├── def test_strict_uri_ingress_refuses_instead_of_crashing_and_stored_plan_reads_stay_tolerant(agent_workspace, seed_api_llm_profile) # Item 1: Strict URI normalization refuses cleanly (tuple, 400, same-hop refusal) instead of crashing, while stored-plan reads in rag_proximit...
+        │   ├── def test_approve_uri_fix_reports_a_fix_not_confirmed(agent_workspace) # Gate-fix round 4: a fix whose write akasa didn't confirm in time may still land; the route says so (the bridge's own message), never that th...
         │   ├── def test_approve_uri_fix_rejects_arbitrary_fixes_handles_yaml_and_empty_single_slash(agent_workspace) # Item 3: approve_uri_fix only accepts recomputed single-line proposals (refusing traversal/newlines/arbitrary URIs with 400), handles .yaml r...
         │   ├── def test_routine_loader_and_check_import_resolve_prompt_uri_from_prompt_uri() # Item 6: routine_loader.py and routine_check.py import resolve_prompt_uri from prompt_uri, not engine_prompts.
         │   ├── def test_review_item7_bugs_bare_attach_checkbox_flip_refused_routines_and_include_prompt_400(agent_workspace) # Item 7: Bare string attached_files returns 400 (and engine_agent.submit_prompt is not allowlisted for from_external_input); checkbox flip no...
@@ -2283,6 +2303,12 @@ insetu/
         │   └── class TestServerHardening(_PreviewCase) # The static server hides dotfiles and symlink escapes, sends CORS only on request, and marimo always has a token.
         ├── test_preview_launch_gate.py # New: machines start static previews only; people, upkeep and auto-start are unchanged.
         │   └── class TestMachinesStartStaticPreviewsOnly(_exposure._PreviewCase) # Enforces that automated machines can only start static previews, preventing unauthorized code execution.
+        ├── test_prompts_routines_protected.py # Round 4: a machine only proposes prompts and routines, by every route; a person's writes are ordinary.
+        │   ├── class TestAMachineProposes(_ConfigCase)
+        │   ├── class TestTheFoldersBehindTheVolumes(_ConfigCase) # The r4 checks (Fable, Opus): the loaders read prompts and routines from more than the two volumes: the user templates, the legacy folders a...
+        │   ├── class TestAPersonWritesDirectly(_ConfigCase)
+        │   ├── class TestAnAgentsPatch(_ConfigCase)
+        │   └── class TestTheRestOfTheControlFolder(_ConfigCase)
         ├── test_protected_audit_log.py # Tests for #48 and #47's barrier: the protected-change audit log only grows, is signed and verifiable, and a protected write is on disk befor...
         │   ├── def captured_errors() # Collects the module's ERROR records without failing when there are none (unlike assertLogs).
         │   ├── class TestTheLogOnlyGrows(_ProtectedCase) # Each event adds one line; no event rewrites more than a segment; a log that can't be read is never shortened.
@@ -2364,7 +2390,8 @@ insetu/
         │   ├── class TestRound3r(_TurnCase) # The 3q check's finds: an unregister ends only what its own turn holds (a cancelled turn's late end leaves the next turn's set alone); only a...
         │   ├── class TestRound3s(_TurnCase) # The 3r check's find: the engine's side of turn ownership, through `_execute_agent_turn` with job ids.
         │   ├── class TestTheBackgrounderIsScheduled(LeaseCase) # Verifies the background upkeep task is correctly scheduled to run periodically in worker jobs.
-        │   └── class TestASubmitThatFails(_TurnCase) # The owner's pick (12-21): a prompt whose submit fails never ran, so it ends nothing the session holds: a paused turn's held files stay held...
+        │   ├── class TestASubmitThatFails(_TurnCase) # The owner's pick (12-21): a prompt whose submit fails never ran, so it ends nothing the session holds: a paused turn's held files stay held...
+        │   └── class TestTheLateTurnEndRace(_TurnCase) # Bridge-cut find bc-r3r-O-01 (round 4): a turn's end decided "mine" under the lock but released the lease outside it, so a step registered in...
         ├── test_session_readonly_writes.py # Round 3: read-only is the session's, every machine write checks it where it writes, and MCP is read-only.
         │   └── class TestSessionReadonlyWrites(unittest.TestCase) # Tests read-only constraints for machine writes, session registration, and MCP/routine-based write refusals.
         ├── test_session_rule_identities.py # Phase 4: the session rule on identities in the write-rules order.
@@ -2498,7 +2525,12 @@ insetu/
         │   ├── def test_auto_pill_or_explicit_mode_picks_routine_over_step_and_intent(workspace, case, extra_inp, plan_kind, ...) # Closing Item 1: Under /auto, a pill or explicit epistemic_mode picks the routine (ask vs code) over open-step kind and classifier intent.
         │   ├── def test_stale_completed_active_task_id_skipped_by_meta_banner_and_scouting(workspace, case) # Closing Item 2 (Python): format_active_plan_meta_projection and expand_scouted_working_set_targets skip a completed active_task_id to the fi...
         │   ├── def test_reconcile_working_set_canonicalizes_legacy_schemeless_plan_uris() # Closing Item 3: reconcile_working_set_ttl normalizes legacy scheme-less active_plan_targets, active_plan_reads, and run_pins to canonical UR...
-        │   └── def test_user_pins_survive_rotation_and_promotion_approval(workspace, case) # Closing Item 4: User-pinned files keep tier='pinned' and user_pinned=True across step rotation and promotion approval.
+        │   ├── def test_user_pins_survive_rotation_and_promotion_approval(workspace, case) # Closing Item 4: User-pinned files keep tier='pinned' and user_pinned=True across step rotation and promotion approval.
+        │   ├── def test_a_step_whose_writes_were_not_confirmed_says_so(workspace) # Gate-fix round 4 (the owner's call 12-22): a bridge transaction whose writes akasa didn't confirm in time is `not_confirmed`; the step repor...
+        │   ├── def test_a_loop_stops_when_its_sync_was_not_confirmed(workspace) # The r4 check (Fable): a loop node stopped only on a refused body, so a body whose bridge.sync wasn't confirmed (sent, may still land) was se...
+        │   ├── def test_nothing_runs_after_a_sync_that_was_not_confirmed(workspace) # The recheck (Fable 3, Opus C): a later node still ran after a sync akasa didn't confirm, and a resumed run sent the same sync again.
+        │   ├── def test_a_sub_routines_unconfirmed_sync_stops_its_parent(workspace) # The second recheck (Fable 3): a nested routine's node read `completed` unless the child was refused, so the parent's next sync ran after the...
+        │   └── def test_a_loop_body_stops_after_a_sync_that_was_not_confirmed(workspace) # The third recheck (Fable 3): inside a loop's body, later waves still ran after a sync akasa didn't confirm.
         ├── test_step_state_js.py   # Pytest-style Node behavioral tests (one process per case) for Sprint A2.8 Part 1 next-step drafting and read-to-target promotion buttons.
         │   ├── def test_queue_next_plan_step_mode_for_each_kind(kind, expected_mode, expected_routine) # queueNextPlanStep drafts /ask for plan/explore/audit/explain and /code for edit/verify, never auto-sending.
         │   ├── def test_staged_read_to_target_promotion_button_names_file_and_move() # A staged read-to-target promotion renders the promoted filename and move on its button instead of 'update: T2'.

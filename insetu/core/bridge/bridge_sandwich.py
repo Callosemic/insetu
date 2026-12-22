@@ -6,9 +6,13 @@ and 3-Way Overlapping Chunk Rebaser (`rebase_overlapping_block_in_memory`).
 """
 
 import difflib
+import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from insetu.core.utils_core import three_way_merge_text
+
+SANDWICH_MIN_SIMILARITY = 0.85  # the healer's own floor for a match; a heal stays the author's only within it (12-22)
+_EXACT_SCORE_LIMIT = 100_000  # what's left between the alike front and back is scored exactly up to len(a) x len(b) (odd, repetitive text took ~15 s at 1,000,000 and takes under a second here)
 
 _TRIVIAL_BOUNDARY_LINES = frozenset({
     "{", "}", "};", ");", "});", "]);", "]", ")", "else:", "try:", "finally:", "pass", "break", "continue", "return",
@@ -112,7 +116,7 @@ def find_sandwich_fuzzy_anchor(file_lines: List[str], block_lines: List[str]) ->
         interior_score = 0.5 * line_ratio + 0.5 * char_ratio
         composite_score = 0.45 * boundary_score + 0.55 * interior_score
 
-        if char_ratio < 0.85:
+        if char_ratio < SANDWICH_MIN_SIMILARITY:
             continue
         if both_ends and composite_score < 0.90:
             continue
@@ -245,3 +249,70 @@ def rebase_overlapping_block(
         return True, merged_text, "overlap_rebased"
 
     return False, current_content, "overlapping_conflict"
+
+
+def heal_keeps_sandwich(original: Dict[str, Any], healed: List[Tuple[str, Dict[str, Any]]], filepath: str) -> bool:
+    """Authorship §3 (round 4): a heal is a match fix, and stays the content's author's, only when it is one exact block
+    in the file the block named, with its replacement unchanged, and its SEARCH keeps the original's first and last
+    lines exactly while the lines between them keep their count and stay at least SANDWICH_MIN_SIMILARITY alike (the
+    owner's call 12-22, amending the dictated rule). Anything else (changed edges, a middle that grew, shrank or was
+    rewritten, new replacement content, another file, an extra block) is content the healer wrote. The middle is
+    scored by `middle_likeness`."""
+    if len(healed) != 1:
+        return False
+    target, block = healed[0]
+    if str(target) != str(filepath) or original.get("type", "exact") != "exact" or block.get("type", "exact") != "exact":
+        return False
+    if (block.get("replace") or "") != (original.get("replace") or ""):
+        return False
+    old, new = (original.get("search") or "").splitlines(), (block.get("search") or "").splitlines()
+    if not (len(old) >= 2 and len(old) == len(new) and old[0] == new[0] and old[-1] == new[-1]):
+        return False
+    return middle_likeness(old[1:-1], new[1:-1]) >= SANDWICH_MIN_SIMILARITY
+
+
+def middle_likeness(old: List[str], new: List[str]) -> float:
+    """How alike two middles are (the owner's design, 12-22): each line trimmed of whitespace at both ends; the
+    characters alike from the front and from the back count first, and at SANDWICH_MIN_SIMILARITY or more that floor
+    decides; otherwise only what's left between them is scored exactly (difflib, no junk heuristic) when it is small,
+    and when it isn't, the lines are paired by position, each differing pair scored exactly within one shared budget
+    (past it a pair counts as unlike, so a very long or very odd middle goes to the person). The total is
+    (front + back + what's left alike) over the middles' length, like difflib's ratio. The trim is for this score
+    only: the edges, the replacement and the text that is matched and written are compared untrimmed."""
+    a, b = "\n".join(line.strip() for line in old), "\n".join(line.strip() for line in new)
+    total = len(a) + len(b)
+    if a == b:
+        return 1.0
+    front = len(os.path.commonprefix([a, b]))
+    back = len(os.path.commonprefix([a[front:][::-1], b[front:][::-1]]))
+    alike = front + back
+    if 2 * alike / total >= SANDWICH_MIN_SIMILARITY:
+        return 2 * alike / total
+    rest_a, rest_b = a[front:len(a) - back], b[front:len(b) - back]
+    if len(rest_a) * len(rest_b) <= _EXACT_SCORE_LIMIT:
+        alike += sum(m.size for m in difflib.SequenceMatcher(None, rest_a, rest_b, autojunk=False).get_matching_blocks())
+        return 2 * alike / total
+    # Too big to score whole: pair the trimmed lines by position (the middles have the same line count), each identical
+    # pair whole and each differing pair exactly while the budget lasts (then as unlike), with the line breaks.
+    lines_a, lines_b = a.split("\n"), b.split("\n")
+    alike, budget = min(len(lines_a), len(lines_b)) - 1, 3 * _EXACT_SCORE_LIMIT
+    for x, y in zip(lines_a, lines_b):
+        if x == y:
+            alike += len(x)
+        elif len(x) * len(y) <= min(budget, _EXACT_SCORE_LIMIT):  # one pair never takes the whole budget
+            budget -= len(x) * len(y)
+            alike += sum(m.size for m in difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks())
+    return 2 * max(alike, 0) / total
+
+
+def machine_written(original: Dict[str, Any], healed: List[Tuple[str, Dict[str, Any]]], filepath: str) -> set:
+    """The ids of the healed blocks the healer wrote (empty when the heal keeps the sandwich)."""
+    return set() if heal_keeps_sandwich(original, healed, filepath) else {str(b.get("id")) for _fp, b in healed if b.get("id")}
+
+
+def hold_machine_heals(sync_data: Dict[str, Any], machine_cells: set, persons_live_call: bool) -> None:
+    """A person's live call whose heal wrote blocks beyond a match fix was evaluated, not written: say so, and which."""
+    if persons_live_call and machine_cells:
+        sync_data["held_for_review"] = sorted(machine_cells)
+        sync_data["message"] = (f"The repair rewrote {len(machine_cells)} block(s) beyond a match fix (changed edges, "
+                                "a middle that changed by more than a little, replacement or file), so nothing was written: review the repaired blocks, then apply.")

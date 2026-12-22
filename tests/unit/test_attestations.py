@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import akasa
 import akasa.utils as akasa_utils
+from akasa.extension import JobManager
 import insetu.core.attestations as attestations
 from insetu.core.bridge.bridge_vfs import _is_banned_bridge_target
 from insetu.core.agent import orchestrator
@@ -219,7 +220,7 @@ class TestHookRulesNeedAPersonsApproval(_StoreCase):
         })
         ctx.db.commit()
 
-        events = [{"filepath": "vfs://alpha/a.py", "operation": "save"}]
+        events = [{"filepath": "vfs://alpha/a.py", "operation": "save", "writer": "human"}]
         buf1 = _io.StringIO()
         with _contextlib.redirect_stdout(buf1):
             engine_hooks.process_vfs_triggers(dirty_repos=["alpha"], workspace_id="default", events=events)
@@ -236,6 +237,56 @@ class TestHookRulesNeedAPersonsApproval(_StoreCase):
         with _contextlib.redirect_stdout(buf3):
             engine_hooks.process_vfs_triggers(dirty_repos=["alpha"], workspace_id="default", events=events)
         self.assertIn("Skipping rule 'Once Rule'", buf3.getvalue())
+
+    def _approved_rule(self):
+        ctx = engine_hooks.hooks_bp.get_context("default")
+        ctx.db.insert_or_replace("hooks_rules", {
+            "id": "rule_run", "name": "Run Rule", "trigger_type": "repo_update", "trigger_target": "ALL",
+            "command": "echo hi", "enabled": 1, "created_at": "2026-12-22T00:00:00",
+        })
+        ctx.db.commit()
+        with execution_frame(origin="ui"):
+            engine_hooks._mark_hook_approved(ctx, "rule_run", "echo hi")
+        return ctx
+
+    def _submitted(self, events, dirty_repos=("alpha",), **buckets):
+        submitted = []
+        with patch.object(JobManager, "submit", lambda _self, name, **kw: submitted.append((name, kw.get("rule_id")))), \
+                patch.object(JobManager, "is_in_flight", lambda *_a, **_k: False):
+            engine_hooks.process_vfs_triggers(dirty_repos=list(dirty_repos), workspace_id="default", events=events, **buckets)
+        return submitted
+
+    def test_an_approved_hook_runs_after_a_persons_write(self):
+        self._approved_rule()
+        self.assertEqual(self._submitted([{"filepath": "vfs://alpha/a.py", "operation": "save", "writer": "human"}]),
+                         [("execute_rule_task", "rule_run")])
+
+    def test_an_approved_hook_does_not_run_after_a_machines_write(self):
+        """Write rules §4 (round 4): hooks are tier-2 writers, and until P18's staging only a person starts one. An agent's
+        or routine's write (or one whose writer is unknown) starts no hook, even an approved one."""
+        self._approved_rule()
+        for writer in ("machine", "system", None):
+            self.assertEqual(self._submitted([{"filepath": "vfs://alpha/a.py", "operation": "save", "writer": writer}]), [])
+
+    def test_a_machines_write_to_another_repo_does_not_widen_a_persons_trigger(self):
+        ctx = self._approved_rule()
+        ctx.db.execute("UPDATE hooks_rules SET trigger_target = 'beta' WHERE id = 'rule_run'")
+        ctx.db.commit()
+        events = [{"filepath": "vfs://alpha/a.py", "operation": "save", "writer": "human"},
+                  {"filepath": "vfs://beta/b.py", "operation": "save", "writer": "machine"}]
+        self.assertEqual(self._submitted(events, dirty_repos=("alpha", "beta")), [])
+
+    def test_a_machines_write_in_the_same_repo_does_not_start_a_bucket_rule(self):
+        """The r4 check (Fable): a mixed drain, a person's write in alpha's docs and a machine's in alpha's src, must not
+        start a rule on alpha::src. Topology names the buckets of a person's writes (person_buckets)."""
+        ctx = self._approved_rule()
+        ctx.db.execute("UPDATE hooks_rules SET trigger_type = 'repo_bucket_update', trigger_target = 'alpha::src' WHERE id = 'rule_run'")
+        ctx.db.commit()
+        events = [{"filepath": "vfs://alpha/docs/a.md", "operation": "save", "writer": "human"},
+                  {"filepath": "vfs://alpha/src/x.py", "operation": "save", "writer": "machine"}]
+        self.assertEqual(self._submitted(events, dirty_buckets=["alpha::docs", "alpha::src"], person_buckets=["alpha::docs"]), [])
+        self.assertEqual(self._submitted(events, dirty_buckets=["alpha::docs", "alpha::src"], person_buckets=["alpha::src"]),
+                         [("execute_rule_task", "rule_run")])
 
     def test_hydrating_unapproved_rule_from_rules_json_never_attests_or_enables(self):
         """A workspace with no hook approvals and a rules.json holding an enabled rule leaves it unattested and disabled after hooks.list, both with origin 'ui' and with no frame."""

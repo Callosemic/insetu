@@ -16,8 +16,6 @@ from insetu.core.utils_core import (
     parse_frontmatter,
     typeddict_to_openapi,
 )
-from insetu.core.agent.orchestrator import execute_declarative_routine
-from insetu.core.agent.routine_loader import list_available_routines
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
 from insetu.core.prompts.prompt_uri import resolve_prompt_uri
 from insetu.core.topology.engine_topology import resolve_repo_code_index_uri
@@ -104,40 +102,8 @@ def _build_mcp_tools_list(ctx) -> List[Dict[str, Any]]:
             "inputSchema": input_schema,
         })
 
-    # Expose declarative routines with mcp_expose: true as routine.<id> MCP tools
-    try:
-        for r in list_available_routines(ctx):
-            if not isinstance(r, dict) or not r.get("id"):
-                continue
-            if not r.get("mcp_expose", False):
-                continue
-            props: Dict[str, Any] = {
-                "user_message": {"type": "string", "description": "Primary instruction or prompt for the routine."}
-            }
-            req_vars: List[str] = []
-            for v in (r.get("variables") or []):
-                v_name = v.get("name")
-                if not v_name:
-                    continue
-                props[v_name] = {
-                    "type": "string",
-                    "description": v.get("description") or f"Template variable '{v_name}'",
-                }
-                if v.get("default") is not None:
-                    props[v_name]["default"] = v["default"]
-                elif v.get("required"):
-                    req_vars.append(v_name)
-            tools.append({
-                "name": f"routine.{r['id']}",
-                "description": r.get("description") or f"Declarative DAG routine '{r.get('title') or r['id']}'",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": props,
-                    "required": req_vars,
-                },
-            })
-    except Exception:
-        pass
+    # No routine is offered (the owner's call 12-18 20:50): until a use case for MCP running routines decides how its
+    # caller gets a session, MCP lists none and a call to one is an unknown tool.
     return tools
 
 
@@ -273,36 +239,6 @@ def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str
         if method == "tools/call":
             raw_name = str(params.get("name") or "").strip()
             tool_args = dict(params.get("arguments") or {})
-            if raw_name.startswith(("routine.", "routine__")):
-                r_id = raw_name.split(".", 1)[1] if "." in raw_name else raw_name.split("__", 1)[1]
-                if not any(r.get("id") == r_id and r.get("mcp_expose", False) for r in list_available_routines(ctx)):
-                    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {raw_name}"}}
-                try:
-                    user_msg = str(tool_args.pop("user_message", "") or tool_args.pop("prompt", "") or "")
-                    r_out = execute_declarative_routine(
-                        ctx,
-                        session_id="mcp_session",
-                        user_prompt=user_msg,
-                        routine_id=r_id,
-                        inputs=tool_args,
-                    )
-                    return {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{"type": "text", "text": json.dumps({k: v for k, v in r_out.items() if k != "envelope"}, indent=2, default=str)}],
-                            "isError": False,
-                        },
-                    }
-                except Exception as r_err:
-                    return {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{"type": "text", "text": str(r_err)}],
-                            "isError": True,
-                        },
-                    }
             capabilities = get_registered_capabilities()
             cap_id = _resolve_capability_id(raw_name, capabilities)
             if cap_id and not is_machine_callable(cap_id):

@@ -250,7 +250,7 @@ insetu service uninstall
 insetu create-extension <extension_name>
 ```
 
-This creates `.insetu/extensions/<name>/` in your workspace, outside the installed package, with a Python engine (`engine_<name>.py`), a Lit Web Component (`ext_<name>.js`) and a vendor manifest (`vendor.json`). You or an agent can edit it in insetu, but insetu runs it only after you approve its exact files: restart, choose **Review Files** in the banner, then **Approve & Restart**, and enable it for the workspace in Settings. Any later edit needs a new approval. Add `--bundled` to scaffold into the package's own `insetu/extensions/` instead, when working on insetu from a source checkout.
+This creates `.insetu/extensions/<name>/` in your workspace, outside the installed package, with a Python engine (`engine_<name>.py`), a Lit Web Component (`ext_<name>.js`) and a vendor manifest (`vendor.json`). You can edit it in insetu (an agent's edits there wait for your confirmation), and insetu runs it only after you approve its exact files: restart, choose **Review Files** in the banner, then **Approve & Restart**, and enable it for the workspace in Settings. Any later edit needs a new approval. Add `--bundled` to scaffold into the package's own `insetu/extensions/` instead, when working on insetu from a source checkout.
 
 ### Connect an MCP client (`mcp`)
 

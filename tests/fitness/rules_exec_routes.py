@@ -99,7 +99,6 @@ EXEC_ROUTE_REVIEWED: Dict[str, str] = {
     "insetu/extensions/git/engine_git.py::sweep/status": _GIT_INIT_20,
     "insetu/extensions/git/engine_git.py::compile_diffs": "Read only: git diff; routines use it.",
     "insetu/extensions/git/engine_git.py::status": "Read only: git status.",
-    "insetu/extensions/git/engine_git.py::resolve_state": "Read only: git state.",
     "insetu/extensions/git/engine_git.py::fetch_preview": "git fetch: updates remote-tracking refs only, never the working tree or a branch.",
     "insetu/extensions/preview/engine_preview.py::start": "Runs only a preview command a person approved.",
     "insetu/extensions/preview/engine_preview.py::close_lan": "Stops a LAN lease; narrows exposure.",

@@ -781,7 +781,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
     ctx = topology_bp.get_context(workspace_id)
     conn = ctx.db
     where = "" if writer_class is None else " WHERE origin_class = ? OR (? = 'machine' AND COALESCE(origin_class, '') = '')"
-    events = conn.execute(f"SELECT id, filepath, mutation_type FROM topology_event_buffer{where} ORDER BY timestamp ASC",
+    events = conn.execute(f"SELECT id, filepath, mutation_type, origin_class FROM topology_event_buffer{where} ORDER BY timestamp ASC",
                           () if writer_class is None else (writer_class, writer_class)).fetchall()
     if not events:
         return []
@@ -800,14 +800,13 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
     ctx_events = []
     # Safely expand directories without iterating over a mutating list
     for e in events:
-        raw_fp = e["filepath"]
-        op = e["mutation_type"]
+        raw_fp, op, writer = e["filepath"], e["mutation_type"], e["origin_class"] or "machine"  # writer: hooks' trigger
 
         uri = InSetuURI(raw_fp)
         if uri.scheme in ("ctx", "ws"):
             if uri.scheme == "ctx" and uri.volume in _IGNORED_CTX_VOLUMES:
                 continue
-            ctx_events.append({"filepath": str(uri), "mutation_type": op})
+            ctx_events.append({"filepath": str(uri), "mutation_type": op, "writer": writer})
             continue
         naive_repo, naive_rel = uri.repo, uri.path
         clean_fp = f"{naive_repo}/{naive_rel}".strip('/')
@@ -838,9 +837,9 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
                 for vfs_fp in ctx.vfs.walk(logical_target):
                     walk_rel = InSetuURI(vfs_fp).path
                     if is_file_tracked_by_sieve(walk_rel, repo_cfg, ctx.config, repo_dir=repo_dir):
-                        final_events.append({"filepath": vfs_fp, "mutation_type": "save"})
+                        final_events.append({"filepath": vfs_fp, "mutation_type": "save", "writer": writer})
         else:
-            final_events.append({"filepath": raw_fp, "mutation_type": op})
+            final_events.append({"filepath": raw_fp, "mutation_type": op, "writer": writer})
 
     # Batch one `git check-ignore` per repo so a write storm (pip writing *.egg-info, a build
     # dropping dist/) cannot slip ignored files into the ledger that the full scan would skip.
@@ -861,9 +860,10 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
         r_dir: _git_ignored_paths(get_repo_path(r_dir, workspace_id), rels, target_repos_map.get(r_dir), live_cfg)
         for r_dir, rels in ignore_candidates.items()
     }
-    rule_changed_repos = set()
+    rule_changed_repos, person_buckets = set(), set()  # person_buckets: a person's writes' buckets (hooks, round 4)
 
     for e in final_events:
+        mark_bucket = lambda b, person=(e.get("writer") == "human"): (dirty_buckets.add(b), person and person_buckets.add(b))
         raw_fp = e["filepath"]
 
         uri = InSetuURI(raw_fp)
@@ -900,7 +900,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
             conn.executemany("DELETE FROM topology_ledger WHERE filepath = ?", [(r["filepath"],) for r in affected])
 
             for row in affected:
-                dirty_buckets.add(f"{repo_dir}::{row['bucket_id']}")
+                mark_bucket(f"{repo_dir}::{row['bucket_id']}")
         else:
             repo_cfg = target_repos_map.get(repo_dir)
             rel_to_repo = rel_path
@@ -912,7 +912,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
                     conn.execute("DELETE FROM topology_ledger WHERE filepath = ?", (filepath,))
                     dirty_repos.add(repo_dir)
                     for row in affected:
-                        dirty_buckets.add(f"{repo_dir}::{row['bucket_id']}")
+                        mark_bucket(f"{repo_dir}::{row['bucket_id']}")
                 continue
             if rel_to_repo in git_ignored.get(repo_dir, ()):
                 # Ignored by git: never ledger it, and evict a row an older build may have added.
@@ -921,7 +921,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
                     conn.execute("DELETE FROM topology_ledger WHERE filepath = ?", (filepath,))
                     dirty_repos.add(repo_dir)
                     for row in affected:
-                        dirty_buckets.add(f"{repo_dir}::{row['bucket_id']}")
+                        mark_bucket(f"{repo_dir}::{row['bucket_id']}")
                 continue
 
             sub_buckets = repo_cfg.get("sub_buckets", []) if repo_cfg else []
@@ -948,7 +948,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
                     (filepath, repo_dir, bucket_id, mutation_ts)
                 )
                 dirty_repos.add(repo_dir)
-                dirty_buckets.add(f"{repo_dir}::{bucket_id}")
+                mark_bucket(f"{repo_dir}::{bucket_id}")
     # If .gitignore or .git/info/exclude changed in any repo, reconcile existing ledger rows against the updated rules
     for r_dir in rule_changed_repos:
         r_cfg = target_repos_map.get(r_dir)
@@ -983,7 +983,7 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
         'topology_resolved',
         workspace_id=workspace_id,
         dirty_repos=list(dirty_repos),
-        dirty_buckets=list(dirty_buckets),
+        dirty_buckets=list(dirty_buckets), person_buckets=sorted(person_buckets),
         events=final_events,
         ctx_events=ctx_events,
     )

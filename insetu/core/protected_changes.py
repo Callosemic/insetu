@@ -21,8 +21,12 @@ deleted through this flow.
 A person's own save from the Files editor (origin 'ui') is not held: it is written at once, behind the same smoke
 test and last-good copy. Saves from anywhere else, including MCP calls to the same route, are held.
 
+The prompt and routine folders (ctx://prompts, ctx://routines, INSETU_PROTECTED_VOLUMES) are protected volumes: akasa
+sends only a machine's or the upkeep's write there to this handler, so a person's writes never reach it.
+
 Every step is a line in the protected-change audit log (insetu/core/protected_audit.py).
 """
+import functools
 import hashlib
 import json
 import logging
@@ -44,8 +48,12 @@ from insetu.core.sdk import (
     VFSTransaction,
     execute_binary,
     execute_confirmed_protected_write,
+    get_all_workspace_ids,
     get_current_origin,
+    get_tenant_control_dir,
+    get_workspace_physics,
     load_json_config,
+    register_protected_folders,
     VFSWriteError,
     resolve_physical_path,
     set_protected_write_handler,
@@ -83,6 +91,64 @@ _LOCK = threading.RLock()
 def install() -> None:
     """Makes this module the kernel's policy for protected writes. Called once at boot."""
     set_protected_write_handler(handle_protected_write)
+
+
+_PACKAGE_ROOT = Path(__file__).resolve().parents[1]  # the insetu package: its modules' built-in templates
+
+
+@functools.lru_cache(maxsize=1)
+def _package_modules() -> Tuple[Path, ...]:
+    """The package's module folders (core and extensions), read once: the installed package doesn't change while it
+    runs."""
+    roots = (_PACKAGE_ROOT / "core", _PACKAGE_ROOT / "extensions")
+    return tuple(sorted(p for root in roots if root.is_dir() for p in root.iterdir() if p.is_dir()))
+
+
+def configuration_folders(workspace_id: str) -> List[str]:
+    """The folders whose files a machine only proposes, besides the two protected volumes (ctx://prompts,
+    ctx://routines), for every workspace, not only the one writing (a machine in one workspace could write another's):
+    each workspace's two volume folders, its own extensions folder whole (its code is loaded, and the loader reads any
+    module's prompts and routines there; the owner's call 12-22), the legacy folders a mount migrates into the volumes
+    or the routine loader still reads, each package module's built-in templates whether or not they exist yet, and the
+    global user templates. A machine's write to any of them goes to this module's handler, like one to the volumes.
+    akasa reads this at most once a second per workspace."""
+    folders: List[str] = []
+    for wid in dict.fromkeys([workspace_id or "default", *_workspace_ids()]):
+        try:
+            folders += _workspace_folders(wid)
+        except Exception:  # a workspace removed meanwhile: the writing workspace's own is never skipped
+            if wid == (workspace_id or "default"):
+                raise
+    default = Path(get_tenant_control_dir("default"))
+    folders += [(default / "data" / "prompts" / ".templates").as_posix(), (default / "data" / "routines" / ".templates").as_posix()]
+    return list(dict.fromkeys(folders))
+
+
+def _workspace_ids() -> List[str]:
+    try:
+        return list(get_all_workspace_ids())
+    except Exception:
+        return []
+
+
+def _workspace_folders(workspace_id: str) -> List[str]:
+    control = Path(get_tenant_control_dir(workspace_id))
+    # The workspace's own extensions folder, whole (the owner's call 12-22): its code is loaded, and the loader reads
+    # any module's prompts and routines there when the package lacks them. Both spellings the loader can use.
+    local = [control / "extensions"]
+    try:
+        local.append(Path(get_workspace_physics(workspace_id)[1]) / ".insetu" / "extensions")
+    except Exception:
+        pass
+    # Where each workspace keeps the two volumes (ctx://prompts, ctx://routines): a write from another workspace isn't
+    # "in" them. Named by the control folder's layout, not resolved: resolving mounts a workspace and makes its folders.
+    volumes = [control / "data" / "prompts", control / "data" / "agent"]
+    folders = [*volumes, *dict.fromkeys(local), control / "prompts", control / "ext" / "prompts" / "data", control / "routines",
+               control / "data" / "agent" / "routines", *(mod / sub for mod in _package_modules() for sub in ("prompts", "routines"))]
+    return [f.as_posix() for f in folders]
+
+
+register_protected_folders(configuration_folders)
 
 
 def pending_dir() -> Path:
@@ -210,6 +276,14 @@ def _read_text(workspace_id: str, filepath: str, is_absolute: bool) -> Optional[
         return VFSTransaction(workspace_id).read(filepath, is_absolute_artifact=is_absolute)
     except ValueError:
         return None
+
+
+def _is_folder(workspace_id: str, filepath: str, is_absolute: bool) -> bool:
+    try:
+        physical = resolve_physical_path(filepath, workspace_id, is_absolute_artifact=is_absolute)
+        return bool(physical) and Path(physical).is_dir()
+    except (ValueError, OSError):
+        return False
 
 
 def _notify() -> None:
@@ -347,6 +421,8 @@ def propose(
     """Stages a change to a protected file (content None deletes it) and returns the answer the writer gets."""
     current = _read_text(workspace_id, filepath, is_absolute)
     if content is None and current is None:
+        if _is_folder(workspace_id, filepath, is_absolute):  # it holds configuration (the r4 recheck)
+            return _refusal(f"'{filepath}' is a folder that holds prompts, routines or extension code: only a person deletes or moves it.", 403)
         return _refusal(f"'{filepath}' does not exist.", 404)
     if content is not None and content == current:
         return {"status": "accepted", "protected": True, "message": f"'{filepath}' is unchanged."}, 202

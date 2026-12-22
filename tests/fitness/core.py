@@ -23,7 +23,21 @@ FRONTEND_DIR = BACKEND_DIR / "static" / "js"
 AKASA_MEMBRANE_WHITELIST = (
     "insetu/core/sdk/__init__.py",
 )
-VFS_WRITE_WHITELIST = ["routes_fs.py", "engine_fs.py", "fallback_bridge.py", "utils_core.py", "engine_format.py", "engine_git.py", "engine_gather.py", "cli.py", "cli_commands.py", "workers.py", "engine_tracker.py", "engine_research.py", "vfs.py", "app.py", "auth.py", "engine_update.py", "engine_publish.py", "engine_cronic.py", "__init__.py", "legacy.py", "engine_notes.py", "engine_editor.py", "db.py", "extension.py"]
+# DIRECT_WRITE_BAN (write rules model §4, round 4): code in inSetu's own process writes through the VFS, without
+# exception, except these declared writers, each with why. Keyed by path from the project root; the list may only
+# shrink: an entry whose file no longer writes directly is reported (DIRECT_WRITER_STALE) so it comes off.
+DECLARED_DIRECT_WRITERS = {
+    "insetu/cli.py": "The CLI: sets up the control folder before any kernel exists.",
+    "insetu/core/system/cli_commands.py": "The CLI's commands: init, service files, scaffolds; a person runs them.",
+    "insetu/fallback_bridge.py": "The lifeboat: works when inSetu itself is broken.",
+    "insetu/app.py": "The fire drill's .panic_lock, a control store in the control folder (12-22), part of the lifeboat's path.",
+    "insetu/core/system/legacy.py": "The control folder's legacy migration at boot: runs while an old .insetu/ext/ remains ('no legacy before 1.0').",
+    "insetu/core/attestations.py": "The install's sealing key under ~/.insetu, owner-only and created exclusively; a control store, never in a workspace.",
+    "insetu/extensions/publish/engine_publish.py": "Writes only its scratch folder and the control cache's publish output.",
+    "insetu/extensions/update/engine_update.py": "Removes a repository's dist/ before a build; its routes are a person's (risk exec).",
+    "insetu/core/cartographer/index_claim.py": "The index claim file in a repository's .git: inSetu's own bookkeeping, never a tracked file.",
+    "insetu/core/llm/llm_catalog.py": "The headless catalog export for CI: writes the path its caller names, outside any workspace.",
+}
 SQLITE_WHITELIST = ["db.py", "workers.py", "__init__.py"]
 SUBPROCESS_WHITELIST = ["engine_git.py", "engine_format.py", "cartographer.py", "cli.py", "cli_commands.py", "engine_bridge.py", "utils_core.py", "engine_term.py", "engine_hooks.py", "engine_topology.py", "engine_remote.py", "engine_update.py", "engine_publish.py", "engine_cronic.py", "engine_preview.py", "process.py"]
 EXECUTE_BINARY_WHITELIST = ["utils_core.py", "cli.py", "cli_commands.py", "engine_remote.py", "engine_preview.py", "fallback_bridge.py", "process.py"]

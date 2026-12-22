@@ -268,8 +268,7 @@ def test_approve_hidden_from_mcp():
     assert spec is not None
     assert spec.get("mcp_expose") is False
     ctx = type("Ctx", (), {"workspace_id": "default"})()
-    with patch.object(engine_mcp, "list_available_routines", return_value=[]):
-        names = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
+    names = {t["name"] for t in engine_mcp._build_mcp_tools_list(ctx)}
     assert "testing.approve" not in names
     assert "testing.run" not in names
 

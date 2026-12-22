@@ -128,7 +128,7 @@ These are fully built and compliant extensions currently operating within the sy
     * UI Hooks: Primary Edit Sub-navigation Tab injection.
 ### K. Automation Hooks (`engine_hooks.py`)
 * **Status:** Active Extension (SDK V2 with Host Cryptographic Gating, Flask Transport Decoupling, Typed Workers & Sub-Navigation Menu Consolidation).
-* **Role:** IFTTT-style local command automation triggered by VFS events.
+* **Role:** IFTTT-style local command automation triggered by VFS events. Only a person's write starts a hook (each topology event names its writer's class); an agent's, a routine's or the upkeep's write starts none until P18's staging (write rules §4, round 4).
 * **Dependencies (`__depends__`):** `None`
 * **Data Containment:** `{ARTIFACTS_BASE}/hooks.db` (`hooks_rules` table), `workers.db` execution logs, and cryptographic command approval signatures in `.insetu/attestations.json`.
 * **Injection Surfaces:**

@@ -607,6 +607,7 @@ export class InSetuExtBridge extends InSetuElement {
                     </sutram-surface>
                 ` : ''}
 
+                ${t.message && safePatches.length > 0 && (t.status === 'failed' || t.status === 'not_confirmed' || t.held_for_review) ? html`<sutram-surface variant="panel" padding="md"><sutram-label intent=${t.status === 'failed' ? 'danger' : 'warning'} ?multiline=${true} .text=${t.message}></sutram-label></sutram-surface>` : ''}
                 <sutram-stack direction="col" gap="md">
                     ${(() => {
                         if (safePatches.length === 0) {

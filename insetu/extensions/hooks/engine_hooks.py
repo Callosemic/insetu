@@ -8,7 +8,7 @@ import uuid
 import datetime
 from pathlib import Path
 from typing import TypedDict, Optional
-from insetu.core.sdk import ExtensionContext, InSetuExtension, child_env
+from insetu.core.sdk import ExtensionContext, InSetuExtension, InSetuURI, child_env
 import insetu.core.attestations as _attestations
 
 from insetu.core.topology.engine_topology import resolve_file_bucket
@@ -90,6 +90,13 @@ def _background_execute_rule(
     except Exception as e:
         print(f"❌ [HOOKS WORKER] Execution Error: {str(e)}")
         raise RuntimeError(f"Execution Error: {str(e)}")
+def _in_repo(filepath, repo_dir: str) -> bool:
+    """Whether a written file lies in a repository (as the topology names it: '<repo>/<path>')."""
+    uri = InSetuURI(str(filepath or ""))
+    clean = f"{uri.repo}/{uri.path}".strip("/")
+    return clean == repo_dir or clean.startswith(repo_dir + "/")
+
+
 @hooks_bp.on('topology_resolved', priority=100)
 def process_vfs_triggers(dirty_repos=None, dirty_buckets=None, workspace_id=None, events=None, **kwargs):
     """Event Bus Hook: Evaluates active automation rules based on resolved topology boundaries."""
@@ -99,6 +106,13 @@ def process_vfs_triggers(dirty_repos=None, dirty_buckets=None, workspace_id=None
     # (e.g. CODE_INDEX.md cartography, or contexts/ payload generation)
     if not any(not e.get("ignore_ledger") for e in events):
         return
+    # Hooks are tier-2 writers: until P18's staging only a person's write starts one (write rules §4, round 4). An
+    # agent's, a routine's, the upkeep's or an unknown writer's write starts none, and widens no person's trigger.
+    persons = [e for e in events if e.get("writer") == "human" and not e.get("ignore_ledger")]
+    if not persons:
+        return
+    dirty_repos = [r for r in dirty_repos or [] if any(_in_repo(e.get("filepath"), r) for e in persons)]
+    dirty_buckets = [b for b in dirty_buckets or [] if b in set(kwargs.get("person_buckets") or ())]
     ctx = hooks_bp.get_context(workspace_id)
 
     # Fetch enabled rules for this workspace

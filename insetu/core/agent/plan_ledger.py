@@ -625,6 +625,17 @@ def execute_bridge_sync_and_test_gate(
                 set_node_state_fn(nid, node_state)
             return final_response_text, last_transaction_id
 
+        if isinstance(bridge_res, dict) and bridge_res.get("status") == "not_confirmed":
+            # Sent, but akasa didn't confirm the writes in time: they may still land. Never a failed verification, and
+            # never sent again here (the owner's call 12-22); the person checks the files before anything is resent.
+            err_msg = str(bridge_res.get("message") or "Not confirmed: the writes may still land.")
+            if not is_validate_only:
+                final_response_text = (final_response_text or patch_text) + f"\n\n⚠️ **{err_msg}**"
+            with context_lock:
+                set_node_state_fn(nid, {"status": "not_confirmed", "can_commit": False, "failed_cells": [],
+                                        "error": err_msg, "bridge_telemetry": bridge_res})
+            break
+
         failed_cells_list = []
         for p in (bridge_res.get("patches", []) if isinstance(bridge_res, dict) else []):
             if p.get("status") not in ("resolved", "auto_skipped"):
@@ -650,3 +661,9 @@ def execute_bridge_sync_and_test_gate(
             })
         break
     return final_response_text, last_transaction_id
+
+
+def not_confirmed_in(sub_res: Dict[str, Any]) -> bool:
+    """A sub-routine whose writes akasa didn't confirm: its parent's node says so, so nothing after it runs."""
+    nodes = getattr(sub_res.get("envelope"), "nodes", None) or {}
+    return any(isinstance(ns, dict) and ns.get("status") == "not_confirmed" for ns in nodes.values())

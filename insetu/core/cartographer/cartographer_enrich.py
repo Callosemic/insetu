@@ -115,8 +115,7 @@ def execute_cartographer_enrich(
         if not r_dir:
             continue
         if (ctx.workspace_id or "default", r_dir) not in sig_cache:
-            map_repositories_fn(ctx.workspace_id, silent=True, target_repos=[r_dir])
-            ctx.sync_vfs_barrier()
+            map_repositories_fn(ctx.workspace_id, silent=True, target_repos=[r_dir])  # waits for its own index write
 
         logical_index_path = resolve_repo_code_index_uri(ctx, r_dir, r_cfg)
         index_text = ctx.vfs.read(logical_index_path) or ""
@@ -221,8 +220,7 @@ def execute_cartographer_enrich(
             sig_cache.pop((ctx.workspace_id or "default", r_dir), None)
             map_repositories_fn(ctx.workspace_id, target_repos=[r_dir], extra_comments={r_dir: generated})
 
-    ctx.sync_vfs_barrier()
-    enriched_total = sum(totals.values())
+    enriched_total = sum(totals.values())  # each map waited for its own index write: no whole-queue wait here
     return {
         "message": f"Described {totals['described']}, kept {totals['kept']} and revised {totals['revised']} symbol description(s).",
         "artifact": {"enriched_count": enriched_total, **totals},
