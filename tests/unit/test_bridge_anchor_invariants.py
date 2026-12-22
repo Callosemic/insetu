@@ -7,6 +7,7 @@ from pathlib import Path
 
 import akasa
 import akasa.utils as akasa_utils
+from akasa.vfs import mount_volume
 from akasa.context import execution_frame
 from unittest.mock import patch
 from insetu.core.bridge.bridge_fuzzy import (
@@ -21,6 +22,20 @@ from insetu.core.bridge.bridge_vfs import (
     clear_bridge_eval_cache,
     process_sync_transaction,
 )
+from contextlib import ExitStack, contextmanager
+from unittest.mock import MagicMock
+from insetu.core.bridge import bridge_apply, bridge_resolve, bridge_syntax
+
+
+@contextmanager
+def _spy_on_bridge(name, real):
+    """One spy on `name` in every bridge stage module that calls it (the transaction's stages since the bridge cut)."""
+    spy = MagicMock(wraps=real)
+    with ExitStack() as stack:
+        for module in (bridge_apply, bridge_resolve, bridge_syntax):
+            if hasattr(module, name):
+                stack.enter_context(patch.object(module, name, spy))
+        yield spy
 
 
 class TestBridgeAnchorInvariants(unittest.TestCase):
@@ -44,6 +59,10 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
         (self.control_dir / "config.json").write_text(
             json.dumps({"workspace_root": self.root_path.as_posix(), "extensions": ["config"]}), encoding="utf-8"
         )
+        # The bridge resolves every path to akasa's file identity, so the repository these patches name is mounted
+        # (its files are served by the dummy VFS): a path in no mounted volume is refused.
+        (self.root_path / "repo").mkdir(exist_ok=True)
+        mount_volume("default", "vfs", "repo", (self.root_path / "repo").as_posix())
 
     def tearDown(self):
         akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")
@@ -523,8 +542,7 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
         ]
         chunk_b_v1 = "<<<<<<< FILE: vfs://repo/file_b.py\n<<<<<<< ID: cell_b_1\n<<<<<<< SEARCH\ndef fn_b():\n    return 100\n=======\ndef fn_b():\n    return 200\n>>>>>>> REPLACE"
 
-        from insetu.core.bridge import bridge_vfs as _bvfs
-        with patch.object(_bvfs, "validate_buffer_syntax", wraps=_bvfs.validate_buffer_syntax) as spy_syntax:
+        with _spy_on_bridge("validate_buffer_syntax", bridge_syntax.validate_buffer_syntax) as spy_syntax:
             tel_1 = process_sync_transaction(
                 vfs,
                 workspace_id="default",
@@ -568,7 +586,7 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
             "<<<<<<< FILE: vfs://repo/file_a.py\n<<<<<<< ID: cell_a_4\n"
             "<<<<<<< SEARCH\ndef fn_a_4():\n    return 4\n=======\ndef fn_a_4():\n    return 444\n>>>>>>> REPLACE"
         )
-        with patch.object(_bvfs, "apply_block_in_memory", wraps=_bvfs.apply_block_in_memory) as spy_apply:
+        with _spy_on_bridge("apply_block_in_memory", apply_block_in_memory) as spy_apply:
             tel_3 = process_sync_transaction(
                 vfs,
                 workspace_id="default",
@@ -591,7 +609,7 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
         # 4. Pointer-change invalidation: remapping the pointer to a different target file forces fresh signature evaluation
         vfs.files["vfs://repo/file_a_copy.py"] = file_a
         # A selected_uri is a person's choice of file (only a person may make it), so this step runs as one.
-        with patch.object(_bvfs, "apply_block_in_memory", wraps=_bvfs.apply_block_in_memory) as spy_apply_remap, execution_frame(workspace_id="default", origin="ui"):
+        with _spy_on_bridge("apply_block_in_memory", apply_block_in_memory) as spy_apply_remap, execution_frame(workspace_id="default", origin="ui"):
             tel_4 = process_sync_transaction(
                 vfs,
                 workspace_id="default",
@@ -646,7 +664,7 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
             "<<<<<<< SEARCH\ndef fn_13_4():\n    return 4\n"
             "=======\ndef fn_13_4():\n    return 9999\n>>>>>>> REPLACE"
         )
-        with patch.object(_bvfs, "apply_block_in_memory", wraps=_bvfs.apply_block_in_memory) as spy_apply_70:
+        with _spy_on_bridge("apply_block_in_memory", apply_block_in_memory) as spy_apply_70:
             t0 = _time.perf_counter()
             tel_70_pass2 = process_sync_transaction(
                 vfs_70,

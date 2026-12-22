@@ -55,7 +55,7 @@ from akasa.auth import (
     decrypt_secret,
     rotate_master_key,
 )
-from akasa.process import execute_binary
+from akasa.process import JobCancelledError, execute_binary
 from akasa.auth.peer import (
     PeerInfo,
     classify_peer,
@@ -147,9 +147,9 @@ from akasa.vfs import (
     lookup_vfs_ancestor,
     three_way_merge_text,
     has_pending_vfs_write,
-    VFSWriteError,
+    VFSWriteError, file_identity, path_identity, FileIdentity, UnresolvablePath, execute_vfs_batch, VFSBatchRefused,
 )
-from akasa.process import JobCancelledError
+from akasa.leases import acquire_lease, carry_lease, current_leases, lease_info, lease_is_live, release_lease, renew_lease, sweep_leases
 from akasa.state import require_config_write_permission  # session_writes chains its rule after this gate
 from akasa.workers import ChainStepSchema, ChainStepArtifact, cancel_immediate_job, resolve_dag_chain, run_parallel
 from akasa.workers.scratch import create_scratch_dir, open_job_output, read_file_range, register_ephemeral_artifact, remove_scratch_dir, write_scratch_files
@@ -433,13 +433,14 @@ class InSetuContext(_BaseExtensionContext):
     def save_manifest(self, manifest_data: Dict[str, Any], is_full_compile: bool = False) -> None:
         """Writes updates to the centralized context manifest."""
         self.emit('save_manifest', manifest_data=manifest_data, is_full_compile=is_full_compile)
-    def resolve_path(self, filepath: str, is_absolute_artifact: bool = False, must_exist: bool = False, allow_heal: bool = False) -> Optional[str]:
-        if not filepath:
-            return None
-        uri = _utils_core.InSetuURI(filepath)
-        if must_exist:
-            return uri.resolve_if_exists(self.workspace_id, allow_heal=allow_heal)
-        return uri.resolve(self.workspace_id, is_absolute_artifact=is_absolute_artifact)
+    def resolve_path(self, filepath: str, *, real_path: bool = False, must_exist: bool = False, allow_heal: bool = False) -> Optional[str]:
+        """akasa's rule (ExtensionContext.resolve_path): a canonical URI, or with real_path=True a real absolute path;
+        None for anything else (a bare or relative path, an empty scheme): nothing is guessed. must_exist: None unless
+        the file is on disk; allow_heal: a ctx://contexts or ctx://diffs URI may name its first chunk."""
+        resolved = super().resolve_path(filepath, real_path=real_path) if filepath else None
+        if not must_exist or (resolved and os.path.exists(resolved)):
+            return resolved
+        return _utils_core.InSetuURI(filepath).resolve_if_exists(self.workspace_id, allow_heal=True) if allow_heal and "://" in str(filepath) else None
 
     def is_context_on_disk(self, base_uri: str, entry: Optional[Dict[str, Any]] = None) -> bool:
         """Verifies that all constituent chunk files for a context entry physically exist on disk in the same volume as base_uri."""

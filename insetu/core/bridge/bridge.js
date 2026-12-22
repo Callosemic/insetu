@@ -410,9 +410,7 @@ export class InSetuExtBridge extends InSetuElement {
             const gateCode = btn.dataset.gate || '*';
             const targetUri = btn.dataset.target || btn.dataset.old;
             BridgeStore.getState().setResolution(cellId, { approved_gate: gateCode, selected_uri: targetUri });
-            if (btn.dataset.old) {
-                BridgeStore.getState().setResolution(btn.dataset.old, { approved_gate: gateCode, selected_uri: targetUri });
-            }
+            if (btn.dataset.old) BridgeStore.getState().setResolution(btn.dataset.old, { approved_gate: gateCode, selected_uri: targetUri });
             // Always verify in dry-run mode on triage clicks so the user never triggers an accidental live commit
             this._getSyncAction(true)();
         } else if (action === 'update-path' || action === 'confirm-candidate') {
@@ -432,9 +430,10 @@ export class InSetuExtBridge extends InSetuElement {
                 const target = cells.find(c => c.file === oldPath || c.file.endsWith(oldPath) || oldPath.endsWith(c.file));
                 if (target && oldPath !== newPath) BridgeStore.getState().updateGroupFile(target.file, newPath);
             }
-            if (oldPath) {
-                BridgeStore.getState().setResolution(oldPath, { selected_uri: newPath, approved_gate: gateCode });
-            }
+            if (oldPath) BridgeStore.getState().setResolution(oldPath, { selected_uri: newPath, approved_gate: gateCode });
+            this._getSyncAction(true)();
+        } else if (action === 'use-moved-path') {  // the path rewritten where the patch wrote it: no choice is recorded (ADR 0113 §2)
+            BridgeStore.getState().useMovedPath(btn.dataset.cellId, btn.dataset.new);
             this._getSyncAction(true)();
         } else if (action === 'view-syntax-error') {
             const errText = btn.dataset.err || 'Syntax error detected.';
@@ -739,8 +738,8 @@ export class InSetuExtBridge extends InSetuElement {
                                                             ${p.candidates.map(c => html`
                                                                 <sutram-surface variant="inset" padding="xs">
                                                                     <sutram-stack direction="row" justify="between" align="center" gap="sm">
-                                                                        <code>${c.filepath}${c.score ? ` (Score: ${c.score})` : ''}</code>
-                                                                        <sutram-btn ?compact=${true} data-action="confirm-candidate" data-old="${p.original_file}" data-new="${c.filepath}" data-cell-id="${p.cell_id || ''}" intent="primary" icon="check" label="Use This File"></sutram-btn>
+                                                                        <code>${c.chain ? c.chain.join(' → ') : c.filepath}${c.score && !c.chain ? ` (Score: ${c.score})` : ''}</code>
+                                                                        <sutram-btn ?compact=${true} data-action="${BridgeStore.getState().candidateAction(c)}" data-old="${p.original_file}" data-new="${c.filepath}" data-cell-id="${p.cell_id || ''}" intent="primary" icon="check" label="Use This File"></sutram-btn>
                                                                     </sutram-stack>
                                                                 </sutram-surface>
                                                             `)}

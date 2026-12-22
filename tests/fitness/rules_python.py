@@ -57,7 +57,7 @@ SETTINGS_ACCESS_RATCHET: Dict[str, Tuple[int, str]] = {
     "insetu/core/cartographer/cartographer.py": (2, "Phase 3: map_repositories and _background_enrich reading target_repos."),
     "insetu/core/prompts/engine_prompts.py": (1, "Phase 3: prompt config mutation hook."),
 
-    "insetu/core/bridge/bridge_vfs.py": (1, "Phase 4: the control-plane filename write guard, until protected targets replace it."),
+    "insetu/core/bridge/bridge_check.py": (1, "Phase 4: the control-plane filename write guard, until protected targets replace it."),
     "insetu/core/mcp/engine_mcp.py": (1, "Phase 3: the MCP resource list iterating target_repos."),
     "insetu/core/remote/engine_remote.py": (1, "Phase 4: the legacy Tailscale settings migration in host.json."),
     # Extensions, removed in Phase 3
@@ -316,11 +316,10 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     # past the ceilings Gemini had just set. Each is owed back by a split (gemini_offline_bridge_followup.md).
     "insetu/core/fs/fs.js": 1529,  # Nov 19: ensureFreshContext drops cached text when a recompile starts
     "insetu/extensions/tracker/ext_tracker.js": 2932,
-    "insetu/core/topology/engine_topology.py": 2245,  # Dec 8 (was 2202): +11, the ledger keeps a file that is on disk whichever writer's job runs first, and one slew loop starts; +15, each resolve job drains only its own writers' rows, one resolve at a time per workspace; +17, the slew loop starts clean and runs each writer's events, in order, under its origin and baggage; Nov 9 (was 2170)
+    "insetu/core/topology/engine_topology.py": 2244,  # Dec 19 (was 2245): the lazy mount hook mounts only the volume a lookup missed (bridge cut); Dec 8 (was 2202): +11, the ledger keeps a file that is on disk whichever writer's job runs first, and one slew loop starts; +15, each resolve job drains only its own writers' rows, one resolve at a time per workspace; +17, the slew loop starts clean and runs each writer's events, in order, under its origin and baggage; Nov 9 (was 2170)
     "insetu/core/agent/agent.js": 985,  # Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
     "insetu/core/system/components/ui_system_settings.js": 1808,  # Dec 7 (was 1845): the settings action handler moved to ui_settings_actions.js; Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
-    "insetu/core/bridge/bridge_vfs.py": 1586,  # Dec 3 (was 1617)
 
     "insetu/core/utils_core.py": 1497,  # Dec 8 (was 1495): +1, the repeater secret writer checks write_secret before encrypting (which can create the key); +1, the repeater secret writer holds the vault lock; Nov 9 (was 1476): inside-out interpolation that never rescans values
     "insetu/extensions/tracker/engine_tracker.py": 1464,
@@ -341,7 +340,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer
     "sutram/sutram/js/app_shell.js": 1476,  # Dec 12 (was 1549): pin identity moved to projection_engine.js (ADR-0037 work). U3: single-row .col-header, .position-bar, _checkInlineTabsOverflow, refreshProjection, chipRows & canonical surface intents; 2.12.0: column band containers, the drawn divider, the fixed tab menu and tabs that keep their place; R1 reshoot: a tab open off screen moves to the column that asks
     "akasa/akasa/vfs.py": 935,  # Dec 16 (was 1150): the in-memory view (pending overlay, read cache) split into vfs_view.py; Dec 13 (was 1151): akasa 0.15.0 as released; Dec 12 (was 1157): write tickets (+), with the ticket record and the merge-base store split into vfs_tickets.py and vfs_ancestors.py (-); Dec 8 (was 1128): +29, the configuration gate on every vfs write (by path), baggage on queued writes, mutations emitted in order, a bulk write checked whole before staging; Dec 7 (was 1119): +9, queued writes carry their origin to their hooks; Nov 18 (was 1117): +2 lines in the 0.11 hardening; Nov 11: the three-way merge moved to akasa/merge.py
-    "akasa/akasa/extension.py": 985,  # Dec 8 (was 945): +1, a refusal raised inside a handler is 403 over HTTP; +4, each method keeps its own request schema; +12, a machine's write fields are refused rather than dropped on a read, and each method keeps its own path parameters; +23, the audience check fails closed (HEAD, unknown methods), audience declarations are validated, ctx.call runs the method it checked, and a machine's arguments go to the method it may call; Dec 7 (was 922): +23, per-method audience and the one machine-callable check (the security extension moved to akasa/security.py)
+    "akasa/akasa/extension.py": 995,  # Dec 19 (was 985): +10, akasa 0.16's ctx.resolve_path guesses nothing (real_path=, one entry point), shipped in the bridge cut's release train; Dec 8 (was 945): +1, a refusal raised inside a handler is 403 over HTTP; +4, each method keeps its own request schema; +12, a machine's write fields are refused rather than dropped on a read, and each method keeps its own path parameters; +23, the audience check fails closed (HEAD, unknown methods), audience declarations are validated, ctx.call runs the method it checked, and a machine's arguments go to the method it may call; Dec 7 (was 922): +23, per-method audience and the one machine-callable check (the security extension moved to akasa/security.py)
     "akasa/akasa/workers/__init__.py": 1222,  # Dec 8 (was 1216): +6, job arguments must be an object, public coalesces apart; Dec 7 (was 1200): +16, deferred jobs run as 'scheduled', coalescing keeps origin classes apart, chains keep their origin
     "sutram/sutram/js/offline.js": 1058,  # Nov 18 (was 1018): adapter routing and bounded shell sync; split the app-shell vault into its own module
 }
@@ -1220,8 +1219,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             allowed_external_ingress = (
                 "insetu/core/utils_core.py",
                 "insetu/core/bridge/parser.py",
-                "insetu/core/bridge/bridge_vfs.py",
-                "insetu/core/bridge/bridge_ast.py",
+                "insetu/core/bridge/bridge_parse.py",  # the bridge's edge (bridge cut): nothing past it turns loose input into a URI
                 "insetu/core/fs/engine_fs.py",
                 "insetu/core/cartographer/cartographer.py",
                 "insetu/core/mcp/engine_mcp.py",

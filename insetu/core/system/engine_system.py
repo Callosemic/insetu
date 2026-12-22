@@ -19,6 +19,8 @@ from insetu.core.sdk import (
     provision_workspace_schemas,
     slugify,
     start_thread,
+    execute_vfs_batch,
+    sync_vfs_barrier,
 )
 from insetu.core.directives import (
     DIRECTIVE_TIERS,
@@ -35,7 +37,6 @@ from insetu.core.utils_core import (
     get_daemon_cwd,
     get_system_index_path,
     sniff_tenant_id,
-    execute_vfs_delete,
     heal_manifest_entry_domain,
     sanitize_workspace_config,
     get_repeater_secret,
@@ -491,6 +492,9 @@ def api_create_workspace(ctx):
     except Exception as e:
         print(f"Workspace Create Error: {traceback.format_exc()}")
         return {"error": f"Server Error: {str(e)}"}, 500
+DELETE_LANDING_TIMEOUT_SECONDS = 30.0  # as long as the bridge waits for a batch to land
+
+
 class WorkspaceDeletePayload(TypedDict):
     id: str
 @system_bp.route('workspaces/delete', methods=['POST'], audience="human", request_schema=WorkspaceDeletePayload, docstring="[sync] Permanently deletes a workspace and its tracking metadata.")
@@ -509,12 +513,24 @@ def api_delete_workspace(ctx):
         if ws_id not in w_data.get("workspaces", {}):
             return {"error": "Target workspace not found."}, 404
         del w_data["workspaces"][ws_id]
-        hooks.emit('workspace_shutdown', workspace_id=ws_id)
         local_insetu_dir = Path(get_daemon_cwd()).joinpath(".insetu").as_posix()
         ws_dir = Path(local_insetu_dir).joinpath("workspaces", ws_id)
         if os.path.exists(ws_dir.as_posix()):
-            execute_vfs_delete("default", ws_dir.as_posix())
-
+            # #157: named by its real path (akasa guesses no bare path), so the folder is found and removed
+            try:
+                body, _status = execute_vfs_batch("default", [{"action": "delete", "filepath": ws_dir.as_posix(), "is_absolute_artifact": True}])
+            except PermissionError as refused:  # a refusal is not a fault: nothing is deleted and the index keeps it
+                return {"error": f"Workspace folder not deleted: {refused}"}, 403
+            hooks.emit('workspace_shutdown', workspace_id=ws_id)  # only once the delete is accepted (the worker runs it)
+            try:  # the index drops the workspace only once its folder is gone
+                sync_vfs_barrier("default", timeout=DELETE_LANDING_TIMEOUT_SECONDS, seqs=list(body.get("tickets") or []))
+            except TimeoutError:  # still running in the worker: not a failure; a later delete finds it gone and drops it
+                return {"error": "Workspace folder is still being deleted; it stays listed until then. "
+                                 "Delete it again once that's done to remove it from the list."}, 504
+            except OSError as failed:
+                return {"error": f"Workspace folder not deleted: {failed}"}, 500
+        else:
+            hooks.emit('workspace_shutdown', workspace_id=ws_id)
         save_json_config(index_path, w_data, workspace_id="default")
 
         return {"status": "success", "workspaces": w_data["workspaces"]}

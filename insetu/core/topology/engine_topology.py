@@ -990,24 +990,23 @@ def _resolve_topology_buffer_locked(workspace_id, writer_class):
 
     return final_events + ctx_events
 @topology_bp.on('mutate_workspace_config')
-def mount_topology_volumes_dynamically(cfg, workspace_id=None, **kwargs):
-    """Dynamically remounts VFS volumes and projects repo-scoped offline_capable settings whenever configuration changes."""
+def mount_topology_volumes_dynamically(cfg, workspace_id=None, only_volume=None, **kwargs):
+    """Dynamically remounts VFS volumes and projects repo-scoped offline_capable settings whenever configuration changes.
+    With `only_volume` (the vfs volume a lookup missed: '' is the workspace root) it mounts that one declared volume only."""
     wid = workspace_id or "default"
     _, ws_root = get_workspace_physics(wid)
-    mount_volume(wid, 'vfs', '', ws_root)
-    offline_settings = SettingsManager('offline', wid)
+    if not only_volume:
+        mount_volume(wid, 'vfs', '', ws_root)
+    offline_settings = SettingsManager('offline', wid) if only_volume is None else None
     for repo_cfg in _target_repo_configs(cfg):
         repo_dir = repo_cfg.get("repo_dir")
-        if repo_dir:
-            saved_offline = offline_settings.get("offline_capable", repo=repo_dir)
+        if repo_dir and only_volume in (None, repo_dir):
+            saved_offline = offline_settings.get("offline_capable", repo=repo_dir) if offline_settings else None
             if saved_offline is not None:
                 repo_cfg["offline_capable"] = bool(saved_offline)
             p_path = repo_cfg.get("physical_path")
-            if p_path:
-                repo_path = Path(p_path).expanduser().resolve().as_posix()
-            else:
-                repo_path = Path(ws_root).joinpath(repo_dir).resolve().as_posix()
-            mount_volume(wid, 'vfs', repo_dir, repo_path)
+            repo_path = Path(p_path).expanduser() if p_path else Path(ws_root).joinpath(repo_dir)
+            mount_volume(wid, 'vfs', repo_dir, repo_path.resolve().as_posix())
 @topology_bp.on('workspace_boot', priority=1)
 def init_topology_on_boot(workspace_id=None, **kwargs):
     """Topology owns the boot sequence. Maps the drive immediately."""

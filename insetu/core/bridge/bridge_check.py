@@ -1,0 +1,143 @@
+"""The check stage: the bridge's write rules, on the files the resolve stage settled.
+
+- A header's refusals before anything is applied: a cross-workspace mount (`ws://`) is read-only; folder forms,
+  control-plane and credential files, and paths an extension protects are banned; a repository that isn't pinned
+  is locked.
+- A new file over an existing one waits for a person (OVERWRITE_EXISTING).
+- Before the commit: which resolved files are protected (the change will wait for a person, S8), an empty batch, and
+  the session rule (a machine writes only inside a person's session, never its read-only files).
+"""
+from typing import Any, Dict, List, Optional, Tuple
+
+from insetu.core.sdk import is_protected_vfs_target
+from insetu.core.utils_core import InSetuURI
+from .bridge_transaction import BridgeTransaction
+from .confirmations import refuse_session_writes
+from .parser import group_folder_form_reason
+
+_BANNED_CONTROL_PLANE_FILENAMES = frozenset({
+    "host.json",
+    "workspaces.json",
+    "secrets.json",
+    "master_key.txt",
+    "attestations.json",
+})
+# Protected files (the recovery path) may be patched or deleted: the change waits for a person's confirmation (S8).
+PROTECTED_CONFIRMATION_FLAG = "protected_needs_confirmation"
+
+
+def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_Substrings: Optional[list] = None, allow_protected: bool = True) -> Optional[str]:
+    base_lower = (uri.basename or "").lower()
+    norm_lower = norm_target.replace("\\", "/").lower()
+    parts_lower = [p.lower() for p in norm_lower.split("/") if p]
+    if not allow_protected and is_protected_vfs_target(str(uri)):
+        return "Kernel Guardrail (S8): Protected files cannot be moved, renamed or archived. Change them in place; the change waits for your confirmation."
+    # Workspace extensions (.insetu/extensions/) may be written here: insetu only runs files a person approved (S8).
+    if base_lower in _BANNED_CONTROL_PLANE_FILENAMES or ".git" in parts_lower or base_lower == ".env" or base_lower.startswith(".env."):
+        return f"Security Guardrail: Control-plane and credential file '{uri}' cannot be modified via the Yomama Bridge."
+    for prot in (extra_protected_Substrings or []):
+        if prot and str(prot).lower() in norm_lower:
+            return f"Security Guardrail: Protected extension path '{uri}' cannot be modified via the Yomama Bridge."
+    return None
+
+
+def identity_refusal(tx: BridgeTransaction, identity_uri: str, allow_protected: bool = True) -> Optional[str]:
+    """The banned-target rule on a resolved file (its identity's canonical URI, so a link is judged by what it
+    names): control-plane and credential files, paths an extension protects, and (for a move, rename or archive)
+    protected files. A header with no identity is judged by its canonical URI: it is refused either way."""
+    uri = InSetuURI(identity_uri)
+    return _is_banned_bridge_target(uri, f"{uri.repo}/{uri.path}".strip("/") if uri.repo else uri.path,
+                                    tx.protected_substrings, allow_protected=allow_protected)
+
+
+def identity_checks(tx: BridgeTransaction, identity_uri: str, ident, allow_protected: bool = True) -> Optional[Tuple[str, str]]:
+    """(message, flag) when a resolved file may not be written by this batch, else None: the banned-target rule on its
+    identity, then the pinned-repository rule on the repository that holds it. The one check every resolved identity
+    passes: FILE headers, every directive end, confirmed candidates, RENAME's scope and files."""
+    ban = identity_refusal(tx, identity_uri, allow_protected=allow_protected)
+    if ban:
+        return ban, "banned_target"
+    repo = InSetuURI(ident.volume).volume if ident is not None and ident.volume else None
+    if repo in tx.sister_repos and repo not in tx.allowed_repos:
+        return (f"Execution Lock Triggered: Target repository '{repo}' is not currently pinned in your UI filters. Unpin the active repository or pin 'ALL' to authorize cross-boundary patching.",
+                "execution_locked")
+    return None
+
+
+def header_refusal(tx: BridgeTransaction, group) -> Optional[Tuple[str, str]]:
+    """(message, flag) when a group's header is refused before anything is applied, else None. Read-only mounts and
+    folder forms are judged by how the header is written; the banned-target and pinned-repository rules by its
+    identity (a header with none is refused by the resolve stage, after any ban by its name)."""
+    if group.header.startswith("ws://") or group.target_file.startswith("ws://"):
+        return ("Security Guardrail: Cross-workspace virtual mounts ('ws://') are strictly read-only and cannot be modified via the Yomama Bridge.",
+                "read_only_mount")
+    folder_form = group_folder_form_reason(group.header, group.blocks)
+    if folder_form:
+        return folder_form, "banned_target"
+    # A header with no identity is still refused by name here (only ever more refusals): its own refusal follows.
+    return identity_checks(tx, group.target_file, group.identity)
+
+
+def refuse_header(tx: BridgeTransaction, target_file: str, refusal: Tuple[str, str]) -> None:
+    message, flag = refusal
+    tx.count("total_patches")
+    tx.report({
+        "patch_index": tx.next_patch_index(),
+        "original_file": target_file,
+        "resolved_file": target_file,
+        "status": "failed",
+        "error_message": message,
+        "flags": [flag],
+        "candidates": [],
+        "available_actions": [],
+    }, "failed")
+
+
+def genesis_overwrite_gate(tx: BridgeTransaction, cell_id: Optional[str], target_file: str, patch_tel: Dict[str, Any],
+                           resolved_uri: str) -> bool:
+    """A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits."""
+    if not resolved_uri:
+        return False
+    if tx.tree.read(resolved_uri) is not None and not tx.gate_approved(cell_id, "OVERWRITE_EXISTING", target_file, resolved_uri):
+        patch_tel.update({
+            "resolved_file": resolved_uri,
+            "status": "needs_confirmation",
+            "resolution_type": "genesis_overwrite",
+            "error_message": f"File '{resolved_uri}' already exists on disk. Confirm to overwrite.",
+            "gate": {
+                "code": "OVERWRITE_EXISTING",
+                "target_uri": resolved_uri,
+                "reason": f"File '{resolved_uri}' already exists on disk.",
+            },
+            "candidates": [{"filepath": resolved_uri, "score": 1.0, "match_type": "overwrite"}],
+        })
+        patch_tel["flags"].append("confirm-to-overwrite")
+        patch_tel["available_actions"].extend(["approve_gate", "confirm_candidate", "deselect_patch"])
+        tx.block_commit()
+        tx.count("action_required")
+        return True
+    return False
+
+
+def close_checks(tx: BridgeTransaction) -> None:
+    """Orders the patches, flags the protected ones (S8: a person learns before the commit which files will wait for
+    their confirmation instead of being written), and fails an empty batch."""
+    telemetry = tx.telemetry
+    telemetry["patches"].sort(key=lambda p: p.get("patch_index", 0))
+    for patch in telemetry["patches"]:
+        flags = list(patch.get("flags") or [])
+        if patch.get("status") == "resolved" and PROTECTED_CONFIRMATION_FLAG not in flags:
+            if is_protected_vfs_target(patch.get("resolved_file"), tx.workspace_id) or (
+                patch.get("target_uri") and is_protected_vfs_target(patch.get("target_uri"), tx.workspace_id)
+            ):
+                patch["flags"] = flags + [PROTECTED_CONFIRMATION_FLAG]
+    if telemetry["summary"]["total_patches"] == 0:
+        telemetry["can_commit"] = False
+        telemetry["status"] = "failed"
+        telemetry["message"] = "No valid or active patches detected in transaction payload."
+
+
+def session_rule(tx: BridgeTransaction) -> None:
+    """The session's read-only files, before the ledger."""
+    written = [fp for fp, tl in tx.tree.timelines.items() if tl.is_modified]
+    refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)

@@ -67,6 +67,16 @@ export const BRIDGE_FLAG_UI_MAP = {
         tooltip: (p) => `Renamed ${p.symbol || ''} in ${p.renamed_count || 0} file(s)`,
         intent: 'highlight'
     },
+    skipped_unpinned: {
+        label: (p) => `skipped ${(p.skipped_unpinned || []).length} not pinned`,
+        tooltip: (p) => `Not renamed (repository not pinned): ${(p.skipped_unpinned || []).join(', ')}`,
+        intent: 'warning'
+    },
+    not_confirmed: {
+        label: () => 'not confirmed',
+        tooltip: () => "Sent, but akasa didn't confirm the write in time: it may have landed or may still land. Not in the ledger, so Undo won't cover it.",
+        intent: 'warning'
+    },
     move_file: {
         label: (p) => {
             const rawDst = p.target_uri && window.inSetu?.utils?.InSetuURI ? new window.inSetu.utils.InSetuURI(p.target_uri).basename : (p.target_uri || '');
@@ -407,6 +417,30 @@ export const BridgeStore = createExtensionStore('Bridge', {
     },
     updateCellFile: (id, file) => {
         BridgeStore.setState(state => ({ cells: state.cells.map(c => c.id === id ? { ...c, file } : c) }));
+    },
+    candidateAction: (c) => (c?.match_type === 'moved_path' ? 'use-moved-path' : 'confirm-candidate'),  // a moved path is rewritten, not chosen
+    useMovedPath: (id, newPath) => {
+        // What is written is meant (ADR 0113 §2): a person approves a moved path by rewriting it where the patch wrote
+        // it: the directive's own source line, read as the parser reads it (keys in any case, the last of a repeated key;
+        // MOVE takes FROM then FILE, ARCHIVE and DELETE FILE then FROM, RELOCATE FROM, RENAME SCOPE; a key with no value
+        // counts as unwritten), else the block's FILE header. COMMENT lines and a SEARCH's text are never touched.
+        const cell = BridgeStore.getState().cells.find(c => c.id === id);
+        if (!cell) return;
+        const lines = (cell.content || '').split('\n');
+        const open = /^[ \t]*(?:<[ \t]*){3,}(COMMENT|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TEXTEDIT|JSON_PATCH|SEARCH(?:\s+REGEX)?)\b[ \t]*\r?$/;
+        const at = lines.findIndex(l => open.test(l) && l.match(open)[1] !== 'COMMENT');  // the cell's own block, as the parser marks it
+        const kind = at < 0 ? '' : lines[at].match(open)[1];
+        const keys = { MOVE_FILE: ['FROM', 'FILE'], ARCHIVE_FILE: ['FILE', 'FROM'], DELETE_FILE: ['FILE', 'FROM'], RELOCATE: ['FROM'], RENAME: ['SCOPE'] }[kind] || [];
+        const body = (i) => i > at && !lines.slice(at + 1, i + 1).some(l => /^[ \t]*(?:>[ \t]*){1,}(?:REPLACE|EXECUTE)[ \t]*\r?$/.test(l));
+        for (const key of keys) {
+            const re = new RegExp(`^([ \\t]*${key}[ \\t]*:[ \\t]*)([^\\r]*)(\\r?)$`, 'i');
+            const i = lines.findLastIndex((l, n) => body(n) && re.test(l));
+            if (i < 0 || !lines[i].match(re)[2].trim()) continue;
+            lines[i] = lines[i].replace(re, (_m, head, _old, cr) => head + newPath + cr);
+            const content = lines.join('\n');
+            return BridgeStore.setState(state => ({ cells: state.cells.map(c => c.id === id ? { ...c, content } : c) }));
+        }
+        BridgeStore.getState().updateCellFile(id, newPath);
     },
     updateGroupFile: (oldFile, newFile) => {
         BridgeStore.setState(state => ({ cells: state.cells.map(c => c.file === oldFile ? { ...c, file: newFile } : c) }));

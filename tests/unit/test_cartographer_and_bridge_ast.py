@@ -489,7 +489,10 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         self.assertEqual(src_file.read_text(encoding="utf-8"), orig_src)
 
     def test_issue_15_move_file_and_edit_in_same_patch_dry_run_matches_live_and_reverts(self):
-        """Regression test for Issue #15: MOVE_FILE followed by SEARCH/REPLACE on the moved file (whether addressed by old or new path, or declared in any file-header order) applies in both dry run and live commit and reverts cleanly."""
+        """Issue #15, flipped by the owner's ruling (ADR 0113 §2 amends ADR 0103): MOVE_FILE followed by SEARCH/REPLACE on
+        the moved file applies in dry run and live and reverts cleanly when the edit names the new path. An edit that
+        names the old path doesn't follow the move: the moved path is offered, and once the header is rewritten to it
+        (what a person's "Use This File" does) the same patch applies."""
         old_path = self.repo_dir / "agent" / "directives.py"
         new_path = self.repo_dir / "directives.py"
         old_path.parent.mkdir(parents=True, exist_ok=True)
@@ -527,6 +530,16 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
 
         sys_ctx = system_bp.get_context("default")
         bridge_ctx = bridge_bp.get_context("default")
+
+        with bridge_ctx.vfs as vfs:
+            dry_tel, _, _ = process_sync_transaction(
+                vfs, "default", {"text": patch_payload, "dry_run": True, "pinned_repos": ["ALL"]}, ["alpha"],
+                self.root_path.as_posix(), return_buffers=True, ctx=bridge_ctx)
+        self.assertFalse(dry_tel["can_commit"], dry_tel)
+        [offer] = [p for p in dry_tel["patches"] if p.get("resolution_type") == "moved_path"]
+        self.assertEqual(offer["candidates"][0]["filepath"], "vfs://alpha/directives.py")
+        head, sep_, tail = patch_payload.rpartition(f"{marker} FILE: vfs://alpha/agent/directives.py")
+        patch_payload = head + f"{marker} FILE: vfs://alpha/directives.py" + tail  # the header rewritten in place
 
         with bridge_ctx.vfs as vfs:
             dry_tel, dry_buffers, _ = process_sync_transaction(
@@ -622,7 +635,8 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
                     ops.append(
                         f"{marker} FILE: vfs://alpha/mod_a.py\n{marker} MOVE_FILE\nFROM: vfs://alpha/mod_a.py\nTO: vfs://alpha/mod_a_moved.py\n{close_exe}"
                     )
-                    target_for_alpha_edit = rng.choice(["vfs://alpha/mod_a.py", "vfs://alpha/mod_a_moved.py"])
+                    rng.choice(["vfs://alpha/mod_a.py", "vfs://alpha/mod_a_moved.py"])  # drawn as before, so the trials stay the same
+                    target_for_alpha_edit = "vfs://alpha/mod_a_moved.py"  # what is written is meant: the old path isn't followed (ADR 0113 §2)
                     ops.append(
                         f"{marker} FILE: {target_for_alpha_edit}\n{marker} SEARCH\ndef fn_alpha():\n    return 100\n{sep}\ndef fn_alpha():\n    return {val_alpha_1}\n{close_rep}"
                     )

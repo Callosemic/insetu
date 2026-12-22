@@ -581,6 +581,139 @@ console.log('JS_BEHAVIORAL_UNITS_OK');
         )
         self.assertIn("JS_BEHAVIORAL_UNITS_OK", res.stdout)
 
+    def test_use_this_file_rewrites_a_moved_path_in_place(self):
+        """The owner's ruling (ADR 0113 §2): a person approves a moved path by rewriting it where the patch wrote it: a
+        directive's FROM (or FILE) line when it wrote one, else the block's FILE header. A SEARCH's text is never touched."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        node_script = """
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/system/store.js');
+const { BridgeStore } = await import('/static/extensions/bridge/bridge.js');
+BridgeStore.getState().clearPayload();
+BridgeStore.setState({ cells: [
+    { id: 'd', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< DELETE_FILE\\nFILE: vfs://alpha/n.py\\n>>>>>>> EXECUTE' },
+    { id: 'm', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< MOVE_FILE\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'r', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< COMMENT\\nwhy\\n>>>>>>> COMMENT\\n<<<<<<< RELOCATE\\nSYMBOL: g\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/t.py\\n>>>>>>> EXECUTE' },
+    { id: 'a', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< ARCHIVE_FILE\\n>>>>>>> EXECUTE' },
+    { id: 's', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< SEARCH\\nFROM: vfs://alpha/n.py\\n=======\\nFROM: b\\n>>>>>>> REPLACE' },
+] });
+for (const id of ['d', 'm', 'r', 'a', 's']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
+const by = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
+assert.match(by.d.content, /^FILE: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.equal(by.d.file, 'vfs://alpha/x.py');
+assert.match(by.m.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.match(by.m.content, /^TO: vfs:\\/\\/alpha\\/n2\\.py$/m);
+assert.equal(by.m.file, 'vfs://alpha/x.py');
+assert.match(by.r.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.equal(by.r.file, 'vfs://alpha/n.py', 'RELOCATE wrote its FROM: the header stays');
+assert.equal(by.a.file, 'vfs://alpha/n1.py', 'ARCHIVE took its source from the header');
+assert.equal(by.s.file, 'vfs://alpha/n1.py');
+assert.match(by.s.content, /^FROM: vfs:\\/\\/alpha\\/n\\.py$/m, 'a SEARCH text is never rewritten');
+// The f1 check's finds: only the directive's own lines, by the parser's key order and in any case; a key with no
+// value is the header's (as the parser reads it); a SEARCH whose text holds directive lines is never touched; CRLF kept.
+BridgeStore.setState({ cells: [
+    { id: 'c1', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< COMMENT\\nFROM: the old layout\\n>>>>>>> COMMENT\\n<<<<<<< MOVE_FILE\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'c2', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< COMMENT\\nFILE: notes\\n>>>>>>> COMMENT\\n<<<<<<< ARCHIVE_FILE\\n>>>>>>> EXECUTE' },
+    { id: 'c3', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< MOVE_FILE\\nfrom: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'c4', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< MOVE_FILE\\nFROM:\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'c5', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< SEARCH\\n<<<<<<< DELETE_FILE\\nFILE: vfs://alpha/n.py\\n=======\\nx\\n>>>>>>> REPLACE' },
+    { id: 'c6', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< DELETE_FILE\\r\\nFROM: vfs://alpha/q.py\\r\\nFILE: vfs://alpha/n.py\\r\\n>>>>>>> EXECUTE' },
+    { id: 'c7', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< RELOCATE\\nSYMBOL: g\\nFILE: vfs://alpha/o.py\\nTO: vfs://alpha/t.py\\n>>>>>>> EXECUTE' },
+] });
+for (const id of ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
+const f = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
+assert.match(f.c1.content, /^FROM: the old layout$/m, 'a COMMENT is never rewritten');
+assert.match(f.c1.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.match(f.c2.content, /^FILE: notes$/m);
+assert.equal(f.c2.file, 'vfs://alpha/n1.py');
+assert.match(f.c3.content, /^from: vfs:\\/\\/alpha\\/n1\\.py$/m, 'keys in any case, as the parser reads them');
+assert.match(f.c4.content, /^TO: vfs:\\/\\/alpha\\/n2\\.py$/m, 'an empty FROM is the header: TO is kept');
+assert.equal(f.c4.file, 'vfs://alpha/n1.py');
+assert.match(f.c5.content, /^FILE: vfs:\\/\\/alpha\\/n\\.py$/m, 'a SEARCH text is never rewritten');
+assert.equal(f.c5.file, 'vfs://alpha/n1.py');
+assert.match(f.c6.content, /^FILE: vfs:\\/\\/alpha\\/n1\\.py\\r$/m, 'DELETE reads FILE before FROM; CRLF kept');
+assert.match(f.c6.content, /^FROM: vfs:\\/\\/alpha\\/q\\.py\\r$/m);
+assert.match(f.c7.content, /^FILE: vfs:\\/\\/alpha\\/o\\.py$/m, 'RELOCATE reads FROM only');
+assert.equal(f.c7.file, 'vfs://alpha/n1.py');
+// The f1b check's finds: RENAME's SCOPE; a repeated key's last line (the parser keeps the last); a marker with more
+// than one space; the parser's key order where both keys are written; nothing after the block's close.
+BridgeStore.setState({ cells: [
+    { id: 'e1', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< RENAME\\nSCOPE: vfs://alpha/n.py\\nTARGET: g\\nREPLACE_WITH: gg\\n>>>>>>> EXECUTE' },
+    { id: 'e2', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< MOVE_FILE\\nFROM: vfs://alpha/q.py\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'e3', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<<  MOVE_FILE\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'e4', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< MOVE_FILE\\nFILE: vfs://alpha/q.py\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'e5', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<< ARCHIVE_FILE\\nFROM: vfs://alpha/q.py\\nFILE: vfs://alpha/n.py\\n>>>>>>> EXECUTE' },
+    { id: 'e6', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< DELETE_FILE\\n>>>>>>> EXECUTE\\nFILE: vfs://alpha/n.py' },
+] });
+for (const id of ['e1', 'e2', 'e3', 'e4', 'e5', 'e6']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
+const e = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
+assert.match(e.e1.content, /^SCOPE: vfs:\\/\\/alpha\\/n1\\.py$/m, 'RENAME reads SCOPE before the header');
+assert.equal(e.e1.file, 'vfs://alpha/x.py');
+assert.match(e.e2.content, /^FROM: vfs:\\/\\/alpha\\/q\\.py$/m, 'the parser keeps the last of a repeated key');
+assert.match(e.e2.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.match(e.e3.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m, 'a marker with two spaces is still the block');
+assert.match(e.e4.content, /^FILE: vfs:\\/\\/alpha\\/q\\.py$/m, 'MOVE reads FROM before FILE');
+assert.match(e.e4.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.match(e.e5.content, /^FROM: vfs:\\/\\/alpha\\/q\\.py$/m, 'ARCHIVE reads FILE before FROM');
+assert.match(e.e5.content, /^FILE: vfs:\\/\\/alpha\\/n1\\.py$/m);
+assert.match(e.e6.content, /^FILE: vfs:\\/\\/alpha\\/n\\.py$/m, 'nothing after the block closes');
+assert.equal(e.e6.file, 'vfs://alpha/n1.py');
+// The f1c check: marker shapes the parser accepts (three or more '<', with or without a space; '>' to close).
+BridgeStore.setState({ cells: [
+    { id: 'g1', file: 'vfs://alpha/x.py', active: true, content: '<<<<<<<MOVE_FILE\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>>>>>> EXECUTE' },
+    { id: 'g2', file: 'vfs://alpha/x.py', active: true, content: '<<< MOVE_FILE\\nFROM: vfs://alpha/n.py\\nTO: vfs://alpha/n2.py\\n>>> EXECUTE' },
+    { id: 'g3', file: 'vfs://alpha/n.py', active: true, content: '<<<<<<< DELETE_FILE\\n>>> EXECUTE\\nFILE: vfs://alpha/n.py' },
+] });
+for (const id of ['g1', 'g2', 'g3']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
+const g = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
+assert.match(g.g1.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m, 'a marker with no space');
+assert.match(g.g2.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m, 'three <');
+assert.match(g.g3.content, /^FILE: vfs:\\/\\/alpha\\/n\\.py$/m, 'a short close ends the block');
+assert.equal(g.g3.file, 'vfs://alpha/n1.py');
+assert.equal(BridgeStore.getState().candidateAction({ match_type: 'moved_path' }), 'use-moved-path');
+assert.equal(BridgeStore.getState().candidateAction({ match_type: 'scored_path' }), 'confirm-candidate');
+console.log('MOVED_PATH_REWRITE_OK');
+"""
+        res = execute_binary(
+            ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        self.assertEqual(res.returncode, 0, f"Node moved-path test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        self.assertIn("MOVED_PATH_REWRITE_OK", res.stdout)
+
+    def test_a_pinned_renames_skip_shows_as_a_warning_tag(self):
+        """The c2 check (round c2b): a resolved RENAME that skipped files in repositories not pinned says so with a
+        warning tag naming the count, not a danger line."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        node_script = """
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/system/store.js');
+const { BRIDGE_FLAG_UI_MAP } = await import('/static/extensions/bridge/bridge.js');
+const spec = BRIDGE_FLAG_UI_MAP.skipped_unpinned;
+assert.ok(spec, 'the flag has a tag');
+assert.equal(spec.intent, 'warning');
+const p = { skipped_unpinned: ['vfs://beta/b.py', 'vfs://gamma/c.py'] };
+assert.match(spec.label(p), /2/);
+assert.match(spec.tooltip(p), /vfs:\\/\\/beta\\/b\\.py/);
+console.log('SKIPPED_TAG_OK');
+"""
+        res = execute_binary(
+            ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        self.assertEqual(res.returncode, 0, f"Node skipped-tag test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        self.assertIn("SKIPPED_TAG_OK", res.stdout)
+
     def test_dropdown_entity_actions_expand_variant_sets(self):
         """The handoff card's context menu filters by action id; grouped Send actions must still reach it."""
         if not shutil.which("node"):

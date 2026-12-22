@@ -242,9 +242,9 @@ def _lazy_mount_missing_volume(workspace_id=None, scheme=None, volume=None, **kw
         if f"{volume}_dir" in paths_dict:
             register_driver('ctx', DefaultVFSDriver(), volume=volume)
             mount_volume(wid, 'ctx', volume, paths_dict[f"{volume}_dir"])
-    elif scheme == 'vfs':
+    elif scheme == 'vfs':  # only the volume the lookup missed ('' is the workspace root): never every declared one
         from insetu.core.topology.engine_topology import mount_topology_volumes_dynamically as _mount_topology
-        _mount_topology(load_config(wid), workspace_id=wid)
+        _mount_topology(load_config(wid), workspace_id=wid, only_volume=volume or "")
 
 
 class BucketAddress:

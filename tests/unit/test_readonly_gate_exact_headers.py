@@ -13,6 +13,7 @@ from pathlib import Path
 
 import akasa
 import akasa.utils as akasa_utils
+from akasa.vfs import mount_volume
 from insetu.core.agent.plan_ledger import check_patch_against_step_scope
 from insetu.core.bridge.bridge_vfs import clear_bridge_eval_cache, process_sync_transaction
 from insetu.core.bridge.parser import inexact_file_uri_reason
@@ -70,6 +71,10 @@ class TestReadonlyGateExactHeaders(unittest.TestCase):
             json.dumps({"workspace_root": self.root_path.as_posix(), "extensions": ["config"]}), encoding="utf-8"
         )
         clear_bridge_eval_cache()
+        # The bridge resolves every path to akasa's file identity, so the repository these patches name is mounted
+        # (its files are served by the dummy VFS): a path in no mounted volume is refused.
+        (self.root_path / "repo").mkdir(exist_ok=True)
+        mount_volume("default", "vfs", "repo", (self.root_path / "repo").as_posix())
 
     def tearDown(self):
         akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")

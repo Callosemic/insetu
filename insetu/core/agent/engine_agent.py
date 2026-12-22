@@ -37,6 +37,8 @@ from .session_housekeeping import (
     settle_rename_session,
     settle_worker_error,
 )
+from insetu.core.session_writes import resume_session_lease, session_turn, turn_lease, unregister_session_readonly
+from insetu.core.upkeep_stale import backgrounder_pass
 from .turn_settlement import (
     load_session_state,
     settle_committed_transaction,
@@ -102,6 +104,10 @@ AGENT_SETTINGS_SCHEMA = [
         "id": "auto_complete_plan_tasks", "label": "Auto-Complete Plan Steps on Apply",
         "type": "boolean", "scope": "workspace", "default": False,
         "description": "When enabled, Apply marks the active plan step complete and drafts the next step into the composer for you to send. A step with a test contract stays open until its tests are reported."
+    },
+    {
+        "id": "session_lease_idle_minutes", "label": "Session Lease Idle Timeout (minutes)", "type": "number", "scope": "workspace", "default": 30,
+        "description": "A session's read-only holds lapse after this long with no activity (a turn, a step, its own writes); work its turns started keeps them until it ends."
     }
 ]
 
@@ -129,6 +135,7 @@ AGENT_SCHEMA = {
 
 _CANCELLED_SESSIONS = set()
 _CANCEL_LOCK = threading.Lock()
+TURN_RUN_DEADLINE_SECONDS = 6 * 3600  # a turn's run deadline (ADR 0020): a placeholder until measured
 agent_bp = InSetuExtension(
     'agent', __name__, title="Agent Harness",
     description="Autonomous LLM agent and declarative Markdown-as-Code / YAML routine orchestrator.",
@@ -581,21 +588,23 @@ def submit_prompt(ctx):
     turn_message_id = appended_msg_id or str((_get_latest_live_user_message(ctx, session_id) or {}).get("message_id") or "")
 
     try:
-        job_id = ctx.jobs.submit(
-            "agent_turn_task",
-            job_category="ui_blocking",
-            session_id=session_id,
-            user_prompt=clean_prompt,
-            mode=resolved_mode,
-            attached_files=attached_files,
-            read_only_files=read_only_files,
-            routine_id=routine_id,
-            extra_inputs=extra_turn_inputs,
-            retry_count=0,
-            turn_message_id=turn_message_id,
-        )
+        with turn_lease(ctx.workspace_id, session_id):  # the turn's run holds the session's lease (write rules §3)
+            job_id = ctx.jobs.submit(
+                "agent_turn_task",
+                job_category="ui_blocking",
+                run_deadline=TURN_RUN_DEADLINE_SECONDS,
+                session_id=session_id,
+                user_prompt=clean_prompt,
+                mode=resolved_mode,
+                attached_files=attached_files,
+                read_only_files=read_only_files,
+                routine_id=routine_id,
+                extra_inputs=extra_turn_inputs,
+                retry_count=0,
+                turn_message_id=turn_message_id,
+            )
     except Exception:
-        settle_worker_error(ctx, session_id)
+        settle_worker_error(ctx, session_id, ran=False)  # the turn never ran: a paused set stays held (the owner, 12-21)
         raise
 
     settle_bind_active_job(
@@ -710,8 +719,15 @@ def _execute_agent_turn(
         if hydrated_rp:
             routine_inputs["run_pinned_files"] = hydrated_rp
 
+    turn = str(job_id or "")  # the sets this turn registers are its own: another turn's end leaves them alone
+    changed_held = resume_session_lease(ctx.workspace_id, session_id or "default",  # a turn is activity (write rules §3)
+                                        idle_minutes=ctx.settings.get("session_lease_idle_minutes", 30), turn=turn)
+    if changed_held:  # the session's lease lapsed while it was idle: say which held files changed meanwhile
+        routine_inputs["held_files_changed"] = changed_held
+        user_prompt = (f"{user_prompt}\n\n[This session was idle past its lease timeout. These files it holds read-only "
+                       f"changed meanwhile, so what you knew of them may be stale: {', '.join(changed_held)}]")
     try:
-        with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id):
+        with _telemetry_session_scope(session_id, ctx.workspace_id, turn_msg_id=latest_user_msg_id), session_turn(turn):
             routine_result = execute_declarative_routine(
                 ctx,
                 session_id=session_id or "default",
@@ -726,11 +742,14 @@ def _execute_agent_turn(
                 is_cancelled_fn=_is_cancelled,
             )
     except Exception:
-        settle_worker_error(ctx, session_id)
+        settle_worker_error(ctx, session_id, turn=turn)
+        if not session_id:  # the routine ran as session 'default': its hold ends under that id
+            unregister_session_readonly(ctx.workspace_id, "default", turn=turn)
         raise
 
-    if routine_result.get("status") in ("paused_for_user", "paused_for_budget"):
-        return settle_paused_turn(
+    paused = routine_result.get("status") in ("paused_for_user", "paused_for_budget")
+    if paused:
+        settled = settle_paused_turn(
             ctx,
             session_id=session_id,
             routine_id=routine_id,
@@ -743,18 +762,33 @@ def _execute_agent_turn(
             updated_compacted_view=updated_compacted_view,
             turn_message_id=turn_message_id,
         )
-    return settle_completed_turn(
-        ctx,
-        session_id=session_id,
-        s_row=s_row,
-        user_prompt=user_prompt,
-        mode=mode,
-        attached_files=attached_files,
-        read_only_files=read_only_files,
-        existing_ws_list=existing_ws_list,
-        existing_web_chat_state=existing_web_chat_state,
-        updated_summary=updated_summary,
-        updated_compacted_view=updated_compacted_view,
-        routine_result=routine_result,
-        turn_message_id=turn_message_id,
-    )
+    else:
+        settled = settle_completed_turn(
+            ctx,
+            session_id=session_id,
+            s_row=s_row,
+            user_prompt=user_prompt,
+            mode=mode,
+            attached_files=attached_files,
+            read_only_files=read_only_files,
+            existing_ws_list=existing_ws_list,
+            existing_web_chat_state=existing_web_chat_state,
+            updated_summary=updated_summary,
+            updated_compacted_view=updated_compacted_view,
+            routine_result=routine_result,
+            turn_message_id=turn_message_id,
+        )
+    if not paused:  # a finished turn's hold ends; a paused one keeps it, under its lease (the safety net, §3)
+        unregister_session_readonly(ctx.workspace_id, session_id or "default", turn=turn)
+    return settled
+
+
+@agent_bp.worker("upkeep_backgrounder_task")
+def _upkeep_backgrounder(ctx):
+    """The upkeep backgrounder (write-rules model §3): finds ended leases and redoes held upkeep that is due."""
+    return backgrounder_pass(ctx.workspace_id)
+
+
+@agent_bp.on('topology_boot_complete')
+def _schedule_upkeep_backgrounder(ctx, workspace_id=None, **kwargs):
+    ctx.jobs.schedule("upkeep_backgrounder_task", interval_ms=60000, job_id="upkeep_backgrounder")

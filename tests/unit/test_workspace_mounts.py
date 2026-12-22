@@ -150,12 +150,15 @@ class TestWorkspaceMounts(unittest.TestCase):
         res_move, code_move = execute_vfs_move("app", "ws://hub/prompts/architect.md", "vfs://app/local.md")
         self.assertEqual(code_move, 403)
 
+        # akasa 0.16: a bulk item is checked before anything is queued. The ws:// item is refused as read-only, and
+        # vfs://app/notes.md too: no volume 'app' is mounted in this test, and a path that doesn't resolve is refused.
         res_bulk, code_bulk = execute_vfs_bulk("app", [
             {"action": "delete", "filepath": "ws://hub/prompts/architect.md"},
             {"action": "delete", "filepath": "vfs://app/notes.md"}
         ])
-        self.assertEqual(len(res_bulk.get("operations", [])), 1)
-        self.assertEqual(res_bulk["operations"][0]["filepath"], "vfs://app/notes.md")
+        self.assertEqual(res_bulk.get("operations"), [])
+        self.assertEqual({(r["filepath"], r["kind"]) for r in res_bulk["refused"]},
+                         {("ws://hub/prompts/architect.md", "read_only"), ("vfs://app/notes.md", "unresolvable")})
     @patch.object(akasa_hooks, "emit_background")
     @patch("insetu.core.topology.engine_topology.get_all_workspace_ids")
     @patch("insetu.core.topology.engine_topology.SettingsManager")

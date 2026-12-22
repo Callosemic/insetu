@@ -5,7 +5,7 @@ import hashlib
 import time
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, TypedDict
-from insetu.core.sdk import InSetuExtension
+from insetu.core.sdk import InSetuExtension, execution_frame, get_current_origin
 from insetu.core.utils_core import (
     BoundedCache,
     VFSTransaction,
@@ -38,6 +38,7 @@ from .cartographer_enrich import (
     parse_enrich_reply_map as _enrich_reply_map,
 )
 from .index_claim import index_rules_fingerprint, may_write_index, warn_index_owned_elsewhere
+from insetu.core.upkeep_stale import clear as clear_stale, stale_entries, upkeep_write
 from .cartographer_markers import (
     LEGACY_PLACEHOLDERS,
     MARKER_SETTINGS_SCHEMA,
@@ -167,7 +168,7 @@ def _background_map(
     ledger_events: Optional[List[Dict[str, Any]]] = None,
 ):
     ctx.jobs.update_progress("Mapping repository topology...")
-    map_repositories(ctx.workspace_id, target_repos=target_repos)
+    pending = map_repositories(ctx.workspace_id, target_repos=target_repos)  # held by a read-only set: never "complete"
     when, how = clearing_settings(ctx)
     if when == "on_change" or (when == "daily" and daily_clearing_due(ctx)):
         scope = target_repos if when == "on_change" else None  # once a day means every repository
@@ -182,7 +183,8 @@ def _background_map(
         except Exception as exc:
             print(f"⚠️ [Cartographer] Clearing index marks after the map failed; the map stands: {exc}")
     return {
-        "message": "Cartography complete.",
+        "message": f"Stale, rebuild pending: {', '.join(pending)}." if pending else "Cartography complete.",
+        **({"pending_rebuild": pending} if pending else {}),
         "next_kwargs": {"ledger_events": ledger_events or []}
     }
 def extract_existing_comments(index_path, repo_path=None, vfs_content=None):
@@ -401,7 +403,7 @@ def api_cartographer_verify_symbols(ctx):
     _CARTOGRAPHER_SIG_CACHE.clear()
     _CARTOGRAPHER_SYMBOL_CACHE.clear()
     target_repos = [repo] if repo else None
-    map_repositories(ctx.workspace_id, target_repos=target_repos)
+    map_repositories(ctx.workspace_id, target_repos=target_repos, as_upkeep=False)  # the caller's own action
     ctx.sync_vfs_barrier()
     return {"status": "success", "verified_count": updated}
 
@@ -416,7 +418,7 @@ def api_cartographer_claim_index(ctx):
     if not repo:
         return {"error": "'repo' is required."}, 400
     _CARTOGRAPHER_SIG_CACHE.pop((ctx.workspace_id or "default", repo), None)
-    map_repositories(ctx.workspace_id, target_repos=[repo], claim_index=True)
+    map_repositories(ctx.workspace_id, target_repos=[repo], claim_index=True, as_upkeep=False)  # the person's own action
     ctx.sync_vfs_barrier()
     return {"status": "success", "repo": repo}
 
@@ -493,7 +495,9 @@ def api_cartographer_markers(ctx):
     repo = str((ctx.payload or {}).get("repo") or "").strip() or None
     if repo and repo not in {c.get("repo_dir") for c in _repo_configs(ctx)}:
         return {"error": f"'{repo}' is not a configured repository."}, 400
-    return marker_status(ctx, resolve_repo_code_index_uri, _repo_configs(ctx, [repo] if repo else None))
+    status = marker_status(ctx, resolve_repo_code_index_uri, _repo_configs(ctx, [repo] if repo else None))
+    status["pending_rebuild"] = sorted(stale_entries(ctx.workspace_id))  # held by a session's read-only set: stale
+    return status
 
 
 def _remember_index_descriptions(ctx, repo_dir, present_files, present_dirs, comments, stored_descriptions):
@@ -546,7 +550,10 @@ def _remember_index_descriptions(ctx, repo_dir, present_files, present_dirs, com
         print(f"⚠️ [Cartographer] Could not remember index descriptions for {repo_dir}: {exc}")
 
 
-def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_comments=None, claim_index=False):
+def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_comments=None, claim_index=False, as_upkeep=True):
+    if as_upkeep and get_current_origin() != "system":  # index rebuilds are inSetu's upkeep: never the trigger's authority
+        with execution_frame(origin="system", workspace_id=workspace_id or "default"):
+            return map_repositories(workspace_id, silent, target_repos, extra_comments, claim_index)
     if not silent: print(f"\n{'-'*50}\n🚀 inSetu: Mapping Repository Topologies\n{'-'*50}")
     ctx = cartographer_bp.get_context(workspace_id)
     cfg = ctx.config
@@ -742,6 +749,7 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
         comments_sig = tuple(sorted((k, v) for k, v in comments.items() if k in filtered_set or k.rstrip("/") in seen_dirs))
         pre_sig = (tuple(filtered_files), hash(live_vfs_index), tuple(managed_dirs), tuple(symbol_sig_parts), comments_sig, bool(extra_comments))
         if live_vfs_index is not None and not extra_comments and _CARTOGRAPHER_SIG_CACHE.get(cache_key) == pre_sig:
+            clear_stale(workspace_id or "default", logical_index_path)  # current since its last rebuild
             return
 
         # Other workspaces or insetu instances may mount this clone with different index rules; one of them writes (#22).
@@ -761,8 +769,11 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
             # The index changed while this map ran (a person's edit or a bridge commit). This render was built from the
             # older text and would overwrite theirs, so map again from the new text instead.
             return INDEX_CHANGED_DURING_MAP
-        if rendered_index != live_vfs_index:
-            ctx.vfs.save(logical_index_path, rendered_index, data={"ignore_ledger": True})
+        if rendered_index != live_vfs_index and not upkeep_write(
+                workspace_id or "default", lambda: ctx.vfs.save(logical_index_path, rendered_index, data={"ignore_ledger": True}),
+                redo="ensure_cartography_fresh", uri=logical_index_path):
+            return  # a session's read-only set holds the index: recorded as stale, rebuild pending, never cached as done
+        clear_stale(workspace_id or "default", logical_index_path)  # rebuilt (or already current) by this run
         post_sig = (tuple(filtered_files), hash(rendered_index), tuple(managed_dirs), tuple(symbol_sig_parts), comments_sig, False)
         _CARTOGRAPHER_SIG_CACHE.put(cache_key, post_sig)
 
@@ -775,8 +786,9 @@ def map_repositories(workspace_id=None, silent=True, target_repos=None, extra_co
         print(f"⚠️ [Cartographer] CODE_INDEX.md for {config.get('repo_dir')} kept changing during mapping; left as it is.")
 
     ctx.jobs.map_parallel(process_repo_until_settled, all_configs)
-
-    if not silent: print("\n🎉 Cartography complete!\n")
+    pending = sorted(stale_entries(workspace_id or "default"))
+    if not silent: print("\n🎉 Cartography complete!\n" if not pending else f"\n⏳ Stale, rebuild pending: {', '.join(pending)}\n")
+    return pending
 
 if __name__ == "__main__":
     map_repositories()
