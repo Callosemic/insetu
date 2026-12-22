@@ -311,8 +311,13 @@ def machine_written(original: Dict[str, Any], healed: List[Tuple[str, Dict[str, 
 
 
 def hold_machine_heals(sync_data: Dict[str, Any], machine_cells: set, persons_live_call: bool) -> None:
-    """A person's live call whose heal wrote blocks beyond a match fix was evaluated, not written: say so, and which."""
+    """The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was
+    evaluated, not written, whole. It says so with its own status, `held_for_review` (never `dry_run_evaluated`, which
+    is a dry run the person asked for), the reason and the blocks waiting on them, ahead of anything else that also
+    stops it; only the person's new apply of those blocks writes them."""
     if persons_live_call and machine_cells:
-        sync_data["held_for_review"] = sorted(machine_cells)
-        sync_data["message"] = (f"The repair rewrote {len(machine_cells)} block(s) beyond a match fix (changed edges, "
-                                "a middle that changed by more than a little, replacement or file), so nothing was written: review the repaired blocks, then apply.")
+        other = sync_data.get("message") if sync_data.get("status") in ("action_required", "failed") else None
+        sync_data.update(status="held_for_review", held_for_review=sorted(machine_cells), message=(
+            f"You asked to apply, but the repair rewrote {len(machine_cells)} block(s) beyond a match fix (changed edges, a middle "
+            "that changed by more than a little, replacement or file), so nothing was written: review the repaired blocks, then apply."
+            + (f" Also: {other}" if other else "")))

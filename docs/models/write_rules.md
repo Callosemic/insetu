@@ -20,7 +20,7 @@ A write gets one decision, made in a fixed order. Each step can stop it; no exem
 
 ## 2. The words
 
-- **Protected:** a fixed list of files a machine can never write directly, only propose changes to, because a machine edit could rewrite the rules the machine runs under (the lifeboat and CLI, credentials, the agent directive documents, test entry points and project config, testing settings, the control stores). The same for everyone, always.
+- **Protected:** a fixed list of files a machine can never write directly, only propose changes to, because a machine edit could rewrite the rules the machine runs under (the lifeboat and CLI, credentials, the agent directive documents, test entry points and project config, testing settings, the control stores, the prompt and routine folders (`ctx://prompts`, `ctx://routines`) and the workspace's own extensions folder (`.insetu/extensions/`), 12-22). The same for everyone, always. A person's own writes to those folders are ordinary writes.
 - **Read-only:** a session's own set (the active step's reads, run pins outside the targets, the person's reference attachments), for the length of the step.
 
 ## 3. Upkeep (`system`)
@@ -79,14 +79,22 @@ A write gets one decision, made in a fixed order. Each step can stop it; no exem
 2. **External tools that produce file changes run against a scratch copy, and their changes come back through the gate as one transaction.** inSetu compares the copy before and after and applies the difference as a write, under the authorship, read-only and protected rules. The tool never touches the real tree, so it doesn't have to cooperate. This is the same staging as the testing-profiles model (P18). A test run that changes workspace files shows up as a diff instead of landing silently.
 3. **Writers that need the real tree are declared, person-only and named:** git's checkout, pull, merge and rebase aborts, and the lifeboat. Git rewrites the work tree as a whole; the lifeboat exists to work when inSetu itself is broken.
 
-**Until P18's staging exists, no machine triggers a tier-2 or tier-3 writer** (confirmed 20:25): formatters and generators that shell out, test commands that write files, hooks, preview, update and git's tree-changing commands start only for a person, as MCP is read-only. Test runs already work this way through the testing profiles (a machine's auto acts as request until P18).
+**Until P18's staging exists, no machine triggers a tier-2 or tier-3 writer** (confirmed 20:25): formatters and generators that shell out, test commands that write files, hooks, preview (a machine may start only its static mode, which serves files read-only), update and git's tree-changing commands start only for a person, as MCP is read-only. Test runs already work this way through the testing profiles (a machine's auto acts as request until P18).
 
 **What the code shows (insetu main `77d4a5f`, by search, 2026-12-18):**
-- **Direct writes in-process** are in a handful of files: the CLI (`cli.py`, `cli_commands.py`) and the lifeboat, which are declared; `legacy.py`'s migration, which goes under "no legacy before 1.0"; `app.py`'s `.panic_lock`; the attestation store (a control store); publish (writes into temporary folders, and an output path still to check); update (deletes a `dist` folder, still to check whether inside a repository); cronic (a log line written by the script it runs).
+- **Direct writes in-process** are in a handful of files: the CLI (`cli.py`, `cli_commands.py`) and the lifeboat, which are declared; `legacy.py`'s migration, which goes under "no legacy before 1.0"; `app.py`'s `.panic_lock` (a control store in the control folder since 12-22); the attestation store (a control store); publish (writes into temporary folders, and an output path still to check); update (deletes a `dist` folder, still to check whether inside a repository); cronic (a log line written by the script it runs).
 - **Subprocess writers:** git (`engine_git`, `git_exec`, `diff_compile`, `branch_identity`), testing, hooks, preview, update, remote, and the CLI. Format, which this model first listed, writes through the VFS.
+
+## 5. A live apply that steps down to a dry run
+
+*Agreed 2026-12-22.* Today one thing steps a call down: a person's live apply whose repair went beyond a match fix (the healer's sandwich rule).
+
+- **One way only.** A live apply can step down to a dry run; a dry run never becomes live.
+- **All or nothing.** Once a call steps down, nothing in the patch is written.
+- **It says so.** The result has its own status, `held_for_review`, never the status of a dry run the person asked for, with the reason and the blocks that wait on the person. Nothing retries it on its own, and no AI repair starts on it.
+- **Only the person releases it.** Applying the held blocks is a new apply, and counts as their okay.
+- **An error is not a step-down.** When an apply fails (the sync job's error path), the patch may be evaluated again to describe it, without writing; the result is reported as failed.
 
 ## Open
 
-
-
-- **Writers still to trace before they're placed in a tier:** publish's output path, update's `dist` folder, `.panic_lock` (written in the working directory), and what remote, preview and hooks' subprocesses write. Each goes in tier 1 (move to the VFS), 2 (scratch copy) or 3 (declared), on what the trace shows.
+- **Traced in round 4:** publish (its scratch folder and the control cache's output), update (`dist/`, from a person's route), `.panic_lock` (moved to the control folder). **Still to trace:** what remote's and preview's subprocesses write. Each goes in tier 1 (move to the VFS), 2 (scratch copy) or 3 (declared), on what the trace shows.

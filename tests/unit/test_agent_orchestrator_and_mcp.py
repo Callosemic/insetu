@@ -522,6 +522,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         # to them first; applying the repaired payload is their okay.
         self.assertEqual(res.get("mode"), "dry_run", res)
         self.assertEqual(res.get("held_for_review"), ["cell_bad_2"], res)
+        self.assertEqual(res.get("status"), "held_for_review", res)  # its own status: a live call held, not a dry run asked for
         self.assertNotIn("return 10", target_py.read_text(encoding="utf-8"))
         res_applied = sys_ctx.call("bridge.sync", text=res["healed_payload"], active_files=["vfs://alpha/overlap.py"],
                                    dry_run=False, wait=True)

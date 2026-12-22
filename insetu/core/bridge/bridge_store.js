@@ -359,7 +359,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
             telemetry: {
                 ...tel,
                 can_commit: canCommit,
-                status: canCommit ? 'dry_run_evaluated' : (actionRequired > 0 ? 'action_required' : 'failed'),
+                status: tel.status === 'held_for_review' ? 'held_for_review' : (canCommit ? 'dry_run_evaluated' : (actionRequired > 0 ? 'action_required' : 'failed')),  // nothing was written
                 summary: {
                     total_patches: totalPatches,
                     resolved,

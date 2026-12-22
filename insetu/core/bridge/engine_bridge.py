@@ -846,9 +846,10 @@ def _background_bridge_sync(
         except Exception:
             pass
         err_tel = json.loads(execute_bridge_sync(ctx.workspace_id, {**sync_payload, "dry_run": True}, ctx=ctx))  # describes, never writes
-        err_tel["worker_error"] = f"{type(e).__name__}: {e}"
+        failed = f"Transaction failed ({type(e).__name__}: {e}); the failed run may have written part of the patch: check the files."
+        err_tel.update(status="failed", can_commit=False, message=failed, worker_error=f"{type(e).__name__}: {e}")
         err_tel["heal_error"] = err_tel.get("heal_error") or f"{type(e).__name__}: {e}"
-        return {"message": err_tel.get("message", f"Transaction failed ({type(e).__name__}: {e})."), "artifact": err_tel}
+        return {"message": failed, "artifact": err_tel}
 
 
 @bridge_bp.worker("sweep_ledger")

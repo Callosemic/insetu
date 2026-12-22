@@ -26,9 +26,12 @@ leftovers of the last patch.
    owner's fast design (`middle_likeness`): each middle line trimmed of whitespace at both ends, the characters alike
    from the front and from the back counted first as a floor, then only what's left between them scored, exactly when
    it is small and by identical lines when it is large. It only helps match a SEARCH block, so a few points either way
-   don't matter; it stays fast on long blocks. Any other heal is the machine's: in a person's live call nothing is written, the call is
-   evaluated instead, and the repaired blocks come back to the panel (`held_for_review`), where applying them is the
-   person's okay. A machine's own call is judged by the machine's rules as before.
+   don't matter; it stays fast on long blocks. Any other heal is the machine's: in a person's live call nothing is written, the call steps
+   down to a dry run, whole, and the repaired blocks come back to the panel, where applying them is the person's okay.
+   The call says so with its own status, `held_for_review` (with the reason, and the blocks under `held_for_review`),
+   never `dry_run_evaluated`, which is a dry run the person asked for; when something else also stops the call, its
+   message follows the hold's. Nothing retries it or starts an AI repair on it (the write rules model's step-down rule, the owner's call
+   12-22). A machine's own call is judged by the machine's rules as before.
 3. **Read-only stops machines, not the person.** A candidate a person picks in the session's read-only set goes ahead;
    its patch is flagged `read_only_okayed` and the answer says the file is read-only in the session.
 4. **Protected configuration** (the owner's call 12-22 04:46 ET). `ctx://prompts` and `ctx://routines` are protected
@@ -69,7 +72,7 @@ leftovers of the last patch.
    never sent loses its "waits for your confirmation" flag. The panel shows a failed or unconfirmed transaction's
    message even when it has patches, and a transaction held for review. No whole-queue wait follows a map or a commit that already waited for its own
    writes (one that timed out failed person routes and, in the sync job, ran the live transaction again); the sync
-   job's error path evaluates as a dry run, so it never writes.
+   job's error path evaluates as a dry run, so it never writes, and reports `failed` (an error, not a step-down), saying the failed run may have written part of the patch.
 9. **The fire drill's flag** (the owner's call 12-22). `.panic_lock` lives in the control folder and is a control store
    (`INSETU_CONTROL_STORE_NAMES`), so no machine can create it; `app.py` reads and writes it there, and the lifeboat's
    reboot clears it there. A flag in the workspace root is no longer read.

@@ -567,8 +567,8 @@ export class InSetuExtBridge extends InSetuElement {
             <sutram-stack direction="col" gap="md">
                 <sutram-stack direction="col" gap="xs">
                     <sutram-stack direction="row" align="center" gap="sm" ?wrap=${true}>
-                        <sutram-icon name=${t.can_commit ? "check-circle-2" : "alert-triangle"} size="lg" intent=${t.can_commit ? "success" : "warning"}></sutram-icon>
-                        <h3>${t.can_commit ? (t.mode === 'live' ? 'Applied' : 'Verified — Ready to Apply') : 'Action Required'}</h3>
+                        <sutram-icon name=${t.can_commit && t.status !== 'held_for_review' ? "check-circle-2" : "alert-triangle"} size="lg" intent=${t.can_commit && t.status !== 'held_for_review' ? "success" : "warning"}></sutram-icon>
+                        <h3>${t.status === 'held_for_review' ? 'Held for your review — nothing was written' : (t.can_commit ? (t.mode === 'live' ? 'Applied' : 'Verified — Ready to Apply') : 'Action Required')}</h3>
                         ${t.healed_attempts ? html`<sutram-tag text="✨ AI Auto-Repaired (${t.healed_attempts} pass${t.healed_attempts > 1 ? 'es' : ''})" intent="highlight"></sutram-tag>` : ''}
                     </sutram-stack>
                     <sutram-label .text=${`Total: ${t.summary?.total_patches ?? 0} • Resolved: ${t.summary?.resolved ?? 0} • Skipped: ${t.summary?.auto_skipped ?? 0} • Confirm: ${t.summary?.action_required ?? 0} • Failed: ${t.summary?.failed ?? 0}`}></sutram-label>

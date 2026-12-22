@@ -2087,6 +2087,7 @@ insetu/
         │   ├── class TestTheSandwichTest(unittest.TestCase)
         │   ├── class TestACommittedSyncUnderASlowQueue(BridgeCase)
         │   ├── class TestTheSyncJobsErrorPath(BridgeCase)
+        │   ├── class TestAHeldLiveCall(unittest.TestCase) # The step-down rule (the owner, 12-22): a person's live call whose repair went beyond a match fix steps down to a dry run, whole, and says so...
         │   ├── class TestTopologyNamesAPersonsBuckets(BridgeCase)
         │   └── class TestTheIndexRoutesUnderASlowQueue(BridgeCase)
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...

@@ -530,7 +530,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                             } else {
                                                 this.setStatus(`✅ Applied ${activeFiles.length} file(s)!`, 2500);
                                             }
-                                        } else if (isAiAssisted && bStore.repairMode !== 'off' && tel?.status !== 'not_confirmed') {  // sent, may still land: never repaired and resent
+                                        } else if (isAiAssisted && bStore.repairMode !== 'off' && !['not_confirmed', 'held_for_review'].includes(tel?.status)) {  // sent, or held for the person: never repaired and resent
                                             this.setStatus('✨ Running dry-run AI repair on failed patch(es) for review...', null);
                                             const healJob = this.api.bindJobAction('bridge/sync', {
                                                 text: textVal,

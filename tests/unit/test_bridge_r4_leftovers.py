@@ -22,7 +22,7 @@ import insetu.core.session_writes as session_writes
 from types import SimpleNamespace
 
 from insetu.core.bridge.bridge_check import PROTECTED_CONFIRMATION_FLAG, record_authorship
-from insetu.core.bridge.bridge_sandwich import heal_keeps_sandwich, middle_likeness
+from insetu.core.bridge.bridge_sandwich import heal_keeps_sandwich, hold_machine_heals, middle_likeness
 import insetu.core.bridge.engine_bridge as engine_bridge_mod
 from insetu.core.bridge.engine_bridge import _background_bridge_sync, bridge_bp
 from insetu.core.cartographer.cartographer import cartographer_bp
@@ -236,6 +236,35 @@ class TestTheSyncJobsErrorPath(BridgeCase):
         self.assertIn("boom", answer["artifact"].get("worker_error", ""), answer)
         self.assertEqual(self.text("alpha/a.py"), "a = 1\n", "the error path wrote the patch")
         self.assertEqual(self.ledger(), [])
+        # An error, not a step-down: it doesn't read as a dry run or as held for review (the step-down rule, 12-22).
+        self.assertEqual((answer["artifact"]["status"], answer["artifact"]["can_commit"]), ("failed", False), answer)
+        self.assertIn("boom", answer["artifact"]["message"])
+        self.assertIn("may have written part of the patch", answer["artifact"]["message"])  # it can't know it didn't
+
+
+class TestAHeldLiveCall(unittest.TestCase):
+    """The step-down rule (the owner, 12-22): a person's live call whose repair went beyond a match fix steps down to a
+    dry run, whole, and says so with its own status, the reason and the blocks waiting on them."""
+
+    def test_the_held_call_has_its_own_status(self):
+        data = {"status": "dry_run_evaluated", "can_commit": True, "mode": "dry_run"}
+        hold_machine_heals(data, {"c2", "c1"}, persons_live_call=True)
+        self.assertEqual((data["status"], data["held_for_review"]), ("held_for_review", ["c1", "c2"]))
+        self.assertIn("nothing was written", data["message"])
+
+    def test_a_call_that_also_could_not_commit_says_both(self):
+        """The recheck (12-22): the rule says a stepped-down call always says so; what else stops it follows."""
+        data = {"status": "action_required", "can_commit": False, "mode": "dry_run", "message": "Confirm the file."}
+        hold_machine_heals(data, {"c1"}, persons_live_call=True)
+        self.assertEqual((data["status"], data["can_commit"], data["held_for_review"]), ("held_for_review", False, ["c1"]))
+        self.assertIn("nothing was written", data["message"])
+        self.assertTrue(data["message"].endswith("Also: Confirm the file."))
+
+    def test_no_hold_without_a_persons_live_call_or_a_machines_block(self):
+        for cells, live in (({"c1"}, False), (set(), True)):
+            data = {"status": "dry_run_evaluated", "can_commit": True}
+            hold_machine_heals(data, cells, persons_live_call=live)
+            self.assertEqual(data, {"status": "dry_run_evaluated", "can_commit": True})
 
 
 class TestTopologyNamesAPersonsBuckets(BridgeCase):
