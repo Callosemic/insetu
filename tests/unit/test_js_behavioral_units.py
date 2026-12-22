@@ -686,6 +686,43 @@ console.log('MOVED_PATH_REWRITE_OK');
         self.assertEqual(res.returncode, 0, f"Node moved-path test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn("MOVED_PATH_REWRITE_OK", res.stdout)
 
+    def test_a_held_result_keeps_its_status_when_cells_are_toggled(self):
+        """The step-down rule (the owner, 12-22): a live apply held for review wrote nothing, so switching its cells off
+        and on in the panel keeps `held_for_review`; an ordinary dry run's status still follows the cells."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+
+        node_script = """
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/system/store.js');
+const { BridgeStore } = await import('/static/extensions/bridge/bridge.js');
+const cells = [{ id: 'ok', file: 'vfs://alpha/a.py', active: true, content: 'x' },
+               { id: 'bad', file: 'vfs://alpha/b.py', active: true, content: 'y' }];
+const patches = [{ cell_id: 'ok', status: 'resolved' }, { cell_id: 'bad', status: 'failed' }];
+const run = (status, canCommit) => {
+    BridgeStore.setState({ cells: cells.map(c => ({ ...c })), viewMode: 'console',
+        telemetry: { mode: 'dry_run', status, can_commit: canCommit, patches, held_for_review: status === 'held_for_review' ? ['ok'] : undefined } });
+    const seen = [];
+    for (const id of ['bad', 'bad', 'ok', 'ok']) {
+        BridgeStore.getState().toggleCellActive(id);
+        seen.push(BridgeStore.getState().telemetry.status);
+    }
+    return seen;
+};
+assert.deepEqual(run('held_for_review', false), ['held_for_review', 'held_for_review', 'held_for_review', 'held_for_review']);
+assert.deepEqual(run('action_required', false), ['dry_run_evaluated', 'failed', 'failed', 'failed']);
+console.log('HELD_STATUS_KEPT_OK');
+"""
+        res = execute_binary(
+            ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        self.assertEqual(res.returncode, 0, f"Node held-status test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        self.assertIn("HELD_STATUS_KEPT_OK", res.stdout)
+
     def test_a_pinned_renames_skip_shows_as_a_warning_tag(self):
         """The c2 check (round c2b): a resolved RENAME that skipped files in repositories not pinned says so with a
         warning tag naming the count, not a danger line."""
