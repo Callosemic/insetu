@@ -2,6 +2,45 @@
 
 <!-- version list -->
 
+## v0.53.0 (2026-12-22)
+
+### Bug Fixes
+
+- **preview**: A machine starts static previews only (#148 stopgap)
+  ([`c5ad08b`](https://github.com/Callosemic/insetu/commit/c5ad08bb7ad359c521f77eec98ee4944e3919b49))
+
+### Documentation
+
+- **bridge**: List the breaking changes in 0.53.0
+  ([`333bd0b`](https://github.com/Callosemic/insetu/commit/333bd0be713fc045f62ee7b9c581894ef785a02a))
+
+### Features
+
+- **bridge**: A held live apply has its own status, held_for_review
+  ([`eb59db2`](https://github.com/Callosemic/insetu/commit/eb59db2f79347cf2746c32941f1c64fba3c8bfff))
+
+- **bridge**: Exact patch URIs, person-only confirmations, session-scoped machine writes and
+  read-only MCP
+  ([`9824130`](https://github.com/Callosemic/insetu/commit/9824130799b524a997c14fa31152a2a4665b96a7))
+
+- **bridge**: Five stages on akasa identities, one batch door, read-only sets under session leases
+  ([`1ebbed0`](https://github.com/Callosemic/insetu/commit/1ebbed0930043127ba1f437a5f1e5d38c6f80c0d))
+
+- **cartographer**: Keep CODE_INDEX markers in the ledger, not the index
+  ([`a28c3c6`](https://github.com/Callosemic/insetu/commit/a28c3c6f5dffe4c715cc1915a3d5e4c36b47ef19))
+
+- **write-gate**: Gate-fix round 4: authorship, protected configuration, every writer declared
+  ([`fd4a689`](https://github.com/Callosemic/insetu/commit/fd4a689734ec8f5a143b5b341abb375186120aa8))
+
+### Breaking Changes
+
+- **bridge**: Needs akasa>=0.16.0,<0.17. InSetuContext.resolve_path takes keyword-only real_path=
+  and returns None for a bare or relative path (the is_absolute_artifact flag is gone). A path that
+  doesn't resolve to a file identity, or isn't written as its canonical URI, is refused. No path in
+  a patch follows an earlier move. The session rule checks read-only first with nothing exempt, so
+  upkeep, protected files and control folders no longer skip it.
+
+
 ## v0.52.0 (2026-12-17)
 
 ### Bug Fixes
