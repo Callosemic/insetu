@@ -30,7 +30,6 @@ from insetu.core.agent.session_ledger import (
 )
 from insetu.core.agent.session_views import compact_session_history, load_session_messages_state
 from insetu.core.agent.session_housekeeping import (
-    settle_bind_active_job,
     settle_budget_ratchet,
     settle_delete_session,
     settle_worker_error,
@@ -716,13 +715,15 @@ class TestTurnSettlement(unittest.TestCase):
             "    ctx.get_db('agent').get_all('chat_messages')\n"
             "    ctx.db.execute('SELECT * FROM session_json_quarantine WHERE session_id=?', ('s1',))\n"
             "    ctx.db.get_all('session_json_quarantine')\n"
+            "    ctx.db.execute('SELECT prompt FROM waiting_prompts WHERE session_id=?', ('s1',))\n"
+            "    ctx.get_db('agent').get_all('waiting_prompts')\n"
         )
         violations = []
         with patch("tests.fitness.rules_python.report_violation", side_effect=lambda rule, fp, ln, msg: violations.append((rule, ln, msg))):
             eng_path = Path("insetu/core/agent/engine_agent.py")
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(bad_read_src))
             hits = [v for v in violations if v[0] == "SESSION_TABLE_SINGLE_READER"]
-            self.assertEqual(len(hits), 8, f"Expected 8 SESSION_TABLE_SINGLE_READER violations, got: {hits}")
+            self.assertEqual(len(hits), 10, f"Expected 10 SESSION_TABLE_SINGLE_READER violations, got: {hits}")
 
             violations.clear()
             sl_path = Path("insetu/core/agent/session_ledger.py")
@@ -744,7 +745,7 @@ class TestTurnSettlement(unittest.TestCase):
             )
 
     def test_submit_prompt_commits_user_message_before_job_dispatch(self):
-        """submit_prompt commits the user message before ctx.jobs.submit runs, and a fast-failing worker's NULL active_job_id is never clobbered."""
+        """submit_prompt commits the user message and the turn's job id before ctx.jobs.submit runs, so a fast-failing worker's NULL active_job_id is never clobbered."""
         agent_ctx = agent_bp.get_context("default")
         sid = "ses_prompt_order"
         self._seed_session(agent_ctx, sid)
@@ -757,34 +758,29 @@ class TestTurnSettlement(unittest.TestCase):
                 (sid,),
             ).fetchone()
             observed_in_submit["message"] = row_msg["content"] if row_msg else None
-            # Simulate a fast-failing worker clearing active_job_id before settle_bind_active_job runs
-            settle_worker_error(agent_ctx, sid)
-            return "job_fast_fail_1"
+            observed_in_submit["job_id"] = session_ledger.get_session_row(agent_ctx, sid)["active_job_id"]
+            settle_worker_error(agent_ctx, sid, turn=kwargs["job_id"])  # a worker that fails before submit returns
+            return kwargs["job_id"]
 
         with patch.object(type(agent_ctx.jobs), "submit", _fake_submit):
             res = agent_ctx.call("agent.prompt", wait=False, session_id=sid, prompt="Hello before dispatch")
 
-        self.assertEqual(res["job_id"], "job_fast_fail_1")
+        self.assertEqual(res["job_id"], observed_in_submit["job_id"], "the turn's id is on the session before its job is queued")
         self.assertEqual(observed_in_submit.get("message"), "Hello before dispatch")
         s_row = agent_ctx.db.execute("SELECT active_job_id FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()
-        self.assertIsNone(s_row["active_job_id"], "Conditional bind must not overwrite active_job_id=NULL set by a fast-settling worker")
+        self.assertIsNone(s_row["active_job_id"], "nothing puts the failed turn's id back")
 
-        # Normal path: pending token still matches -> active_job_id binds cleanly
-        now = time.time()
-        settle_prompt_submission(
-            agent_ctx,
-            session_id=sid,
-            is_resume=True,
-            prompt_content="resume",
-            raw_prompt="resume",
-            envelope_snapshot=None,
-            auto_title="",
-            job_id="pending_tok_2",
-            now=now,
-        )
-        settle_bind_active_job(agent_ctx, session_id=sid, job_id="job_normal_2", expected_current="pending_tok_2", now=now)
-        s_row2 = agent_ctx.db.execute("SELECT active_job_id FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()
-        self.assertEqual(s_row2["active_job_id"], "job_normal_2")
+    def test_a_turns_failure_clears_only_its_own_job_id(self):
+        """A stopped turn's thread can end after the session's next turn was recorded; its failure leaves that one alone."""
+        agent_ctx = agent_bp.get_context("default")
+        sid = "ses_own_failure"
+        self._seed_session(agent_ctx, sid)
+        with session_transaction(agent_ctx):
+            session_ledger.set_session_active_job(agent_ctx, sid, "age_next")
+        settle_worker_error(agent_ctx, sid, turn="age_stopped")
+        self.assertEqual(session_ledger.get_session_row(agent_ctx, sid)["active_job_id"], "age_next")
+        settle_worker_error(agent_ctx, sid, turn="age_next")
+        self.assertIsNone(session_ledger.get_session_row(agent_ctx, sid)["active_job_id"])
 
     def test_completed_turn_preserves_mid_turn_mutations_and_skips_deleted_session(self):
         """settle_completed_turn re-reads live session state inside the transaction so mid-turn budget ratchets and plan promotions are never clobbered, and deleted sessions leave no orphan messages."""
@@ -1044,6 +1040,8 @@ class TestTurnSettlement(unittest.TestCase):
             "    ctx.get_db('agent').insert_or_replace('chat_messages', {'message_id': 'm1'})\n"
             "    ctx.db.execute('INSERT INTO session_json_quarantine (quarantine_id) VALUES (?)', ('q1',))\n"
             "    ctx.db.delete('session_json_quarantine', 'session_id', 's1')\n"
+            "    ctx.db.execute('DELETE FROM waiting_prompts WHERE session_id=?', ('s1',))\n"
+            "    ctx.db.insert_or_replace('waiting_prompts', {'waiting_id': 'w1'})\n"
         )
         ok_read_src = (
             "def ok_read(ctx):\n"
@@ -1054,7 +1052,7 @@ class TestTurnSettlement(unittest.TestCase):
             eng_path = Path("insetu/core/agent/engine_agent.py")
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(bad_src))
             single_writer_hits = [v for v in violations if v[0] == "SESSION_TABLE_SINGLE_WRITER"]
-            self.assertEqual(len(single_writer_hits), 9, f"Expected 9 SESSION_TABLE_SINGLE_WRITER violations, got: {single_writer_hits}")
+            self.assertEqual(len(single_writer_hits), 11, f"Expected 11 SESSION_TABLE_SINGLE_WRITER violations, got: {single_writer_hits}")
 
             violations.clear()
             BackendFitnessVisitor(eng_path, eng_path.name, is_test=False).visit(ast.parse(ok_read_src))

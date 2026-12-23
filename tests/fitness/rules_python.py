@@ -317,7 +317,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/core/fs/fs.js": 1529,  # Nov 19: ensureFreshContext drops cached text when a recompile starts
     "insetu/extensions/tracker/ext_tracker.js": 2932,
     "insetu/core/topology/engine_topology.py": 2244,  # Dec 19 (was 2245): the lazy mount hook mounts only the volume a lookup missed (bridge cut); Dec 8 (was 2202): +11, the ledger keeps a file that is on disk whichever writer's job runs first, and one slew loop starts; +15, each resolve job drains only its own writers' rows, one resolve at a time per workspace; +17, the slew loop starts clean and runs each writer's events, in order, under its origin and baggage; Nov 9 (was 2170)
-    "insetu/core/agent/agent.js": 985,  # Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
+    "insetu/core/agent/agent.js": 905,  # Dec 22 (was 985): sending and following turns moved to agent_turns.js; Nov 27 (was 1047): Extracted renderAgentMessageItem into agent_staged_stacks.js
     "insetu/core/system/components/ui_system_settings.js": 1808,  # Dec 7 (was 1845): the settings action handler moved to ui_settings_actions.js; Nov 19 (was 1864): gear menu moved to dropdown items
     "insetu/core/fs/fs_store.js": 802,  # Nov 19: copyTextFromPromise (U3); owed back by the fs split (Wave 3.1)
 
@@ -397,6 +397,9 @@ def _package_scope_of_module(module_name: str) -> str:
 
 
 DIRECT_WRITERS_SEEN: set = set()  # declared direct writers seen writing in this sweep (DIRECT_WRITER_STALE)
+# The agent database's tables that only session_ledger.py reads and writes.
+SESSION_TABLES = ("chat_sessions", "chat_messages", "session_json_quarantine", "waiting_prompts")
+
 _IO_MODULES = ("os", "shutil", "io", "codecs", "tarfile", "gzip", "bz2", "lzma", "zipfile")
 _MODE_SECOND = frozenset(["io.open", "codecs.open", "io.FileIO", "tarfile.open", "tarfile.TarFile", "gzip.open", "gzip.GzipFile", "bz2.open",
                           "bz2.BZ2File", "lzma.open", "lzma.LZMAFile", "zipfile.ZipFile", "zipfile.PyZipFile"])
@@ -500,7 +503,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         return ""
 
     def _check_session_table_sql_write(self, node: ast.AST) -> None:
-        """Flags SQL writes to chat_sessions or chat_messages outside session_ledger.py."""
+        """Flags SQL writes to SESSION_TABLES outside session_ledger.py."""
         if self.is_test or self.filename in ("session_ledger.py", "rules_python.py"):
             return
         if id(node) in self._nested_str_expr_ids or id(node) in self._docstring_constant_ids:
@@ -509,7 +512,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if not text:
             return
         if re.search(
-            r'\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+["`\[]?(?:chat_sessions|chat_messages|session_json_quarantine)\b',
+            r'\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+["`\[]?(?:' + '|'.join(SESSION_TABLES) + r')\b',
             text,
             re.IGNORECASE,
         ):
@@ -517,7 +520,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 "SESSION_TABLE_SINGLE_WRITER",
                 self.filepath,
                 getattr(node, "lineno", 1),
-                "SQL write to chat_sessions/chat_messages outside session_ledger.py is banned. Route all session table mutations through session_ledger.py writers.",
+                f"SQL write to {'/'.join(SESSION_TABLES)} outside session_ledger.py is banned. Route all session table mutations through session_ledger.py writers.",
             )
 
     def _check_llm_telemetry_sql(self, node: ast.AST) -> None:
@@ -542,7 +545,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             )
 
     def _check_session_table_sql_read(self, node: ast.AST) -> None:
-        """Flags direct SQL SELECT reads from chat_sessions or chat_messages outside session_ledger.py."""
+        """Flags direct SQL SELECT reads from SESSION_TABLES outside session_ledger.py."""
         if self.is_test or self.filename in ("session_ledger.py", "rules_python.py"):
             return
         if id(node) in self._nested_str_expr_ids or id(node) in self._docstring_constant_ids:
@@ -551,7 +554,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
         if not text:
             return
         if re.search(
-            r'\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+["`\[]?(?:chat_sessions|chat_messages|session_json_quarantine)\b',
+            r'\bSELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+["`\[]?(?:' + '|'.join(SESSION_TABLES) + r')\b',
             text,
             re.IGNORECASE,
         ):
@@ -559,7 +562,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 "SESSION_TABLE_SINGLE_READER",
                 self.filepath,
                 getattr(node, "lineno", 1),
-                "Direct SELECT read of chat_sessions/chat_messages outside session_ledger.py is banned. Route all session table reads through session_ledger.py readers so superseded rows are filtered consistently.",
+                f"Direct SELECT read of {'/'.join(SESSION_TABLES)} outside session_ledger.py is banned. Route all session table reads through session_ledger.py readers so superseded rows are filtered consistently.",
             )
 
     @staticmethod
@@ -1020,9 +1023,9 @@ class BackendFitnessVisitor(ast.NodeVisitor):
             self._check_child_env_and_fetch(node)
             self._check_protected_write_homes(node)
             self._check_llm_call_origin(node)
-            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_housekeeping.py, session_views.py, session_heal.py, session_rewind.py, and session_ledger.py outside session_transaction()
+            # SESSION_COMMIT_SINGLE_OWNER: agent DB commits are banned in engine_agent.py, plan_ledger.py, turn_settlement.py, session_housekeeping.py, session_views.py, session_heal.py, session_rewind.py, session_turns.py, prompt_entry.py, and session_ledger.py outside session_transaction()
             if (
-                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_housekeeping.py", "session_views.py", "session_heal.py", "session_rewind.py", "session_ledger.py")
+                self.filename in ("engine_agent.py", "plan_ledger.py", "turn_settlement.py", "session_housekeeping.py", "session_views.py", "session_heal.py", "session_rewind.py", "session_turns.py", "prompt_entry.py", "session_ledger.py")
                 and not (self.filename == "session_ledger.py" and self.current_function_name == "session_transaction")
                 and isinstance(node.func, ast.Attribute)
                 # The ctx.db wrapper's delete/update/insert_or_replace commit internally, so they count as commits.
@@ -1038,7 +1041,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                     node.lineno,
                     f"Agent DB .{node.func.attr}() in '{self.filename}' commits (the ctx.db wrapper's delete/update/insert_or_replace commit internally). All agent DB commits are owned by session_ledger.session_transaction(); write with ctx.db.execute() inside it.",
                 )
-            # SESSION_TABLE_SINGLE_WRITER: ctx.db / aliased db / ctx.get_db('agent') wrapper writes targeting chat_sessions or chat_messages
+            # SESSION_TABLE_SINGLE_WRITER: ctx.db / aliased db / ctx.get_db('agent') wrapper writes targeting SESSION_TABLES
             if (
                 self.filename not in ("session_ledger.py", "rules_python.py")
                 and isinstance(node.func, ast.Attribute)
@@ -1050,7 +1053,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 )
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value in ("chat_sessions", "chat_messages", "session_json_quarantine")
+                and node.args[0].value in SESSION_TABLES
             ):
                 report_violation(
                     "SESSION_TABLE_SINGLE_WRITER",
@@ -1058,7 +1061,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                     node.lineno,
                     f"Direct agent DB .{node.func.attr}('{node.args[0].value}', ...) outside session_ledger.py is banned. Route through session_ledger.py writers.",
                 )
-            # SESSION_TABLE_SINGLE_READER: ctx.db / aliased db / ctx.get_db('agent') wrapper reads targeting chat_sessions or chat_messages
+            # SESSION_TABLE_SINGLE_READER: ctx.db / aliased db / ctx.get_db('agent') wrapper reads targeting SESSION_TABLES
             if (
                 self.filename not in ("session_ledger.py", "rules_python.py")
                 and isinstance(node.func, ast.Attribute)
@@ -1070,7 +1073,7 @@ class BackendFitnessVisitor(ast.NodeVisitor):
                 )
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value in ("chat_sessions", "chat_messages", "session_json_quarantine")
+                and node.args[0].value in SESSION_TABLES
             ):
                 report_violation(
                     "SESSION_TABLE_SINGLE_READER",

@@ -5,16 +5,12 @@ import re
 import time
 import uuid
 import json
-import threading
 from typing import TypedDict, List, Dict, Any, Optional, Union, Literal, Tuple
 from insetu.core.sdk import InSetuExtension, slugify
 from insetu.core.utils_core import InSetuURI, get_available_contexts
-from .commands import (
-    parse_colon_command_tokens as _parse_colon_command_tokens,
-    parse_slash_command as _parse_slash_command,
-)
 from .envelope import RoutineEnvelope
 from .plan_ledger import ensure_plan_file_payload as _ensure_plan_file_payload
+from .prompt_entry import command_of, entry_snapshot, read_prompt, turn_inputs
 from .session_errors import SessionActionError, SessionNotFoundError
 from .session_json import heal_session_row_in_memory as _heal_session_row_in_memory
 from .session_ledger import (
@@ -22,14 +18,13 @@ from .session_ledger import (
     get_latest_live_user_message as _get_latest_live_user_message,
     get_session_first_message_ts as _get_session_first_message_ts,
     get_session_row as _get_session_row,
-    is_message_superseded as _is_message_superseded,
     list_live_session_messages as _list_live_session_messages,
     list_sessions as _list_sessions,
 )
+from .session_turns import admission, admit, finish_turn, start_turn, stop_rewound_turns, stop_session, take_back, turn_is_void, turn_state, turn_stopped
 from .session_views import compact_session_history as _compact_session_history
 from .session_housekeeping import (
     settle_archive_session,
-    settle_bind_active_job,
     settle_budget_ratchet,
     settle_cancel_turn,
     settle_create_session,
@@ -52,7 +47,6 @@ from .turn_settlement import (
 )
 from .schemas.plan import (
     format_active_plan_meta_projection as _format_active_plan_meta,
-    normalize_plan_uris as _normalize_plan_uris,
 )
 from insetu.core.llm.llm_telemetry import (
     resolve_session_budget_state as _resolve_session_budget_state,
@@ -62,7 +56,6 @@ from .routine_loader import (
     approve_routine_uri_fix_payload as _approve_routine_uri_fix_payload,
     delete_routine_override_payload as _delete_routine_override_payload,
     list_available_routines,
-    load_routine_definition,
     save_routine_definition_payload as _save_routine_definition_payload,
 )
 from insetu.core.agent.routine_check import attach_routine_problems, forget_routine_problems
@@ -126,6 +119,10 @@ AGENT_SCHEMA = {
         "compacted_into_id": "TEXT DEFAULT ''", "timestamp": "REAL", "turn_index": "INTEGER DEFAULT 0",
         "context_hashes_json": "TEXT DEFAULT '{}'", "superseded_by": "TEXT DEFAULT ''"
     },
+    "waiting_prompts": {
+        "waiting_id": "TEXT PRIMARY KEY", "session_id": "TEXT NOT NULL", "words": "TEXT NOT NULL", "command_json": "TEXT NOT NULL",
+        "payload_json": "TEXT NOT NULL", "origin": "TEXT NOT NULL", "sent_at": "REAL NOT NULL"
+    },
     "session_json_quarantine": {
         "quarantine_id": "TEXT PRIMARY KEY", "session_id": "TEXT NOT NULL", "column_name": "TEXT NOT NULL",
         "raw_value": "TEXT", "error_message": "TEXT DEFAULT ''", "restored_from_msg_id": "TEXT DEFAULT ''",
@@ -133,8 +130,6 @@ AGENT_SCHEMA = {
     }
 }
 
-_CANCELLED_SESSIONS = set()
-_CANCEL_LOCK = threading.Lock()
 TURN_RUN_DEADLINE_SECONDS = 6 * 3600  # a turn's run deadline (ADR 0020): a placeholder until measured
 agent_bp = InSetuExtension(
     'agent', __name__, title="Agent Harness",
@@ -167,16 +162,6 @@ ChatSessionPayload = TypedDict("ChatSessionPayload", {"title": str})
 ChatSessionManagePayload = TypedDict("ChatSessionManagePayload", {"session_id": str, "title": str, "archived": bool}, total=False)
 
 
-def _synthesize_session_title_from_prompt(raw_prompt: str) -> str:
-    """Derives a concise, human-readable conversation title from the first user prompt."""
-    cleaned = re.sub(r'^/(?:user:[a-zA-Z0-9_:-]+|[a-zA-Z0-9_:-]+)\s*', '', (raw_prompt or '').strip())
-    if not cleaned or cleaned.startswith("<<<<<<<"):
-        return ""
-    first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
-    first_line = re.sub(r'vfs://[A-Za-z0-9_./-]+/([A-Za-z0-9_.-]+)', r'\1', first_line)
-    if len(first_line) > 54:
-        first_line = first_line[:51].rstrip() + "..."
-    return first_line
 ChatPromptPayload = TypedDict("ChatPromptPayload", {
     "session_id": str, "prompt": str, "mode": str, "profile_id": str, "attached_files": List[str],
     "read_only_files": List[str], "pinned_repos": List[str], "routine_id": str, "transport": str,
@@ -184,6 +169,9 @@ ChatPromptPayload = TypedDict("ChatPromptPayload", {
     "pill": str, "epistemic_mode": str, "scope_mode": str,
 }, total=False)
 AgentSessionActionPayload = TypedDict("AgentSessionActionPayload", {"session_id": str, "transaction_id": str, "committed_files": List[str], "action": str, "task_id": str, "repo": str, "task_actions": List[Dict[str, Any]]}, total=False)
+
+
+AgentWaitingPayload = TypedDict("AgentWaitingPayload", {"session_id": str, "waiting_id": str}, total=False)
 
 
 @agent_bp.route('record_transaction', methods=['POST'], request_schema=AgentSessionActionPayload, risk="ui_only", mcp_expose=False, docstring="[sync] Records a committed Yomama Bridge transaction and its modified files on the active chat session so /undo, plan steps, and working-set TTL stay synchronized.")
@@ -328,7 +316,8 @@ def api_delete_session(ctx, session_id):
     clean_sid = str(session_id or "").strip()
     if not clean_sid:
         return {"error": "session_id is required"}, 400
-    return settle_delete_session(ctx, clean_sid)
+    with admission(ctx.workspace_id, clean_sid):  # never while its next turn is starting
+        return settle_delete_session(ctx, clean_sid)
 
 
 AgentIngestReplyPayload = TypedDict("AgentIngestReplyPayload", {"session_id": str, "role": str, "raw_text": str}, total=False)
@@ -363,7 +352,9 @@ def delete_chat_message(ctx, message_id):
     if not message_id:
         return {"error": "message_id is required"}, 400
     try:
-        return settle_forward_rewind(ctx, message_id=message_id, restore_composer=False)
+        rewound = settle_forward_rewind(ctx, message_id=message_id, restore_composer=False)
+        stop_rewound_turns(ctx, rewound["session_id"])
+        return rewound
     except (SessionRewindError, SessionNotFoundError) as exc:
         return {"error": exc.message}, exc.status_code
 
@@ -380,7 +371,9 @@ def api_rewind_session(ctx):
         return {"error": "message_id or session_id is required"}, 400
     restore_comp = bool(data["restore_composer"]) if "restore_composer" in data else True
     try:
-        return settle_forward_rewind(ctx, message_id=msg_id, session_id=ses_id, restore_composer=restore_comp)
+        rewound = settle_forward_rewind(ctx, message_id=msg_id, session_id=ses_id, restore_composer=restore_comp)
+        stop_rewound_turns(ctx, rewound["session_id"])
+        return rewound
     except (SessionRewindError, SessionNotFoundError) as exc:
         return {"error": exc.message}, exc.status_code
 
@@ -388,24 +381,39 @@ def api_rewind_session(ctx):
 @agent_bp.route('messages/<session_id>', methods=['GET'], docstring="[sync] Retrieves canonical message history (annotated with active compaction tier), compacted view ledger, working-set state, token ledger, and plan contracts for a specific chat session.")
 def get_messages(ctx, session_id):
     return load_session_state(ctx, session_id)
-@agent_bp.route('cancel', methods=['POST'], request_schema=AgentSessionActionPayload, docstring="[sync] Signals an active agent turn to abort before the next LLM call or VFS mutation, and clears any paused handoff checkpoint.")
+
+
+@agent_bp.route('cancel', methods=['POST'], request_schema=AgentSessionActionPayload, docstring="[sync] Stops the session's agent turn, which ends before its next LLM call or VFS mutation and records nothing more, clears any paused handoff checkpoint, and hands a person's waiting prompts back in 'returned'.")
 def cancel_agent_turn(ctx):
     data = ctx.payload or {}
     session_id = str(data.get("session_id") or "").strip()
     if not session_id:
         return {"error": "session_id required"}, 400
-    with _CANCEL_LOCK:
-        _CANCELLED_SESSIONS.add((ctx.workspace_id, session_id))
-    row = _get_session_row(ctx, session_id)
-    if row and row.get("active_job_id"):
-        w_conn = ctx.get_db("workers")
-        w_conn.execute(
-            "UPDATE immediate_jobs SET status='failed', status_message='Cancelled by user.' WHERE id=?",
-            (row["active_job_id"],),
-        )
+
+    def settle(job_id: str) -> None:
+        w_conn = ctx.get_db("workers")  # the person sees it stopped at once; its thread ends later
+        w_conn.execute("UPDATE immediate_jobs SET status='failed', status_message='Cancelled by user.' WHERE id=?", (job_id,))
         w_conn.commit()
-    settle_cancel_turn(ctx, session_id)
-    return {"status": "cancelled", "session_id": session_id}
+        settle_cancel_turn(ctx, session_id)
+
+    return {"status": "cancelled", "session_id": session_id, "returned": stop_session(ctx, session_id, settle)}
+
+
+@agent_bp.route('waiting', methods=['GET'], audience="human", mcp_expose=False, docstring="[sync] A session's live turn (live_job_id), the prompts that wait, and when they go in (goes_in: after_turn, after_stop or with_next).")
+def get_waiting_prompts(ctx):
+    """A session's live turn, the prompts that wait, and when they go in (human-only)."""
+    session_id = str((ctx.payload or {}).get("session_id") or "").strip()
+    return turn_state(ctx, session_id) if session_id else ({"error": "session_id is required"}, 400)
+
+
+@agent_bp.route('waiting/remove', methods=['POST'], request_schema=AgentWaitingPayload, audience="human", risk="ui_only", mcp_expose=False, docstring="[sync] Takes back one prompt that waits for the session's live turn to end; it is returned in 'returned'.")
+def api_remove_waiting_prompt(ctx):
+    """Takes back one waiting prompt; it is returned in 'returned' (human-only)."""
+    data = ctx.payload or {}
+    session_id, waiting_id = str(data.get("session_id") or "").strip(), str(data.get("waiting_id") or "").strip()
+    if not session_id or not waiting_id:
+        return {"error": "session_id and waiting_id are required"}, 400
+    return {"status": "success", "returned": take_back(ctx, session_id, waiting_id), **turn_state(ctx, session_id)}
 
 
 @agent_bp.route('undo', methods=['POST'], request_schema=AgentSessionActionPayload, docstring="[sync] Reverts the most recent Yomama Bridge transaction for this chat session.")
@@ -427,195 +435,71 @@ def undo_last_agent_turn(ctx):
     return settle_undo(ctx, session_id=session_id, transaction_id=tx_id, revert_result=rev_res)
 
 
-@agent_bp.route('prompt', methods=['POST'], request_schema=ChatPromptPayload, docstring="Dispatches a new user prompt into the background declarative agent worker chain.")
+@agent_bp.route('prompt', methods=['POST'], request_schema=ChatPromptPayload, docstring="Dispatches a new user prompt into the background declarative agent worker chain. While the session runs a turn, a person's prompt waits (status 'waiting') and goes in when that turn completes; a machine's is refused.")
 def submit_prompt(ctx):
     data = ctx.payload or {}
-    session_id = data.get("session_id")
     raw_prompt = str(data.get("prompt") or "").strip()
-    explicit_mode = str(data.get("mode") or "").strip().lower().lstrip("/")
-    if explicit_mode == "undo" or raw_prompt.lower() == "/undo":
-        return ctx.call("agent.undo", session_id=session_id, transaction_id=data.get("transaction_id"))
+    if str(data.get("mode") or "").strip().lower().lstrip("/") == "undo" or raw_prompt.lower() == "/undo":
+        return ctx.call("agent.undo", session_id=data.get("session_id"), transaction_id=data.get("transaction_id"))
     try:
-        attached_files = _normalize_plan_uris(data.get("attached_files"))
-        read_only_files = _normalize_plan_uris(data.get("read_only_files"))
-    except (ValueError, TypeError) as exc:
-        return {"error": str(exc)}, 400
-    is_checkpoint_resume = bool(data.get("resume_checkpoint"))
-    routine_id = str(data.get("routine_id") or "workspace_turn").strip()
-    if not raw_prompt and routine_id and routine_id != "workspace_turn":
-        raw_prompt = f"/{routine_id}"
-    if not raw_prompt and is_checkpoint_resume:
-        raw_prompt = "Resume from budget checkpoint"
-    if not session_id or not raw_prompt:
-        return {"error": "session_id and prompt are required"}, 400
-    parsed_colon = _parse_colon_command_tokens(raw_prompt)
-    if parsed_colon["target"] and parsed_colon["target"] not in ("auto", "code", "plan", "ask", "yomama", "undo"):
-        cand_target = parsed_colon["target"]
-        for r_summary in list_available_routines(ctx):
-            r_slash = str(r_summary.get("slash_command") or "").lstrip("/").lower()
-            if cand_target in (r_summary.get("id", "").lower(), r_slash):
-                routine_id = r_summary["id"]
-                break
-    try:
-        routine_def = load_routine_definition(ctx, routine_id)
-    except Exception:
-        routine_def = None
-    resolved_mode, clean_prompt = _parse_slash_command(raw_prompt, data.get("mode"), routine=routine_def)
-    if resolved_mode == "undo":
-        return ctx.call("agent.undo", session_id=session_id, transaction_id=data.get("transaction_id"))
+        read = read_prompt(ctx, data)
+        if read.mode == "undo":
+            return ctx.call("agent.undo", session_id=read.session_id, transaction_id=data.get("transaction_id"))
+        answer = admit(ctx, read.session_id, read.words, command_of(read, data), data, resumes=read.resumes, start=lambda payload, waiting_ids: _start_prompt(ctx, payload, waiting_ids))
+    except (SessionActionError, SessionNotFoundError) as exc:
+        return {"error": exc.message}, exc.status_code
+    return answer, (200 if answer["status"] == "waiting" else 202)
 
-    with _CANCEL_LOCK:
-        _CANCELLED_SESSIONS.discard((ctx.workspace_id, session_id))
 
-    now = time.time()
-    is_handoff_resume = isinstance(data.get("handoff_responses"), dict) and len(data["handoff_responses"]) > 0
-    is_resume = bool(is_handoff_resume or is_checkpoint_resume)
-    user_env_snap: Optional[Dict[str, Any]] = None
-    auto_title = ""
-    if not is_resume:
-        pre_s_row = _get_session_row(ctx, session_id)
-        pre_ws, pre_plan, pre_hashes, pre_handoff_test_ts, pre_handoff_test_rid = [], None, {}, 0.0, ""
-        pre_plan_path = str((pre_s_row.get("active_plan_path") if pre_s_row else "") or "").strip()
-        if pre_s_row:
-            healed_pre = _heal_session_row_in_memory(
-                pre_s_row,
-                lambda: _list_live_session_messages(ctx, session_id, role="assistant"),
-            )
-            pre_ws = [w for w in healed_pre["working_set"] if isinstance(w, dict) and w.get("filepath")]
-            p_loaded = healed_pre["active_plan"]
-            pre_plan = p_loaded if (isinstance(p_loaded, dict) and p_loaded.get("tasks")) else None
-            wc_loaded = healed_pre["web_chat_state"]
-            pre_hashes = wc_loaded.get("sent_hashes") or {}
-            pre_handoff_test_ts = float(wc_loaded.get("last_handoff_test_ts") or 0.0)
-            pre_handoff_test_rid = str(wc_loaded.get("last_handoff_test_run_id") or "")
-        prev_by_fp = {w["filepath"]: w for w in pre_ws if isinstance(w, dict) and w.get("filepath")}
-        reconciled_pre_ws: List[Dict[str, Any]] = []
-        seen_pre_fp = set()
-        for tier_name, default_upin, uri_list in (("pinned", True, attached_files or []), ("reference", False, read_only_files or [])):
-            for raw_u in uri_list:
-                try:
-                    norm_u = str(InSetuURI(raw_u))
-                    if norm_u not in seen_pre_fp:
-                        prev_e = prev_by_fp.get(norm_u) or {}
-                        reconciled_pre_ws.append({
-                            "filepath": norm_u,
-                            "tier": tier_name,
-                            "idle_turns": int(prev_e.get("idle_turns") or 0),
-                            "user_pinned": bool(prev_e.get("user_pinned", default_upin)),
-                            "run_pin": bool(prev_e.get("run_pin", False)),
-                        })
-                        seen_pre_fp.add(norm_u)
-                except Exception:
-                    pass
-        for prev_e in pre_ws:
-            fp_rp = prev_e.get("filepath")
-            if prev_e.get("run_pin") and fp_rp and fp_rp not in seen_pre_fp:
-                reconciled_pre_ws.append({
-                    "filepath": fp_rp,
-                    "tier": prev_e.get("tier") or "pinned",
-                    "idle_turns": int(prev_e.get("idle_turns") or 0),
-                    "user_pinned": bool(prev_e.get("user_pinned", False)),
-                    "run_pin": True,
-                })
-                seen_pre_fp.add(fp_rp)
-        pre_ws = reconciled_pre_ws
-        scope_str = str(parsed_colon.get("scope") or data.get("scope") or "").strip()
-        cmd_pill = (
-            f"/{routine_id}{':' + scope_str if scope_str else ''}"
-            if (resolved_mode == "user" and routine_id and routine_id != "workspace_turn")
-            else f"/{resolved_mode or 'auto'}"
+def _start_prompt(ctx, data: Dict[str, Any], waiting_ids: List[str]) -> Dict[str, Any]:
+    """Starts a prompt's turn: records its message, in place of the waiting prompts it takes in, snapshots the session
+    and queues the turn's job. Its caller holds the session's admission (`session_turns`), so no other turn is live."""
+    read = read_prompt(ctx, data)
+    session_id = read.session_id
+    snapshot, auto_title = (None, "") if read.resumes else entry_snapshot(ctx, read, data)
+    job_id = f"age_{uuid.uuid4().hex[:12]}"  # the turn's id, known before its job is queued so a stop can reach it
+    with start_turn(ctx.workspace_id, session_id, job_id) as turn:
+        appended_msg_id = settle_prompt_submission(
+            ctx,
+            session_id=session_id,
+            is_resume=read.resumes,
+            prompt_content=read.clean or read.raw,
+            raw_prompt=read.raw,
+            envelope_snapshot=snapshot,
+            auto_title=auto_title,
+            job_id=job_id,
+            waiting_ids=waiting_ids,
+            now=time.time(),
         )
-        user_env_snap = {
-            "mode": resolved_mode or "auto",
-            "routine_id": routine_id or "workspace_turn",
-            "scope": scope_str,
-            "command_pill": cmd_pill,
-            "prompt_clean": clean_prompt,
-            "working_set": pre_ws,
-            "active_plan": pre_plan,
-            "active_plan_path": pre_plan_path,
-            "sent_hashes": pre_hashes,
-            "last_handoff_test_ts": pre_handoff_test_ts,
-            "last_handoff_test_run_id": pre_handoff_test_rid,
-        }
-        if pre_s_row and str(pre_s_row.get("title") or "").startswith("New Conversation"):
-            auto_title = _synthesize_session_title_from_prompt(clean_prompt or raw_prompt)
+        user_msg_id = appended_msg_id or f"msg_{uuid.uuid4().hex[:12]}"
+        # The prompt this turn answers: the new message, or for a resume the latest live one. Settlement skips the turn
+        # if a rewind supersedes it before the turn finishes.
+        turn.message_id = turn_message_id = appended_msg_id or str((_get_latest_live_user_message(ctx, session_id) or {}).get("message_id") or "")
+        try:
+            with turn_lease(ctx.workspace_id, session_id):  # the turn's run holds the session's lease (write rules §3)
+                queued = ctx.jobs.submit(
+                    "agent_turn_task",
+                    job_category="ui_blocking",
+                    job_id=job_id,
+                    run_deadline=TURN_RUN_DEADLINE_SECONDS,
+                    session_id=session_id,
+                    user_prompt=read.clean,
+                    mode=read.mode,
+                    attached_files=read.attached,
+                    read_only_files=read.read_only,
+                    routine_id=read.routine_id,
+                    extra_inputs=turn_inputs(read, data),
+                    retry_count=0,
+                    turn_message_id=turn_message_id,
+                )
+            if not queued:
+                raise RuntimeError("inSetu is shutting down, so no turn can start")
+        except Exception:
+            settle_worker_error(ctx, session_id, turn=job_id, ran=False)  # the turn never ran: a paused set stays held (the owner, 12-21)
+            raise
+    return {"status": "accepted", "job_id": queued, "message_id": user_msg_id, "mode": read.mode}
 
-    extra_turn_inputs: Dict[str, Any] = {}
-    if parsed_colon["scope"]:
-        extra_turn_inputs["scope"] = parsed_colon["scope"]
-        extra_turn_inputs["target"] = parsed_colon["scope"]
-    if parsed_colon["stage"]:
-        extra_turn_inputs["stage"] = parsed_colon["stage"]
-    if data.get("scope"):
-        extra_turn_inputs["scope"] = str(data["scope"])
-    if data.get("stage"):
-        extra_turn_inputs["stage"] = str(data["stage"])
-    if isinstance(data.get("pinned_repos"), list) and data["pinned_repos"]:
-        extra_turn_inputs["pinned_repos"] = [str(r) for r in data["pinned_repos"] if r]
-    if data.get("profile_id"):
-        extra_turn_inputs["profile_id"] = str(data["profile_id"]).strip()
-    if data.get("transport"):
-        extra_turn_inputs["transport"] = data["transport"]
-    if data.get("web_chat_window_mode"):
-        extra_turn_inputs["web_chat_window_mode"] = str(data["web_chat_window_mode"]).strip()
-    for step_k in ("pill", "epistemic_mode", "scope_mode"):
-        if data.get(step_k):
-            extra_turn_inputs[step_k] = str(data[step_k]).strip()
-    if is_handoff_resume:
-        extra_turn_inputs["is_handoff_resume"] = True
-    if isinstance(data.get("handoff_responses"), dict):
-        extra_turn_inputs["handoff_responses"] = data["handoff_responses"]
-    if data.get("resume_checkpoint"):
-        # Resume from the server's own checkpoint (chat_sessions.checkpoint_json); the browser never sends chain state.
-        extra_turn_inputs["resume_checkpoint"] = True
 
-    pending_job_token = f"pending_{uuid.uuid4().hex[:12]}"
-    appended_msg_id = settle_prompt_submission(
-        ctx,
-        session_id=session_id,
-        is_resume=is_resume,
-        prompt_content=clean_prompt or raw_prompt,
-        raw_prompt=raw_prompt,
-        envelope_snapshot=user_env_snap,
-        auto_title=auto_title,
-        job_id=pending_job_token,
-        now=now,
-    )
-    user_msg_id = appended_msg_id or f"msg_{uuid.uuid4().hex[:12]}"
-    # The prompt this turn answers: the new message, or for a resume the latest live one. Settlement skips the turn
-    # if a rewind supersedes it before the turn finishes.
-    turn_message_id = appended_msg_id or str((_get_latest_live_user_message(ctx, session_id) or {}).get("message_id") or "")
-
-    try:
-        with turn_lease(ctx.workspace_id, session_id):  # the turn's run holds the session's lease (write rules §3)
-            job_id = ctx.jobs.submit(
-                "agent_turn_task",
-                job_category="ui_blocking",
-                run_deadline=TURN_RUN_DEADLINE_SECONDS,
-                session_id=session_id,
-                user_prompt=clean_prompt,
-                mode=resolved_mode,
-                attached_files=attached_files,
-                read_only_files=read_only_files,
-                routine_id=routine_id,
-                extra_inputs=extra_turn_inputs,
-                retry_count=0,
-                turn_message_id=turn_message_id,
-            )
-    except Exception:
-        settle_worker_error(ctx, session_id, ran=False)  # the turn never ran: a paused set stays held (the owner, 12-21)
-        raise
-
-    settle_bind_active_job(
-        ctx,
-        session_id=session_id,
-        job_id=job_id,
-        expected_current=pending_job_token,
-        now=now,
-    )
-
-    return {"status": "accepted", "job_id": job_id, "message_id": user_msg_id, "mode": resolved_mode}, 202
 @agent_bp.worker("agent_turn_task")
 def _execute_agent_turn(
     ctx,
@@ -630,10 +514,36 @@ def _execute_agent_turn(
     retry_count: int = 0,
     turn_message_id: str = "",
 ):
-    if turn_message_id and _is_message_superseded(ctx, turn_message_id):
-        # Rewound before the worker started: run nothing, record nothing.
+    """One turn, start to end; then the prompts that waited for it go in (`session_turns.finish_turn` says when)."""
+    start_next = lambda payload, waiting_ids: _start_prompt(ctx, payload, waiting_ids)
+    try:
+        settled = _run_turn(ctx, job_id, session_id, user_prompt, mode, attached_files, read_only_files, routine_id, extra_inputs, turn_message_id)
+    except Exception:
+        finish_turn(ctx, session_id or "", str(job_id or ""), completed=False, start=start_next)
+        raise
+    artifact = settled.get("artifact") or {}
+    completed = not artifact.get("superseded") and not str(artifact.get("status") or "").startswith("paused")
+    finish_turn(ctx, session_id or "", str(job_id or ""), completed=completed, start=start_next)
+    return settled
+
+
+def _run_turn(
+    ctx,
+    job_id: Optional[str],
+    session_id: Optional[str],
+    user_prompt: str,
+    mode: str,
+    attached_files: Optional[List[str]],
+    read_only_files: Optional[List[str]],
+    routine_id: str,
+    extra_inputs: Optional[Dict[str, Any]],
+    turn_message_id: str,
+) -> Dict[str, Any]:
+    turn = str(job_id or "")  # the sets this turn registers are its own: another turn's end leaves them alone
+    if turn_is_void(ctx, turn_message_id):
+        # Stopped or rewound before the worker started: run nothing, record nothing.
         return {
-            "message": "This turn's prompt was rewound before the turn started, so it did not run.",
+            "message": "This turn was stopped or its prompt rewound before it started, so it did not run.",
             "artifact": {"session_id": session_id, "status": "superseded", "superseded": True, "message_id": "", "unapplied_patches": ""},
         }
     s_row = _get_session_row(ctx, session_id or "")
@@ -661,10 +571,6 @@ def _execute_agent_turn(
         )
     if not history_messages and user_prompt:
         history_messages = [{"role": "user", "content": user_prompt}]
-
-    def _is_cancelled() -> bool:
-        with _CANCEL_LOCK:
-            return (ctx.workspace_id, session_id) in _CANCELLED_SESSIONS
 
     first_ts = _get_session_first_message_ts(ctx, session_id or "")
     since_ts = (first_ts - 1.0) if first_ts else -1.0
@@ -719,7 +625,6 @@ def _execute_agent_turn(
         if hydrated_rp:
             routine_inputs["run_pinned_files"] = hydrated_rp
 
-    turn = str(job_id or "")  # the sets this turn registers are its own: another turn's end leaves them alone
     changed_held = resume_session_lease(ctx.workspace_id, session_id or "default",  # a turn is activity (write rules §3)
                                         idle_minutes=ctx.settings.get("session_lease_idle_minutes", 30), turn=turn)
     if changed_held:  # the session's lease lapsed while it was idle: say which held files changed meanwhile
@@ -739,7 +644,7 @@ def _execute_agent_turn(
                 routine_id=routine_id,
                 inputs=routine_inputs,
                 envelope=resumed_envelope,
-                is_cancelled_fn=_is_cancelled,
+                is_cancelled_fn=lambda: turn_stopped(ctx.workspace_id, turn),
             )
     except Exception:
         settle_worker_error(ctx, session_id, turn=turn)

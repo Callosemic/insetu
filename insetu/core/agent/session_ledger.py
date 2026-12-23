@@ -1,7 +1,7 @@
 """
 insetu.core.agent.session_ledger
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Single SQL reader/writer for `chat_sessions`, `chat_messages`, and `session_json_quarantine`,
+Single SQL reader/writer for `chat_sessions`, `chat_messages`, `waiting_prompts`, and `session_json_quarantine`,
 and owner of `BEGIN IMMEDIATE` transactions (`session_transaction`) on the agent database:
 - Atomic monotonic sequence allocation (`next_session_seq`).
 - Named non-committing session, message, and quarantine writers composed by `turn_settlement.py`,
@@ -13,7 +13,7 @@ and owner of `BEGIN IMMEDIATE` transactions (`session_transaction`) on the agent
 from contextlib import contextmanager
 import json
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 import uuid
 
 from insetu.core.agent.session_errors import SessionNotFoundError, SessionRewindError
@@ -423,9 +423,32 @@ def delete_session_record(ctx, session_id: str) -> Dict[str, Any]:
     # (committed) even if deleting the session row then failed.
     agent_db = _agent_db(ctx)
     agent_db.execute("DELETE FROM session_json_quarantine WHERE session_id=?", (session_id,))
+    agent_db.execute("DELETE FROM waiting_prompts WHERE session_id=?", (session_id,))
     agent_db.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
     agent_db.execute("DELETE FROM chat_sessions WHERE session_id=?", (session_id,))
     return {"status": "success", "deleted": session_id}
+
+
+def list_waiting_prompts(ctx, session_id: str) -> List[Dict[str, Any]]:
+    """The prompts waiting for the session's live turn to end, oldest first."""
+    rows = _agent_db(ctx).execute("SELECT * FROM waiting_prompts WHERE session_id=? ORDER BY rowid", (session_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_waiting_prompt(ctx, session_id: str, waiting_id: str, words: str, command_json: str, payload_json: str, origin: str, sent_at: float) -> None:
+    """Records a waiting prompt without committing; raises SessionNotFoundError if the session is missing."""
+    if not get_session_row(ctx, session_id):
+        raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
+    _agent_db(ctx).execute(
+        "INSERT INTO waiting_prompts (waiting_id, session_id, words, command_json, payload_json, origin, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (waiting_id, session_id, words, command_json, payload_json, origin, sent_at),
+    )
+
+
+def delete_waiting_prompts(ctx, session_id: str, waiting_ids: Iterable[str]) -> None:
+    """Deletes the named waiting prompts of a session without committing."""
+    for waiting_id in waiting_ids:
+        _agent_db(ctx).execute("DELETE FROM waiting_prompts WHERE session_id=? AND waiting_id=?", (session_id, waiting_id))
 
 
 def update_session_title(ctx, session_id: str, title: str) -> None:
@@ -440,31 +463,20 @@ def set_session_active_job(
     *,
     updated_at: Optional[float] = None,
     clear_checkpoint: bool = False,
-    expected_current: Optional[str] = None,
 ) -> None:
-    """Records active_job_id (optionally guarded by expected_current to avoid clobbering fast-settling workers) without committing."""
+    """Records active_job_id without committing."""
     ts = float(updated_at if updated_at is not None else time.time())
-    if expected_current is not None:
-        agent_db = _agent_db(ctx)
-        if clear_checkpoint:
-            agent_db.execute(
-                "UPDATE chat_sessions SET active_job_id=?, updated_at=?, checkpoint_json='null' WHERE session_id=? AND active_job_id=?",
-                (job_id, ts, session_id, expected_current),
-            )
-        else:
-            agent_db.execute(
-                "UPDATE chat_sessions SET active_job_id=?, updated_at=? WHERE session_id=? AND active_job_id=?",
-                (job_id, ts, session_id, expected_current),
-            )
-        return
     fields: Dict[str, Any] = {"updated_at": ts, "active_job_id": job_id}
     if clear_checkpoint:
         fields["checkpoint_json"] = "null"
     update_session_fields(ctx, session_id, fields)
 
 
-def clear_session_active_job(ctx, session_id: str, *, clear_checkpoint: bool = False) -> None:
-    """Clears active_job_id (and optionally checkpoint_json) on chat_sessions without committing."""
+def clear_session_active_job(ctx, session_id: str, *, clear_checkpoint: bool = False, only: Optional[str] = None) -> None:
+    """Clears active_job_id (and optionally checkpoint_json) on chat_sessions without committing. `only`: the turn whose
+    end this is; a session another turn has taken since is left alone."""
+    if only is not None and (get_session_row(ctx, session_id) or {}).get("active_job_id") != only:
+        return
     fields: Dict[str, Any] = {"active_job_id": None}
     if clear_checkpoint:
         fields["checkpoint_json"] = "null"

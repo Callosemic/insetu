@@ -26,7 +26,7 @@ if (typeof SutramDB?.configure === 'function') {
 function _shouldCacheGet(cacheKeyUrl) {
     if (!cacheKeyUrl) return false;
     // 1. Never cache ephemeral polling/stream endpoints in IndexedDB
-    if (cacheKeyUrl.includes('/deltas') || cacheKeyUrl.includes('/jobs/') || cacheKeyUrl.includes('/stream')) {
+    if (cacheKeyUrl.includes('/deltas') || cacheKeyUrl.includes('/jobs/') || cacheKeyUrl.includes('/stream') || cacheKeyUrl.includes('/agent/waiting')) {
         return false;
     }
     // 2. For physical VFS file fetches (fs/fetch?file=vfs://<repo>/...), respect per-repository offline_capable setting
@@ -293,6 +293,7 @@ window.inSetu.api = {
                 return fail(new Error(body.error || `HTTP ${res.status}`));
             }
             const data = await res.json();
+            if (pollOptions.onAccepted) pollOptions.onAccepted(data);  // the server's answer, before its job (if any) runs
             if (!data.job_id) {
                 if (pollOptions.onComplete) pollOptions.onComplete(data);
                 return data;

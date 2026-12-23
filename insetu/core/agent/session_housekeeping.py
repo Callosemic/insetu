@@ -50,25 +50,6 @@ def settle_cancel_turn(ctx, session_id: str) -> None:
     unregister_session_readonly(ctx.workspace_id, session_id)  # the cancelled turn's hold ends with it
 
 
-def settle_bind_active_job(
-    ctx,
-    *,
-    session_id: str,
-    job_id: str,
-    expected_current: Optional[str] = None,
-    now: Optional[float] = None,
-) -> None:
-    """Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement."""
-    with session_ledger.session_transaction(ctx):
-        session_ledger.set_session_active_job(
-            ctx,
-            session_id,
-            job_id,
-            updated_at=now,
-            expected_current=expected_current,
-        )
-
-
 def settle_budget_ratchet(ctx, session_id: str, resolved_budget: Dict[str, Any]) -> None:
     """Persists a ratcheted session budget ceiling in one DB transaction, quarantining corrupt stored token_ledger_json first."""
     with session_ledger.session_transaction(ctx):
@@ -82,11 +63,11 @@ def settle_budget_ratchet(ctx, session_id: str, resolved_budget: Dict[str, Any])
 
 
 def settle_worker_error(ctx, session_id: Optional[str], turn: Optional[str] = None, ran: bool = True) -> None:
-    """Clears active_job_id on worker exception in one DB transaction. `turn`: the failed turn, when it ran. A turn
-    whose submit failed (`ran=False`) never ran, so it ends nothing the session holds: a paused turn keeps its set."""
+    """Clears active_job_id on worker exception in one DB transaction. `turn`: the failed turn; it clears only its own
+    id, never a later turn's (a stopped turn's thread can end after the next prompt was sent). A turn whose submit failed (`ran=False`) never ran, so it ends nothing the session holds: a paused turn keeps its set."""
     if not session_id:
         return
     with session_ledger.session_transaction(ctx):
-        session_ledger.clear_session_active_job(ctx, session_id)
+        session_ledger.clear_session_active_job(ctx, session_id, only=turn or None)
     if ran:
         unregister_session_readonly(ctx.workspace_id, session_id, turn=turn)  # the failed turn's hold ends with it

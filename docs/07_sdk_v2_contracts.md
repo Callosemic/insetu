@@ -93,7 +93,7 @@ Route handlers (`@my_ext_bp.route('path', methods=['POST'], risk='ui_only'|'exec
 * **`ctx.sync_vfs_barrier(timeout=5.0)`** *(Method)*: Enqueues an event barrier sentinel onto `_VFS_WRITE_QUEUE` and halts the current thread until all preceding VFS write transactions physically commit.
 * **`ctx.jobs`** *(JobManager)*: Off-thread background execution dispatcher. Exposes `.submit(task_name, coalesce=False, **kwargs)` for immediate tasks and `.cancel_immediate(job_id)` to cancel pending or processing jobs and terminate active process trees (`JobCancelledError`). For ledger-scheduled execution, use `submit_job()` for recurring metronome tasks (`interval_ms > 0`) or `submit_one_shot_job()` for self-destructing delayed tasks (`delay_ms`).
     * **Step Chaining:** You may pass a reserved `_chain` dictionary (matching `JobChainPayload`) as a kwarg to `.submit()` to automatically sequence multiple background workers or trigger an `on_complete_hook` event upon final settlement.
-* **Scratch, Ranged Output & Session Validation Helpers (`insetu.core.sdk`):** Re-exports `create_scratch_dir`, `write_scratch_files`, `remove_scratch_dir`, `register_ephemeral_artifact`, `open_job_output`, `read_file_range`, `cancel_immediate_job`, and `JobCancelledError` from `akasa`, and exposes `validate_session_id(raw_sid) -> (bool, str)` for format-validating optional session IDs (`[A-Za-z0-9_-]{1,128}`).
+* **Scratch, Ranged Output, Job Liveness & Session Validation Helpers (`insetu.core.sdk`):** Re-exports `create_scratch_dir`, `write_scratch_files`, `remove_scratch_dir`, `register_ephemeral_artifact`, `open_job_output`, `read_file_range`, `cancel_immediate_job`, `job_thread_runs`, and `JobCancelledError` from `akasa`, and exposes `validate_session_id(raw_sid) -> (bool, str)` for format-validating optional session IDs (`[A-Za-z0-9_-]{1,128}`).
 * **`resolve_dag_chain(ctx, hook_name)`** *(Helper)*: Queries event hook registrations (e.g. `register_compilation_steps`) and resolves a topologically sorted step chain array matching `ChainStepSchema` (`id`, `anchor` [`source`|`body`|`sink`], `order`, `ext_name`, `worker_name`, `depends_on`). Re-exported directly from `insetu.core.sdk`.
 
 ---
@@ -136,7 +136,7 @@ Network synchronization must route through the client API abstraction to inherit
 * `this.api.delete(path, options)`
 * `this.api.getJson(path, options)` / `postJson` / `deleteJson` (reject with `SutramApiError`, an `Error` carrying `.status` and `.body`)
 * `this.api.fetchImmutableText(path, options)`
-* `this.api.bindJobAction(endpoint, payloadGetter, options)` (centralized job-polling button action binder)
+* `this.api.bindJobAction(endpoint, payloadGetter, options)` (centralized job-polling button action binder; `options` takes `onAccepted(data)`, called with the server's answer before any job is polled, beside `onProgress`, `onComplete`, and `onError`)
 * `this.api.pollJob(jobId, { interval, onProgress, onComplete, onError })`
 ### 3.3 Brokered Lifecycle Managers
 * `this.subscribe(store, selector, listener)`: Unified Zustand observer that cleanly unmounts itself on element disconnection to eliminate memory bleed.

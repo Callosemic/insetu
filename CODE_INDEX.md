@@ -74,6 +74,7 @@ insetu/
 │   │   ├── 0112-session-scoped-machine-writes-readonly-mcp-and-exact-bridge-uris.md # ADR 0112: Session-scoped machine writes via Akasa VFS write authorizer chaining, read-only MCP gateway, exact canonical bridge URIs, and per...
 │   │   ├── 0113-bridge-stages-identities-and-one-batch-door.md # ADR 0113: the bridge's five stages over one transaction object, every path resolved once to akasa's file identity, one batch through akasa's write door; amends ADR 0112.
 │   │   ├── 0114-gate-fix-round-4-authorship-protected-configuration-and-writers.md # Round 4's ADR: authorship per block, protected prompts and routines, every writer declared, MCP runs no routine, the session lock, the lefto...
+│   │   ├── 0115-one-agent-turn-at-a-time-per-session.md # ADR 0115: one agent turn at a time per session, with stops that belong to a turn and prompts that wait.
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -261,6 +262,17 @@ insetu/
 │   │   │   │   ├── function getAllAgentCommandOptions(routines = []) # Builds the merged list of built-in slash modes and discovered declarative routine command triggers.
 │   │   │   │   ├── function preWarmHandoffContext(handoffWrapper) # Pre-warms full or delta handoff context artifacts into the VFS share cache on pause.
 │   │   │   │   └── function classifyRoutineTargetUri(rawInc) # Validates a routine include URI against loaded contexts, diffs, prompts, and repositories.
+│   │   │   ├── agent_turns.js      # The chat's side of one turn at a time: sends a prompt, follows the live turn and the next one, and lists the prompts that wait.
+│   │   │   │   ├── function commandPill(p) # Generates a UI label for a chat prompt based on its routine scope or mode.
+│   │   │   │   ├── function turnHandlers(comp, sesId, turn) # What happens on the page as a followed turn runs and ends.
+│   │   │   │   ├── function sendTurn(comp, sesId, payload, takeBack) # Sends a prompt.
+│   │   │   │   ├── function syncTurns(comp, sesId, { refresh = false }...) # Asks the server which turn the open session runs and what waits, and follows that turn if this page doesn't.
+│   │   │   │   ├── function openSessionTurns(comp, sesId) # Another session is open: what waits there is not known yet.
+│   │   │   │   ├── function returnToComposer(comp, returned) # Prompts a stop handed back go in front of what is in the composer.
+│   │   │   │   ├── function stopTurn(comp, sesId) # Stops the open session's turn.
+│   │   │   │   ├── function returnAnswer(sesId, words, paused) # An answer to a paused turn was refused: the words go back to the composer, and what was paused to its panel, if its session is still open.
+│   │   │   │   ├── function removeWaitingPrompt(comp, sesId, waitingId) # Requests the removal of a queued prompt and refreshes the session turn state.
+│   │   │   │   └── function renderWaitingPrompts(comp) # Renders the UI footer displaying pending prompts that wait for the current turn to complete.
 │   │   │   ├── commands.py         # Colon-scoped slash command tokenizer and mode resolver extracted from envelope.py (Sprint A2.0).
 │   │   │   │   ├── def parse_colon_command_tokens(raw_prompt) # Parses universal colon-scoped slash commands (/code, /upkeep:docs, /upkeep:docs:apply, /user:upkeep:docs).
 │   │   │   │   └── def parse_slash_command(raw_prompt, explicit_mode, routine) # Parses leading colon-scoped slash commands (/code, /plan, /ask, /yomama, /upkeep:docs, /user:<id>:<scope>, /undo).
@@ -282,6 +294,8 @@ insetu/
 │   │   │   │   ├── def api_rewind_session(ctx) # Rewinds a chat session to a target message_id or session, optionally restoring the composer and workspace state.
 │   │   │   │   ├── def get_messages(ctx, session_id) # Retrieves canonical message history, compacted view, state metrics, token ledgers, and plan contracts.
 │   │   │   │   ├── def cancel_agent_turn(ctx) # Aborts an active agent turn and clears any pending checkpoint or job status.
+│   │   │   │   ├── def get_waiting_prompts(ctx) # A session's live turn, the prompts that wait, and when they go in (human-only).
+│   │   │   │   ├── def api_remove_waiting_prompt(ctx) # Takes back one waiting prompt; it is returned in 'returned' (human-only).
 │   │   │   │   ├── def undo_last_agent_turn(ctx) # Reverts the most recent Yomama Bridge transaction(s) for the specified chat session.
 │   │   │   │   └── def submit_prompt(ctx) # Dispatches user prompts, routine requests, or undo commands into the agent worker chain.
 │   │   │   ├── envelope.py         # Unified 6-Bucket RoutineEnvelope, ContextArtifact value object, and Web-Chat delta state machine.
@@ -319,6 +333,13 @@ insetu/
 │   │   │   │   ├── def build_promoted_plan_state(ctx, session_id, plan_obj, repo) # Computes the promoted plan URI, updated plan dictionary, and canonical Markdown body without writing SQL or VFS.
 │   │   │   │   ├── def execute_bridge_sync_and_test_gate(ctx, node, routine, routine_id, ...) # Executes `bridge.sync` verification/commit, handling test-healing and strict test enforcement requirements.
 │   │   │   │   └── def not_confirmed_in(sub_res) # A sub-routine whose writes akasa didn't confirm: its parent's node says so, so nothing after it runs.
+│   │   │   ├── prompt_entry.py     # What a prompt asks for, read from its payload, and the session's snapshot when its turn starts (moved from engine_agent.py).
+│   │   │   │   ├── class PromptRead(NamedTuple) # Parses raw prompt input into structured data including commands, routine names, and attachments.
+│   │   │   │   ├── def synthesize_session_title(raw_prompt) # Derives a concise, human-readable conversation title from the first user prompt.
+│   │   │   │   ├── def read_prompt(ctx, data) # What a prompt asks for, read from its payload; SessionActionError (400) when it can't be sent.
+│   │   │   │   ├── def command_of(read, data) # The command a prompt runs under: waiting prompts with the same one go in together.
+│   │   │   │   ├── def entry_snapshot(ctx, read, data) # The envelope snapshot of a new turn's entry state, and the session's title when it still needs one ("" if not).
+│   │   │   │   └── def turn_inputs(read, data) # The routine inputs a prompt's payload sets.
 │   │   │   ├── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │   │   ├── routine_authoring_guide.md # Authoring guide for declarative Markdown-as-Code (ctx://routines/*.md) wavefront routines.
 │   │   │   │   ├── start_session_protocol.md # Initializes an engineering or editorial session with repository landmarks, architectural directives, and the Yomama Patch Protocol.
@@ -423,7 +444,6 @@ insetu/
 │   │   │   │   ├── def settle_archive_session(ctx, session_id, archived) # Atomically updates session archive status and unregisters the session's read-only hold.
 │   │   │   │   ├── def settle_delete_session(ctx, session_id) # Atomically deletes a session record and unregisters its read-only hold.
 │   │   │   │   ├── def settle_cancel_turn(ctx, session_id) # Atomically clears an active session job and unregisters its read-only hold.
-│   │   │   │   ├── def settle_bind_active_job(ctx) # Binds a dispatched background job_id onto chat_sessions in one DB transaction without overwriting a faster settlement.
 │   │   │   │   ├── def settle_budget_ratchet(ctx, session_id, resolved_budget) # Persists a ratcheted session budget ceiling in one DB transaction.
 │   │   │   │   └── def settle_worker_error(ctx, session_id, turn, ran) # Clears active_job_id on worker exception in one DB transaction.
 │   │   │   ├── session_json.py     # New: pure, zero-I/O JSON column decoding and lazy in-memory snapshot healing.
@@ -457,8 +477,11 @@ insetu/
 │   │   │   │   ├── def rename_session_record(ctx, session_id, title, updated_at) # Updates the title of an existing chat session record without committing.
 │   │   │   │   ├── def archive_session_record(ctx, session_id, archived) # Toggles or sets the archived status of a session record without committing.
 │   │   │   │   ├── def delete_session_record(ctx, session_id) # Deletes a chat session and all associated messages without committing.
+│   │   │   │   ├── def list_waiting_prompts(ctx, session_id) # The prompts waiting for the session's live turn to end, oldest first.
+│   │   │   │   ├── def add_waiting_prompt(ctx, session_id, waiting_id, words, ...) # Records a waiting prompt without committing; raises SessionNotFoundError if the session is missing.
+│   │   │   │   ├── def delete_waiting_prompts(ctx, session_id, waiting_ids) # Deletes the named waiting prompts of a session without committing.
 │   │   │   │   ├── def update_session_title(ctx, session_id, title) # Updates the title of a session record without committing.
-│   │   │   │   ├── def set_session_active_job(ctx, session_id, job_id) # Updates the active job identifier for a session without committing.
+│   │   │   │   ├── def set_session_active_job(ctx, session_id, job_id) # Records active_job_id without committing.
 │   │   │   │   ├── def clear_session_active_job(ctx, session_id) # Clears active_job_id (and optionally checkpoint_json) on chat_sessions without committing.
 │   │   │   │   ├── def set_session_token_ledger(ctx, session_id, token_ledger) # Writes chat_sessions.token_ledger_json without committing.
 │   │   │   │   ├── def set_session_last_transaction(ctx, session_id, transaction_id, updated_at) # Updates chat_sessions.last_transaction_id without committing.
@@ -469,6 +492,18 @@ insetu/
 │   │   │   │   └── def update_session_fields(ctx, session_id, fields) # Updates a validated subset of columns on chat_sessions without committing.
 │   │   │   ├── session_rewind.py   # New: forward-rewind orchestration moved out of session_ledger, with D1 healing.
 │   │   │   │   └── def supersede_from_message(ctx, message_id) # Performs an append-only forward rewind by invalidating future messages and restoring session state.
+│   │   │   ├── session_turns.py    # Which turn a session runs, the stop that belongs to it, and the prompts that wait for its end.
+│   │   │   │   ├── def admission(workspace_id, session_id) # The session's admission lock: whether a prompt starts, waits, is handed back or follows a turn's end is decided under it, one prompt, stop o...
+│   │   │   │   ├── def start_turn(workspace_id, session_id, job_id) # Around the recording and the submit of a turn: it is the session's from here, so a stop reaches it before a thread has it.
+│   │   │   │   ├── def stop_rewound_turns(ctx, session_id) # After a rewind: a live turn whose prompt it superseded has nothing left to do, so it is stopped.
+│   │   │   │   ├── def turn_stopped(workspace_id, job_id) # Whether that turn was stopped (False for a job that is no session's live turn).
+│   │   │   │   ├── def turn_is_void(ctx, turn_message_id) # Whether the turn this runs in may record nothing on its session: it was stopped, or its prompt was rewound.
+│   │   │   │   ├── def waiting_prompts(ctx, session_id) # The session's waiting prompts, oldest first: each one's words (a command sent alone: its name), and the command it runs under.
+│   │   │   │   ├── def turn_state(ctx, session_id) # What the page follows: the job of the session's live turn ("" when none, or only a stopped one), the prompts that wait, and when they go in:...
+│   │   │   │   ├── def take_back(ctx, session_id, waiting_id) # Hands waiting prompts back to the person (one, or all of them): they wait no longer, and are returned.
+│   │   │   │   ├── def stop_session(ctx, session_id, settle) # Stops the session's live turn, which ends at its next check.
+│   │   │   │   ├── def admit(ctx, session_id, words, command, ...) # A prompt arrives: it starts its turn (`start`, whose answer is returned) or waits for the live one.
+│   │   │   │   └── def finish_turn(ctx, session_id, job_id) # The turn's worker is done with the session.
 │   │   │   ├── session_views.py    # Session read-model hydration and dual-track history compaction extracted from working_set.py so working_set.py remains pure.
 │   │   │   │   ├── def hydrate_session_payload(ctx, session_id, s_row, raw_msg_rows) # Hydrates message objects with context, budget status, and working-set metrics from session ledger.
 │   │   │   │   ├── def load_session_messages_state(ctx, session_id) # Hydrates the full session payload including messages and state from database records.
@@ -485,14 +520,14 @@ insetu/
 │   │   │   │   ├── def format_invalid_kind_feedback(invalid_items) # Formats a same-hop refusal note listing invalid TASK_MANAGE kinds and the six valid kinds.
 │   │   │   │   └── def format_invalid_uri_feedback(invalid_items) # Formats a same-hop refusal note listing invalid TASK_MANAGE URIs.
 │   │   │   ├── turn_settlement.py  # Atomic turn settlement coordinator composing session_ledger SQL writers and plan_ledger pure reductions in one BEGIN IMMEDIATE transaction.
-│   │   │   │   ├── def settle_completed_turn(ctx) # Atomically settles a completed turn (plan updates, session state, compaction markers, and assistant message) in one DB transaction.
-│   │   │   │   ├── def settle_paused_turn(ctx) # Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction.
+│   │   │   │   ├── def settle_completed_turn(ctx) # Atomically settles a completed turn (plan updates, session state, compaction markers, assistant message); writes nothing for a void turn (st...
+│   │   │   │   ├── def settle_paused_turn(ctx) # Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction; writes nothing for a void turn (s...
 │   │   │   │   ├── def settle_ingested_reply(ctx) # Atomically settles external replies by coordinating session ledger writers and plan-ledger gate reductions.
 │   │   │   │   ├── def settle_undo(ctx) # Atomically appends the undo receipt message and clears last_transaction_id in one DB transaction.
 │   │   │   │   ├── def settle_committed_transaction(ctx, session_id, transaction_id, committed_files) # Atomically records a committed Bridge transaction (last_transaction_id, working-set TTL, and plan stage/advance) in one DB transaction.
 │   │   │   │   ├── def settle_plan_task_action(ctx) # Atomically settles plan_task actions (promote_to_file, apply_task_actions, complete_and_advance) with post-commit VFS ticks.
 │   │   │   │   ├── def settle_forward_rewind(ctx) # Atomically supersedes from message_id onward, appends a rewind event, and restores pre-turn session state in one DB transaction.
-│   │   │   │   ├── def settle_prompt_submission(ctx) # Atomically appends the user message (for new turns), updates auto-title, and binds active_job_id.
+│   │   │   │   ├── def settle_prompt_submission(ctx) # Atomically appends the user message (for new turns) in place of the waiting prompts it takes in, updates auto-title, and binds active_job_id...
 │   │   │   │   ├── def reconcile_missed_bridge_commit(ctx, session_id, s_row) # Checks bridge_ledger for an unclaimed committed transaction touching this session's active plan targets and settles it.
 │   │   │   │   └── def load_session_state(ctx, session_id) # Reconciles any missed bridge commit for the session, then hydrates full session state via session_ledger.
 │   │   │   └── working_set.py      # Pure working-set TTL lifecycle, message micro-receipt synthesis, and point-in-time context hash capture helpers extracted from session_ledge...
@@ -605,7 +640,7 @@ insetu/
 │   │   │   │   ├── def heal_keeps_sandwich(original, healed, filepath) # Authorship §3 (round 4): a heal is a match fix, and stays the content's author's, only when it is one exact block in the file the block name...
 │   │   │   │   ├── def middle_likeness(old, new) # How alike two middles are (the owner's design, 12-22): each line trimmed of whitespace at both ends; the characters alike from the front and...
 │   │   │   │   ├── def machine_written(original, healed, filepath) # The ids of the healed blocks the healer wrote (empty when the heal keeps the sandwich).
-│   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # A person's live call whose heal wrote blocks beyond a match fix was evaluated, not written: say so, and which.
+│   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was evaluated, not written, whole.
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   └── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
@@ -632,7 +667,7 @@ insetu/
 │   │   │   │   └── def extract_windowed_buffer_context(filepath, buffer_text, failed_blocks, window_radius, ...) # Extracts high-signal windowed slices from `buffer_text` for the AI patch healer: - Always includes the top module header (`Lines 1..40`) on...
 │   │   │   ├── confirmations.py    # The bridge's authority checks: only a person confirms a candidate file, and the session rule before the ledger records anything.
 │   │   │   │   ├── def machine_confirmation_refusal(data) # The refusal when a call that a person didn't start (origin 'ui' or 'cli') supplies a confirmation, else "".
-│   │   │   │   └── def refuse_session_writes(telemetry, workspace_id, written, dry_run) # Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write, or when a confirmed candidate...
+│   │   │   │   └── def refuse_session_writes(telemetry, workspace_id, written, dry_run) # Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write.
 │   │   │   ├── engine_bridge.py    # [Yomama Sync Bridge Transaction Logic]
 │   │   │   │   ├── class BridgeLedgerRecord(TypedDict) # Typed schema for a single bridge_ledger database row.
 │   │   │   │   ├── class BridgeHistoryResponse(TypedDict) # Response schema returning paginated bridge transaction receipts.
@@ -681,7 +716,7 @@ insetu/
 │   │   │   │   ├── class CartographerVerifySymbolsPayload(TypedDict) # Request schema for marking symbol body hashes as verified.
 │   │   │   │   ├── def api_cartographer_verify_symbols(ctx) # Verifies symbol AST hashes and updates the ledger status for symbols or entire repositories.
 │   │   │   │   ├── class CartographerClaimIndexPayload(TypedDict) # Request schema naming the repository whose CODE_INDEX.md claim should transfer to this workspace.
-│   │   │   │   ├── def api_cartographer_claim_index(ctx) # Transfers CODE_INDEX.md write authority to the active workspace for a specific repository.
+│   │   │   │   ├── def api_cartographer_claim_index(ctx) # Claims CODE_INDEX.md write authority for a workspace and maps the repository.
 │   │   │   │   ├── class CartographerEnrichPayload(TypedDict) # Request schema for fast-tier LLM symbol comment enrichment.
 │   │   │   │   ├── def api_cartographer_enrich(ctx) # Batches undocumented or stale symbol snippets into a fast-tier LLM call and updates CODE_INDEX.md.
 │   │   │   │   ├── def clear_index_markers(ctx, how, target_repos, automatic) # Clears what it can of the stale and missing marks: the deterministic pass, then (how='llm') the LLM pass.
@@ -692,7 +727,7 @@ insetu/
 │   │   │   ├── cartographer_enrich.py # Fast-tier LLM symbol enrichment and [stale?] description review for Cartographer.
 │   │   │   │   ├── def build_enrich_symbol_context(rel_p, f_content, sym, file_desc) # Builds a high-signal source excerpt for Cartographer symbol enrichment and [stale?] review: - Prepends the enclosing file's 1-sentence descr...
 │   │   │   │   ├── def parse_enrich_reply_map(llm_res) # Extracts and parses the JSON key->description map from an llm.complete response.
-│   │   │   │   └── def execute_cartographer_enrich(ctx, repo_configs, extract_existing_comments_fn, map_repositories_fn, ...) # Describes '[comment required]' symbols and reviews '[stale?]' ones across batched fast-tier calls.
+│   │   │   │   └── def execute_cartographer_enrich(ctx, repo_configs, extract_existing_comments_fn, map_repositories_fn, ...) # Describes new symbols and reviews stale ledger entries across batched fast-tier enrichment calls.
 │   │   │   ├── cartographer_markers.py # New: the index's review state (stale, missing) and clearing it, by when (on change, daily, manual) and how (deterministic, or LLM after it).
 │   │   │   │   ├── def clearing_settings(ctx) # The workspace's (when, how), each falling back to its default when unset or unknown.
 │   │   │   │   ├── def get_last_clearing_run(ctx) # Retrieves the timestamp of the last executed clearing run from the cartographer state database.
@@ -1051,7 +1086,7 @@ insetu/
 │   │   │   ├── def save_from_ui_tool(workspace_id, filepath, content, source, ...) # UI-originated write from a trusted extension; audits the extension as the source.
 │   │   │   ├── def save_from_ui_tool_or_raise(workspace_id, filepath, content, source, ...) # Writes a protected file on UI origin via save_from_ui_tool, raising RuntimeError if held or refused.
 │   │   │   ├── def save_from_editor(workspace_id, filepath, content, is_absolute) # A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy.
-│   │   │   ├── def propose(workspace_id, filepath, content, is_absolute, ...) # Stages a change to a protected file (content None deletes it) and returns the pending change record.
+│   │   │   ├── def propose(workspace_id, filepath, content, is_absolute, ...) # Stages a change to a protected file (None deletes it) and returns the pending change record.
 │   │   │   ├── def list_pending()  # Every pending change, oldest first, with the file as it is now and whether it changed since the proposal.
 │   │   │   ├── def confirm(change_id, result_hash) # Writes a pending change if the result hash matches and the file state has not drifted since proposal.
 │   │   │   └── def discard(change_id) # Drops a pending protected file change record without applying the modification.
@@ -1086,15 +1121,15 @@ insetu/
 │   │   │   ├── class SessionWriteRefused(PermissionError) # A machine write the session rule refuses: a read-only file of its session, or a workspace file with no session.
 │   │   │   ├── class UpkeepHeld(SessionWriteRefused) # The host's upkeep refused because a session's read-only set holds files it would write (`held`).
 │   │   │   ├── def session_turn(turn_id) # Runs a turn's work as that turn: the sets it registers are its own, so another turn's end leaves them alone.
-│   │   │   ├── def register_session_readonly(workspace_id, session_id, uris) # Sets a session's read-only URIs, replacing the earlier set, held under the session's lease (taken or renewed: registering is activity), as t...
-│   │   │   ├── def unregister_session_readonly(workspace_id, session_id, turn) # The session's turn finished (settled, cancelled, failed) or the session ended: its lease is released once no work the turn started holds it,...
-│   │   │   ├── def resume_session_lease(workspace_id, session_id, idle_minutes, turn) # Activity at the start of a session's turn: its lease is taken or renewed.
-│   │   │   ├── def turn_lease(workspace_id, session_id) # Around the submit of a session's turn: the session's lease (taken or renewed: a turn is activity) is carried, so the turn's own run holds it...
+│   │   │   ├── def register_session_readonly(workspace_id, session_id, uris) # Registers a session's read-only URIs to the current turn, establishing a lease for held file lookups.
+│   │   │   ├── def unregister_session_readonly(workspace_id, session_id, turn) # Releases a session's read-only lease when the associated turn finishes or the session closes.
+│   │   │   ├── def resume_session_lease(workspace_id, session_id, idle_minutes, turn) # Renews or re-takes a session lease at the start of a turn, returning files that changed while paused.
+│   │   │   ├── def turn_lease(workspace_id, session_id) # Context manager that carries a session's lease across a turn's submit and execution.
 │   │   │   ├── def session_lease_id(workspace_id, session_id) # The lease instance the session's set is held under ("" when it has none).
 │   │   │   ├── def readonly_sets(workspace_id) # Every live read-only set of the workspace's sessions.
 │   │   │   ├── def holds(workspace_id, ident) # Whether any live read-only set of the workspace holds the identity (the file, or a folder over it).
 │   │   │   ├── def session_readonly(workspace_id, session_id) # A session's live read-only URIs, or None when it has none (never registered, or its lease ended).
-│   │   │   ├── def open_write_session(session_id) # Opens `session_id`'s writes for the machine work a person's turn starts (frame baggage, inherited by threads and jobs), carrying the session...
+│   │   │   ├── def open_write_session(session_id) # Opens a human-originated write session, carrying the lease so all started work holds the session.
 │   │   │   ├── def current_write_session() # The write session open in this frame, or "".
 │   │   │   ├── def session_write_refusal(workspace_id, uris, origin) # Determines the write refusal message for a given set of URIs based on active session constraints.
 │   │   │   ├── def authorize_session_write() # akasa's VFS write gate, as installed: akasa's configuration gate first, then the session rule on the identity of every path the write touche...
@@ -1397,7 +1432,7 @@ insetu/
 │   │   ├── upkeep_stale.py         # Upkeep a session's read-only set holds: recorded as stale, rebuild pending (control folder, through the VFS), redone once released, never reported done; stands in for the write-rules model's stale list.
 │   │   │   ├── def stale_entries(workspace_id) # The recorded entries, by identity URI.
 │   │   │   ├── def is_stale(workspace_id, uri) # Whether a file's upkeep is pending.
-│   │   │   ├── def upkeep_write(workspace_id, write, redo, uri) # Runs an upkeep write and waits for it to land.
+│   │   │   ├── def upkeep_write(workspace_id, write, redo, uri) # Executes an upkeep write, recording it as stale if held by a read-only set or confirmation fails.
 │   │   │   ├── def clear(workspace_id, uri) # The writer rebuilt the file: its entry is done.
 │   │   │   ├── def release_due(workspace_id) # Runs the rebuild hook of every entry no read-only set holds any more (the entry stays until rebuilt).
 │   │   │   └── def backgrounder_pass(workspace_id) # One pass of the upkeep backgrounder (about every minute): finds the workspace's leases that ended, which announces them and frees their sets...
@@ -1640,7 +1675,7 @@ insetu/
 │   │   │       └── diff_audit.md   # Parallel per-bucket pre-commit diff audit routine (/audit).
 │   │   ├── hooks/                  # IFTTT-style automation hooks based on VFS and topology events.
 │   │   │   ├── engine_hooks.py     # Evaluates VFS events against registered hooks.
-│   │   │   │   ├── def process_vfs_triggers(dirty_repos, dirty_buckets, workspace_id, events, **kwargs) # Event Bus Hook: evaluates active automation rules for the changed topology, deduplicating unapproved-command warnings per process.
+│   │   │   │   ├── def process_vfs_triggers(dirty_repos, dirty_buckets, workspace_id, events, **kwargs) # Evaluates automation rules for topology changes, triggering jobs only for human-authorized writes.
 │   │   │   │   ├── def list_rules(ctx) # Lists all configured automation rules.
 │   │   │   │   ├── class HookSavePayload(TypedDict) # Payload schema for saving or updating an automated file system hook configuration.
 │   │   │   │   ├── def save_rule(ctx) # Creates or updates an automation rule and records a person's approval of its command (human-only).
@@ -1848,7 +1883,7 @@ insetu/
 │   │   ├── def fs_list()           # Lists directory and file contents within the workspace, restricted to authorized paths.
 │   │   ├── def download(filepath)  # Serves a file from the workspace for download, ensuring the path is contained within the workspace.
 │   │   ├── def api_emergency_dump() # Zero-dependency hardcoded compiler that survives core config corruption.
-│   │   ├── def system_reboot()     # Resets environment state and triggers a full application process restart.
+│   │   ├── def system_reboot()     # Resets the application process to initiate a system reboot.
 │   │   └── def run_recovery_app()  # Starts the emergency recovery web server on the specified port.
 │   ├── recovery_check.py           # Add stdlib-only smoke tests for cli.py, fallback_bridge.py and credentials.py that check a proposed version without writing it
 │   │   ├── def load_source(name, source, path) # Executes source as a fresh module named name whose __file__ is path.
@@ -2010,7 +2045,7 @@ insetu/
         │   ├── class TestTheWorkspaceDelete(BridgeCase) # Ensures workspace deletion removes associated folders and guards sensitive configurations.
         │   └── class TestResolvePath(BridgeCase) # Validates path resolution behavior, including canonicalization and existence checks.
         ├── test_akasa_db_and_markdown_ast.py # Unit test suite [S4.T1] verifying akasa/db.py 16-DB pool & declarative constraints, MarkdownLanguageProvider, and topology ctx_events.
-        │   └── class TestAkasaDbAndMarkdownAst(unittest.TestCase) # Verification suite [S4.T1] gating Sprint 1 task [S1.T0].
+        │   └── class TestAkasaDbAndMarkdownAst(unittest.TestCase) # Verifies akasa database pooling, constraints, Markdown AST processing, and topology event filtering.
         ├── test_app_update.py      # #151: Update app and Reset app never wipe the offline copy while the server can't be reached.
         │   ├── def test_update_changes_nothing_when_the_server_cannot_be_reached() # Unreachable server, navigator.onLine true: no cache, worker or reload touched.
         │   ├── def test_update_keeps_the_current_copy_when_the_download_is_incomplete() # An incomplete or failed build deletes nothing and does not reload.
@@ -2028,7 +2063,7 @@ insetu/
         ├── test_attestations.py    # S8: the attestation store holds every standing human approval, refuses machine origins, and is written only by itself.
         │   ├── class TestAttestationStore(_StoreCase) # Tests attestation store lifecycle, human-origin requirement, and VFS access restrictions.
         │   ├── class TestDispatchersMarkMachineOrigins(_StoreCase) # Ensures that MCP and routine tool calls are correctly tagged with their respective machine origins.
-        │   ├── class TestHookRulesNeedAPersonsApproval(_StoreCase) # Validates that hook rule modifications require human approval.
+        │   ├── class TestHookRulesNeedAPersonsApproval(_StoreCase) # Validates that hook rule modifications require human approval and enforces origin constraints.
         │   ├── class TestLegacyHostApprovalMigration(_StoreCase) # Tests the migration of legacy host.json approvals into the attestation store.
         │   └── class TestGrantsAreBoundToTheInstall(_StoreCase) # #28: a store that came with a clone, was copied from another machine or was written by hand grants nothing.
         ├── test_authority_review_fixes.py # New: in-process tests for the insetu blind-review findings.
@@ -2081,15 +2116,15 @@ insetu/
         │   ├── class TestRoundF1e(MovedCase) # The f1d check's finds: the offer's "same file" test (no removal, no replacement) stays in the offer's walk, so a patch with no moves still r...
         │   └── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
         ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
-        │   ├── class TestNotConfirmed(BridgeCase)
+        │   ├── class TestNotConfirmed(BridgeCase) # Verifies that protected changes are marked not_confirmed when sync fails or is incomplete.
         │   ├── class TestAuthorshipIsRecordedPerBlock(BridgeCase) # Authorship §1 (round 4): who wrote each block's content, and whether a person okayed it, is on the transaction and on its ledger entry, so a...
-        │   ├── class TestRecordAuthorship(unittest.TestCase)
-        │   ├── class TestTheSandwichTest(unittest.TestCase)
-        │   ├── class TestACommittedSyncUnderASlowQueue(BridgeCase)
-        │   ├── class TestTheSyncJobsErrorPath(BridgeCase)
+        │   ├── class TestRecordAuthorship(unittest.TestCase) # Checks that ownership is correctly assigned to the machine or user based on file provenance.
+        │   ├── class TestTheSandwichTest(unittest.TestCase) # Validates the heuristic scoring for mid-block changes to distinguish between user edits and machine heals.
+        │   ├── class TestACommittedSyncUnderASlowQueue(BridgeCase) # Ensures syncs complete without unnecessary whole-queue waits when processing individual file commits.
+        │   ├── class TestTheSyncJobsErrorPath(BridgeCase) # Confirms error handlers report failures without persisting partial changes from a crashed transaction.
         │   ├── class TestAHeldLiveCall(unittest.TestCase) # The step-down rule (the owner, 12-22): a person's live call whose repair went beyond a match fix steps down to a dry run, whole, and says so...
-        │   ├── class TestTopologyNamesAPersonsBuckets(BridgeCase)
-        │   └── class TestTheIndexRoutesUnderASlowQueue(BridgeCase)
+        │   ├── class TestTopologyNamesAPersonsBuckets(BridgeCase) # Verifies the topology captures specific person-authored buckets during mixed-writer sync operations.
+        │   └── class TestTheIndexRoutesUnderASlowQueue(BridgeCase) # Ensures cartographer index routes succeed by awaiting their own writes rather than full queue barriers.
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...
         │   ├── class TestACacheHitNeverSkipsTheEdge(BridgeCase) # Verifies that cache hits do not bypass edge validation and ensures transaction flags impact signature generation.
         │   ├── class TestOneCheckForEveryResolvedIdentity(BridgeCase) # Validates that all resolved identity operations, including renames and moves, undergo mandatory security checks.
@@ -2153,18 +2188,18 @@ insetu/
         ├── test_dag_fault_quarantine.py # Behavioral unit tests verifying Two-Tier DAG-Aware Fault Quarantine across Tier 2 Core modules and Tier 3 extensions.
         │   └── class TestDagFaultQuarantine(unittest.TestCase) # Verifies that a fault in a non-foundational Core module or Tier 3 extension quarantines only its DAG dependents.
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
-        │   └── class TestDevExecExposure(unittest.TestCase) # MCP neither lists nor calls dev.exec, and routines cannot use it.
+        │   └── class TestDevExecExposure(unittest.TestCase) # Tests that dev.exec is neither listed nor callable by MCP and is banned in routines.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...
         │   ├── class TestDevTelemetryAndScrubbing(unittest.TestCase) # Verifies S9 secret scrubbing on dev.db error tables, client_error ingestion, bounded get_dev_metrics previews, and extension BoundedCache pu...
         │   └── class TestDevModeGate(unittest.TestCase) # Dev routes switch on only with a restart: enabling dev in config at runtime does not open them.
         ├── test_direct_write_rule.py # Round 4: DIRECT_WRITE_BAN catches each write form and stays quiet on reads.
-        │   └── class TestTheDirectWriteRule(unittest.TestCase)
+        │   └── class TestTheDirectWriteRule(unittest.TestCase) # Detects and bans unauthorized direct file writes while allowing safe read operations.
         ├── test_directives.py      # New test suite verifying 4-tier directive assembly, acceptance logic, and protected target configuration.
         │   └── class TestDirectivesAndAcceptance(unittest.TestCase) # Verifies 4-tier directive assembly, attestation acceptance, route guards, and S8 VFS protection.
         ├── test_editor_vendorize.py # S4 tests: bundled and local language descriptors resolve, local entries cannot shadow bundled ids, unknown packs are not downloaded, and invalid names are refused.
         │   └── class TestEditorVendorize(unittest.TestCase) # Bundled and local descriptors resolve; local entries cannot shadow bundled ids; unknown packs are not downloaded; invalid names are refused.
         ├── test_exec_route_exposure.py # Tests that command-running routes are hidden from MCP and banned in routines, that the exec-route fitness rule holds and finds a route throu...
-        │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # MCP neither lists nor calls a route that runs a command, and routines cannot use it.
+        │   ├── class TestExecRoutesAreHidden(unittest.TestCase) # Verifies that command-running routes are hidden from MCP and banned in routines.
         │   ├── class TestExecRouteFitnessRule(unittest.TestCase) # EXEC_ROUTE_RISK_MANDATE holds on the tree and catches workers, git subcommands, unsafe -c options, aliased sinks, and nested/stacked routes.
         │   ├── class TestExecRouteRuleAcrossModules(unittest.TestCase) # #129: a route that reaches a command through a function in another module is found.
         │   ├── class TestCronicCrontab(unittest.TestCase) # No schedule or path can add a crontab line or a command of its own.
@@ -2232,6 +2267,36 @@ insetu/
         ├── test_offline_resilience.py # Behavioral and contract unit tests for Sutram Offline Micro-Kernel resilience and host policy inversion.
         │   ├── class TestOfflineResilienceContracts(unittest.TestCase) # Verifies offline boot invariants across system.js, api.js, index.html, and executes Sutram offline kernel in Node.js.
         │   └── class TestOfflineBootCompleteness(unittest.TestCase) # Audit G5: every module the app imports while it starts is in a list the offline copy is built from.
+        ├── test_one_turn_at_a_time.py # Tests on real workers: two turns never overlap, stops stay with their turn, and waiting prompts are neither lost nor run twice.
+        │   ├── class TurnCase(BridgeCase) # Provides helper methods for simulating and asserting serial turn execution in the agent bridge.
+        │   ├── class TestTwoTurnsNeverOverlap(TurnCase) # Verifies that prompts sent during active turns are queued and executed sequentially.
+        │   ├── class TestAStoppedTurnStaysStopped(TurnCase) # Ensures that stopping a turn persists its state and does not inadvertently cancel subsequent queued turns.
+        │   ├── class TestTheSessionIsFreeAgain(TurnCase) # What must keep working: the rule may never lock a session.
+        │   ├── class TestWaitingPrompts(TurnCase) # Decisions 12-22 16:58 ET: what a person sends while a turn runs waits, and goes in as one next turn.
+        │   ├── class TestWhereWaitingPromptsDontGoInByThemselves(TurnCase) # The three rules put to the owner on 12-22 16:59 ET.
+        │   └── class TestNothingIsLostOrRunTwice(TurnCase) # One write fails, at each point where a prompt changes hands.
+        ├── test_one_turn_js.py     # Node tests of the chat's side: following turns, the waiting list, Stop, lost answers and refusals.
+        │   ├── def run(case)       # Executes a Node.js test case within a mocked chat environment.
+        │   ├── def test_a_prompt_sent_while_a_turn_runs_waits_and_the_page_follows_its_turn() # Send is free again as soon as the server has the prompt; one that waits is listed, not shown as said, and its turn is followed once it start...
+        │   ├── def test_a_refused_prompt_leaves_the_running_turn_showing() # Verifies UI behavior when a user prompt is rejected while a session is already busy.
+        │   ├── def test_a_refused_answer_to_a_handoff_goes_back_to_the_composer() # Ensures failed handoff replies are preserved in the composer for retry.
+        │   ├── def test_a_refused_resume_keeps_its_checkpoint() # Confirms that failed resume attempts retain the checkpoint state and previous composer content.
+        │   ├── def test_a_resume_reaches_the_server_whatever_the_paused_prompt_held() # The page never sends the paused prompt again: its text could be taken for something else, like pasted patches.
+        │   ├── def test_two_prompts_refused_together_leave_nothing_running() # Tests that multiple simultaneous prompt refusals correctly clean up the agent's internal job state.
+        │   ├── def test_a_page_that_opens_on_a_running_turn_follows_it() # Verifies that opening a session page correctly attaches to an ongoing turn and ignores outdated sessions.
+        │   ├── def test_a_poll_that_gives_up_doesnt_lose_a_turn_that_still_runs() # The poller stops after five minutes; the server says the turn is live, so the page follows it again.
+        │   ├── def test_a_turn_followed_again_ends_as_any_other() # Ensures that a turn re-followed after a polling timeout processes its completion like any standard turn.
+        │   ├── def test_a_look_that_fails_is_asked_again() # Confirms that failed turn observation attempts trigger a re-sync to accurately update the UI state.
+        │   ├── def test_a_failed_turns_waiting_prompts_stay_listed_until_the_next_prompt() # Checks that waiting prompts persist across failed turns until a successful prompt submission clears them.
+        │   ├── def test_stop_hands_waiting_prompts_back_to_the_composer() # They go in front of the draft; with no draft, the last one's command comes back too.
+        │   ├── def test_a_stop_that_isnt_answered_loses_no_waiting_prompt() # Ensures that unacknowledged stop requests do not prematurely drop pending prompts from the waiting list.
+        │   ├── def test_a_look_from_before_a_stop_says_nothing_after_it()
+        │   ├── def test_a_stop_answered_after_a_session_switch_leaves_the_open_session_alone() # Confirms that stale stop acknowledgments do not affect the state of a newly switched active session.
+        │   ├── def test_a_prompt_sent_after_a_stop_is_followed_once_the_stopped_turn_has_ended() # Ensures queued prompts are correctly deferred until the preceding stopped turn fully terminates.
+        │   ├── def test_a_waiting_prompt_can_be_removed() # Verifies that waiting prompts can be manually removed, with appropriate server notification and status handling.
+        │   ├── def test_rewinding_a_running_turn_keeps_the_waiting_prompts_text() # Tests that rewinding a turn preserves the content of pending waiting prompts in the composer.
+        │   ├── def test_cancelling_a_handoff_hands_waiting_prompts_back() # Ensures that canceling a handoff panel correctly restores waiting prompts to the user's composer.
+        │   └── def test_bind_job_action_reports_the_servers_answer_before_the_job_ends() # Verifies that the job action binding correctly intercepts and reports intermediate server statuses.
         ├── test_outbound_fetch.py  # S4 tests: schemes, private and metadata addresses, person-allowed hosts, redirects into private addresses or other schemes, the connected-ad...
         │   ├── class TestOutboundFetch(unittest.TestCase) # fetch_url() against a local server: schemes, address policy, redirects, caps and error bodies.
         │   └── class TestIngestUsesThePolicy(unittest.TestCase) # Ingest refuses file:// and private hosts in both parser modes, unless a person allowed the host.
@@ -2305,11 +2370,11 @@ insetu/
         ├── test_preview_launch_gate.py # New: machines start static previews only; people, upkeep and auto-start are unchanged.
         │   └── class TestMachinesStartStaticPreviewsOnly(_exposure._PreviewCase) # Enforces that automated machines can only start static previews, preventing unauthorized code execution.
         ├── test_prompts_routines_protected.py # Round 4: a machine only proposes prompts and routines, by every route; a person's writes are ordinary.
-        │   ├── class TestAMachineProposes(_ConfigCase)
+        │   ├── class TestAMachineProposes(_ConfigCase) # Ensures all machine-initiated changes to prompts or routines are created as pending proposals.
         │   ├── class TestTheFoldersBehindTheVolumes(_ConfigCase) # The r4 checks (Fable, Opus): the loaders read prompts and routines from more than the two volumes: the user templates, the legacy folders a...
-        │   ├── class TestAPersonWritesDirectly(_ConfigCase)
-        │   ├── class TestAnAgentsPatch(_ConfigCase)
-        │   └── class TestTheRestOfTheControlFolder(_ConfigCase)
+        │   ├── class TestAPersonWritesDirectly(_ConfigCase) # Validates that user-initiated writes to prompts and routines land immediately without proposal steps.
+        │   ├── class TestAnAgentsPatch(_ConfigCase) # Checks that mixed batches containing both standard and protected files correctly handle proposal routing.
+        │   └── class TestTheRestOfTheControlFolder(_ConfigCase) # Confirms non-prompt/routine files in the control directory remain directly writable by agents.
         ├── test_protected_audit_log.py # Tests for #48 and #47's barrier: the protected-change audit log only grows, is signed and verifiable, and a protected write is on disk befor...
         │   ├── def captured_errors() # Collects the module's ERROR records without failing when there are none (unlike assertLogs).
         │   ├── class TestTheLogOnlyGrows(_ProtectedCase) # Each event adds one line; no event rewrites more than a segment; a log that can't be read is never shortened.
@@ -2551,7 +2616,7 @@ insetu/
         ├── test_test_command_approval.py # P5 tests: no self-approval, approvals per workspace and repo, approval hidden from MCP and banned in routines.
         │   ├── class TestNoSelfApproval(unittest.TestCase) # The run paths take no approval flag, so whoever asks for a command cannot also approve it.
         │   ├── class TestApprovalRecord(unittest.TestCase) # Approvals are recorded per workspace and repository, and checking never records one.
-        │   └── class TestApprovalStaysHuman(unittest.TestCase) # The approval capability is restricted to human users and is explicitly hidden from MCP and routines.
+        │   └── class TestApprovalStaysHuman(unittest.TestCase) # The approval capability is restricted to human users and is hidden from MCP and routines.
         ├── test_testing_card.py    # Pytest-style Node behavioral tests (one process per case) for the test_run card, Tests tab, Bridge, and Chat entry points.
         │   ├── def test_card_action_model_and_surface_table() # Row 3.1: single test_run action declaration filtered across all 5 surfaces via showOnly/suppress.
         │   ├── def test_card_model_renders_all_run_kinds() # Row 3.2: card model covers requested, running, all finished statuses, degraded, partial, pinned, and group.
@@ -2599,7 +2664,7 @@ insetu/
         │   ├── def test_edited_template_needs_approval(testing_workspace, testing_client) # Verifies that modifying an approved test template requires re-approval before execution.
         │   ├── def test_undeclared_repo_needs_approval(testing_workspace, testing_client) # Ensures running tests for an undeclared repository triggers a 403 response.
         │   ├── def test_approve_refuses_non_human_origins(testing_workspace, testing_client, origin) # Verifies that non-human origins are forbidden from approving test templates.
-        │   ├── def test_approve_hidden_from_mcp() # Guard: testing.approve and testing.run are hidden from MCP.
+        │   ├── def test_approve_hidden_from_mcp() # Guard: testing.approve and testing.run are hidden from MCP and inaccessible to routines.
         │   ├── def test_selection_rejects_unsafe_kind(testing_workspace, bad_sel) # Validates that invalid or unsafe file selections are blocked by the testing runner.
         │   ├── def test_run_rejects_unsafe_selection_and_spawns_nothing(testing_workspace, testing_client, bad_sel) # Ensures that test runs with unsafe selections are rejected and do not spawn child processes.
         │   ├── def test_selection_accepts_valid_kind_and_marks_partial(testing_workspace, good_sel, kwargs) # Tests that valid test selections are correctly resolved and marked for partial execution.

@@ -434,7 +434,8 @@ export class InSetuAgentHandoffPanel extends InSetuElement {
         handoffBranchResponses: { type: Object },
         promptInput: { type: String },
         totalTokensEst: { type: Number },
-        onSendPrompt: { attribute: false }
+        onSendPrompt: { attribute: false },
+        onCancel: { attribute: false }
     };
     static styles = [sharedStyles];
 
@@ -449,6 +450,7 @@ export class InSetuAgentHandoffPanel extends InSetuElement {
         this.promptInput = '';
         this.totalTokensEst = 0;
         this.onSendPrompt = null;
+        this.onCancel = null;
         this._warmTelemetryUri = '';
         this._warmTelemetryChunks = null;
     }
@@ -619,11 +621,8 @@ export class InSetuAgentHandoffPanel extends InSetuElement {
                         label="Cancel"
                         title="Cancel Handoff"
                         @click=${() => {
-                            const activeSesId = AgentStore.getState()?.activeSessionId || this.pendingHandoff?.session_id;
                             AgentStore.setState({ promptInput: '', pendingHandoff: null, handoffBranchIdx: 0, handoffBranchResponses: {} });
-                            if (activeSesId) {
-                                this.api.post('agent/cancel', { session_id: activeSesId }).catch(() => {});
-                            }
+                            this.onCancel?.();
                         }}>
                     </sutram-btn>
                     <sutram-async-btn

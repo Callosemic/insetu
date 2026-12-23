@@ -1,13 +1,14 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, getFirstOpenPlanTask, preWarmHandoffContext } from '/static/extensions/agent/agent_store.js';
+import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, getFirstOpenPlanTask } from '/static/extensions/agent/agent_store.js';
 import { InSetuAgentRoutineProjection, InSetuCoreAgentRoutines } from '/static/extensions/agent/agent_routine_studio.js';
 import {
     InSetuAgentContextHud, InSetuAgentExecutionTrace, InSetuAgentHandoffPanel, InSetuAgentPlanStepper,
     InSetuAgentStagedStacks, InSetuCoreAgentSessions, buildAgentTelemetryMenuItems,
     estimateWorkingSetTokensFromComponent, hasYomamaPatchBlocks, renderAgentMessageItem,
 } from '/static/extensions/agent/agent_staged_stacks.js';
+import { NO_TURN, openSessionTurns, renderWaitingPrompts, returnAnswer, returnToComposer, sendTurn, stopTurn } from '/static/extensions/agent/agent_turns.js';
 
 export {
     AgentStore, classifyRoutineTargetUri, InSetuAgentRoutineProjection, InSetuCoreAgentRoutines,
@@ -27,7 +28,7 @@ export class InSetuCoreAgent extends InSetuElement {
         tokenLedger: { type: Object }, activePlanPath: { type: String }, activePlan: { type: Object }, stagedTaskActions: { type: Array }, pendingCheckpoint: { type: Object },
         agentRoutineId: { type: String }, agentMode: { type: String }, agentScope: { type: String },
         agentSettings: { type: Object }, promptInput: { type: String }, webChatWindowMode: { type: String },
-        activeJobMessage: { type: String }, pendingHandoff: { type: Object }, _lastQueryQuickpack: { type: Object, state: true }
+        activeJobMessage: { type: String }, turnState: { type: Object }, pendingHandoff: { type: Object }, _lastQueryQuickpack: { type: Object, state: true }
     };
     static styles = [sharedStyles];
     constructor() {
@@ -39,7 +40,7 @@ export class InSetuCoreAgent extends InSetuElement {
             tokenLedger: { prompt_tokens: 0, completion_tokens: 0, saved_by_slicing: 0, by_tier: {}, total_cost_usd: 0 },
             agentRoutineId: 'workspace_turn', agentMode: 'auto', agentScope: '', promptInput: '',
             agentSettings: { helper_mode: 'ai_assisted', run_tests_on_code: false, strict_test_enforcement: false, auto_complete_plan_tasks: false },
-            webChatWindowMode: 'same_window', activeJobMessage: '', pendingHandoff: null, _handoffBranchIdx: 0,
+            webChatWindowMode: 'same_window', activeJobMessage: '', turnState: NO_TURN, _followedJobs: new Map(), pendingHandoff: null, _handoffBranchIdx: 0,
             _handoffBranchResponses: {}, _lastTurnCommittedFiles: [], _lastQueryQuickpack: null, _stagedBridgeCells: []
         });
     }
@@ -61,6 +62,8 @@ export class InSetuCoreAgent extends InSetuElement {
             _handoffBranchIdx: state.handoffBranchIdx || 0, _handoffBranchResponses: state.handoffBranchResponses || {},
             _lastTurnCommittedFiles: state.lastTurnCommittedFiles || []
         }), { autoFetch: 'fetchSessions' });
+        this.subscribe(AgentStore, state => state.activeSessionId || '', sesId => openSessionTurns(this, sesId));
+        openSessionTurns(this, AgentStore.getState().activeSessionId || '');
 
         this.registerGlobalListener('sutram-compile-progress', window, (e) => {
             if (e.detail && e.detail.ext_name === 'agent') {
@@ -156,8 +159,8 @@ export class InSetuCoreAgent extends InSetuElement {
     }
 
     async _handleCompletedTurnArtifact(art, sesId) {
-        // A turn whose prompt was rewound while it ran records nothing; staging it would clear the Bridge for a dead reply.
-        if (art?.superseded) { this.setStatus('⏪ That turn was rewound before it finished; its reply was dropped.', 3000); return; }
+        // A turn stopped or rewound while it ran records nothing; staging it would clear the Bridge for a dead reply.
+        if (art?.superseded) { this.setStatus('⏪ That turn was stopped or rewound before it finished; its reply was dropped.', 3000); return; }
         await AgentStore.getState().fetchSessions();
         await AgentStore.getState().selectSession(sesId);
         const stagedCount = AgentStore.getState().applyTurnSettlement(art, { clearBridgeFirst: true, sourceSessionId: sesId || null });
@@ -176,6 +179,7 @@ export class InSetuCoreAgent extends InSetuElement {
             const branches = Array.isArray(ph.branches) && ph.branches.length > 0 ? ph.branches : [ph];
             const safeIdx = Math.min(this._handoffBranchIdx || 0, branches.length - 1);
             const activeBranch = branches[safeIdx] || ph;
+            const handoff = this.pendingHandoff, branchReplies = this._handoffBranchResponses || {};
             const nextMap = { ...(this._handoffBranchResponses || {}), [activeBranch.node_id]: rawInput };
 
             if (branches.length > 1 && !branches.every(b => (nextMap[b.node_id] || '').trim())) {
@@ -199,55 +203,18 @@ export class InSetuCoreAgent extends InSetuElement {
                 handoffBranchIdx: 0,
                 handoffBranchResponses: {}
             });
-            this.activeJobMessage = "Processing response...";
-            const resumeJob = this.api.bindJobAction(
-                'agent/prompt',
-                {
-                    session_id: sesId,
-                    prompt: origPrompt,
-                    mode: targetRoutineId === 'code' ? 'code' : this.agentMode,
-                    profile_id: this.activeProfileId,
-                    routine_id: targetRoutineId,
-                    attached_files: this.pinnedFiles,
-                    read_only_files: this.referenceFiles,
-                    pinned_repos: Array.from(this.ecosystem?.pinnedRepos || ['ALL']),
-                    web_chat_window_mode: this.webChatWindowMode,
-                    handoff_responses: nextMap
-                },
-                {
-                    onProgress: (msg) => {
-                        this.activeJobMessage = msg;
-                    },
-                    onComplete: async (sData) => {
-                        this.activeJobMessage = '';
-                        const art = sData?.artifact || sData;
-                        if (art?.status === 'paused_for_user' && art.pending_handoff) {
-                            AgentStore.setState(s => ({
-                                pendingHandoff: art,
-                                activePlan: art.active_plan || s.activePlan,
-                                pinnedFiles: Array.isArray(art.attached_files) ? art.attached_files : this.pinnedFiles,
-                                referenceFiles: Array.isArray(art.read_only_files) ? art.read_only_files : this.referenceFiles,
-                                fileTokenMap: { ...(s.fileTokenMap || {}), ...(art.file_token_map || {}) },
-                                executionTrace: art.execution_trace || s.executionTrace || [],
-                                handoffBranchIdx: 0,
-                                handoffBranchResponses: {}
-                            }));
-                            preWarmHandoffContext(art);
-                        } else {
-                            await this._handleCompletedTurnArtifact(art, sesId);
-                        }
-                    },
-                    onError: (err) => {
-                        this.activeJobMessage = '';
-                        this.setStatus(`⚠️ Routine Error: ${err.message}`, 4000, true);
-                    }
-                }
-            );
-            try {
-                await resumeJob();
-            } catch (_) {
-                this.activeJobMessage = '';
-            }
+            await sendTurn(this, sesId, {
+                session_id: sesId,
+                prompt: origPrompt,
+                mode: targetRoutineId === 'code' ? 'code' : this.agentMode,
+                profile_id: this.activeProfileId,
+                routine_id: targetRoutineId,
+                attached_files: this.pinnedFiles,
+                read_only_files: this.referenceFiles,
+                pinned_repos: Array.from(this.ecosystem?.pinnedRepos || ['ALL']),
+                web_chat_window_mode: this.webChatWindowMode,
+                handoff_responses: nextMap
+            }, (refused) => refused && returnAnswer(sesId, rawInput, { pendingHandoff: handoff, handoffBranchIdx: safeIdx, handoffBranchResponses: branchReplies }));
             return;
         }
 
@@ -283,6 +250,7 @@ export class InSetuCoreAgent extends InSetuElement {
         if (!resumeCheckpoint && this.pendingCheckpoint && (rawInput.toLowerCase().includes('resume') || rawInput.toLowerCase().includes('continue'))) {
             resumeCheckpoint = true;
         }
+        const checkpoint = this.pendingCheckpoint;
         if (resumeCheckpoint) {
             AgentStore.setState({ pendingCheckpoint: null });
         }
@@ -293,7 +261,7 @@ export class InSetuCoreAgent extends InSetuElement {
             ? `/${effectiveRoutineId}${effectiveScope ? ':' + effectiveScope : ''}`
             : `/${effectiveMode || 'auto'}`;
         const userText = resumeCheckpoint
-            ? (this.pendingCheckpoint?.user_prompt || 'Resume from budget checkpoint')
+            ? 'Resume from budget checkpoint'  // the server puts the paused prompt back, if it had one
             : (cleanedInput || activePill);
 
         if (
@@ -309,85 +277,41 @@ export class InSetuCoreAgent extends InSetuElement {
         if (!sesId) return;
 
         const isOneShot = ONE_SHOT_ROUTINES.has(effectiveRoutineId) || ONE_SHOT_ROUTINES.has(effectiveMode);
+        const bubble = {
+            role: 'user',
+            content: cleanedInput || activePill,
+            mode: effectiveMode,
+            routine_id: effectiveRoutineId,
+            scope: effectiveScope,
+            command_pill: activePill,
+            timestamp: Date.now() / 1000
+        };
         AgentStore.setState(s => ({
             promptInput: '',
             draftEpistemicMode: '',
             agentMode: isOneShot ? 'auto' : effectiveMode,
             agentRoutineId: isOneShot ? 'workspace_turn' : effectiveRoutineId,
             agentScope: isOneShot ? '' : effectiveScope,
-            messages: resumeCheckpoint
-                ? (s.messages || [])
-                : [...(s.messages || []), {
-                    role: 'user',
-                    content: cleanedInput || activePill,
-                    mode: effectiveMode,
-                    routine_id: effectiveRoutineId,
-                    scope: effectiveScope,
-                    command_pill: activePill,
-                    timestamp: Date.now() / 1000
-                }]
+            messages: resumeCheckpoint ? (s.messages || []) : [...(s.messages || []), bubble]
         }));
-        this.activeJobMessage = "Submitting prompt...";
-        const runTurn = this.api.bindJobAction(
-            'agent/prompt',
-            {
-                session_id: sesId,
-                prompt: userText,
-                mode: effectiveMode,
-                epistemic_mode: effectiveDraftMode || undefined,
-                scope: effectiveScope || undefined,
-                profile_id: this.activeProfileId,
-                routine_id: effectiveRoutineId,
-                attached_files: this.pinnedFiles,
-                read_only_files: this.referenceFiles,
-                pinned_repos: Array.from(this.ecosystem?.pinnedRepos || ['ALL']),
-                web_chat_window_mode: this.webChatWindowMode,
-                resume_checkpoint: resumeCheckpoint || undefined
-            },
-            {
-                onProgress: (msg) => {
-                    this.activeJobMessage = msg;
-                },
-                onComplete: async (statusData) => {
-                    this.activeJobMessage = '';
-                    const art = statusData?.artifact || statusData;
-                    if (art?.status === 'paused_for_user' && art.pending_handoff) {
-                        const nextPinned = Array.isArray(art.attached_files) ? art.attached_files : this.pinnedFiles;
-                        const nextRef = Array.isArray(art.read_only_files) ? art.read_only_files : this.referenceFiles;
-                        const nextConst = Array.isArray(art.constitution_files) ? art.constitution_files : this.constitutionFiles;
-                        AgentStore.setState(s => ({
-                            pendingHandoff: art,
-                            activePlan: art.active_plan || s.activePlan,
-                            constitutionFiles: nextConst,
-                            pinnedFiles: nextPinned,
-                            referenceFiles: nextRef,
-                            fileTokenMap: { ...(s.fileTokenMap || {}), ...(art.file_token_map || {}) },
-                            executionTrace: art.execution_trace || [],
-                            handoffBranchIdx: 0,
-                            handoffBranchResponses: {}
-                        }));
-                        preWarmHandoffContext(art);
-                        return;
-                    }
-                    if (art?.status === 'paused_for_budget') {
-                        AgentStore.setState({
-                            pendingCheckpoint: art.checkpoint || art,
-                        });
-                        return;
-                    }
-                    await this._handleCompletedTurnArtifact(art, sesId);
-                },
-                onError: (err) => {
-                    this.activeJobMessage = '';
-                    this.setStatus(`⚠️ Agent Turn Error: ${err.message}`, 4000, true);
-                }
-            }
-        );
-        try {
-            await runTurn();
-        } catch (e) {
-            this.activeJobMessage = '';
-        }
+        await sendTurn(this, sesId, {
+            session_id: sesId,
+            prompt: userText,
+            mode: effectiveMode,
+            epistemic_mode: effectiveDraftMode || undefined,
+            scope: effectiveScope || undefined,
+            profile_id: this.activeProfileId,
+            routine_id: effectiveRoutineId,
+            attached_files: this.pinnedFiles,
+            read_only_files: this.referenceFiles,
+            pinned_repos: Array.from(this.ecosystem?.pinnedRepos || ['ALL']),
+            web_chat_window_mode: this.webChatWindowMode,
+            resume_checkpoint: resumeCheckpoint || undefined
+        }, (refused) => {
+            AgentStore.setState(s => ({ messages: (s.messages || []).filter(m => m !== bubble) }));
+            if (refused && resumeCheckpoint) returnAnswer(sesId, rawInput, { pendingCheckpoint: checkpoint });
+            else if (refused) returnToComposer(this, [{ prompt: bubble.content, mode: effectiveMode, routine_id: effectiveRoutineId, scope: effectiveScope }]);
+        });
     }
 
     async _ingestPastedPatchesAndProse(rawText) {
@@ -416,7 +340,7 @@ export class InSetuCoreAgent extends InSetuElement {
     async _removeMessageBubble(msg, idx) {
         const msgId = msg?.message_id;
         const isLast = idx >= (this.messages?.length || 1) - 1;
-        if (this.activeJobMessage) await this._cancelTurn().catch(() => {});
+        if (this.activeJobMessage && !(await this._cancelTurn())) return;
         let ok = false;
         if (msgId) {
             ok = Boolean((await this.api.delete(`agent/messages/${encodeURIComponent(msgId)}`).catch(() => null))?.ok);
@@ -433,7 +357,8 @@ export class InSetuCoreAgent extends InSetuElement {
 
     async _rewindToMessageBubble(msg, idx) {
         const msgId = msg?.message_id;
-        if (this.activeJobMessage) await this._cancelTurn().catch(() => {});
+        const returned = this.activeJobMessage ? await this._cancelTurn() : [];
+        if (!returned) return;
         let restoredPrompt = String(msg?.content || '').trim();
         let nextMode = msg?.mode || this.agentMode || 'auto';
         let nextRoutineId = msg?.routine_id || this.agentRoutineId || 'workspace_turn';
@@ -472,6 +397,7 @@ export class InSetuCoreAgent extends InSetuElement {
                 restoredPrompt = (slashMatch[2] || '').trim();
             }
         }
+        restoredPrompt = [restoredPrompt, ...returned.map(p => p.prompt)].filter(Boolean).join('\n\n');
         if (this.activeSessionId) {
             await AgentStore.getState().selectSession(this.activeSessionId);
         }
@@ -483,10 +409,10 @@ export class InSetuCoreAgent extends InSetuElement {
         this.setStatus("⏪ Rewound conversation to prompt.", 2500);
     }
 
+    /** Stops the turn: what waited for it goes back to the composer and is returned, or null if the stop wasn't answered. */
     async _cancelTurn() {
-        if (!this.activeSessionId) return;
-        await this.api.post('agent/cancel', { session_id: this.activeSessionId });
-        this.activeJobMessage = '';
+        if (!this.activeSessionId) return [];
+        return stopTurn(this, this.activeSessionId);
     }
 
     async _undoLastTurn() {
@@ -616,6 +542,7 @@ export class InSetuCoreAgent extends InSetuElement {
                     ` : ''}
                 </sutram-stack>
 
+                ${renderWaitingPrompts(this)}
                 ${this.pendingHandoff && this.pendingHandoff.pending_handoff ? html`
                     <insetu-agent-handoff-panel
                         slot="footer"
@@ -627,7 +554,8 @@ export class InSetuCoreAgent extends InSetuElement {
                         .handoffBranchResponses=${this._handoffBranchResponses}
                         .promptInput=${this.promptInput}
                         .totalTokensEst=${tokenEst.total}
-                        .onSendPrompt=${() => this._sendPrompt()}>
+                        .onSendPrompt=${() => this._sendPrompt()}
+                        .onCancel=${() => this._cancelTurn()}>
                     </insetu-agent-handoff-panel>
                 ` : html`
                 <sutram-surface slot="footer" variant="tinted" intent="primary" border="top" padding="sm" gap="sm">

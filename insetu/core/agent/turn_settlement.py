@@ -8,11 +8,12 @@ calls; every settlement runs in exactly one `session_ledger.session_transaction(
 
 import json
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from insetu.core.agent import session_ledger, session_rewind
 from insetu.core.agent.session_errors import SessionActionError, SessionNotFoundError
 from insetu.core.agent.session_json import parse_json_field as _parse_json_field
+from insetu.core.agent.session_turns import turn_is_void
 from insetu.core.agent.session_views import load_session_messages_state
 from insetu.core.agent.session_heal import (
     heal_and_persist_budget_pause as _heal_budget_pause,
@@ -107,9 +108,9 @@ def _apply_envelope_budget_floor(ledger: Dict[str, Any], env: Any) -> None:
 
 
 def _superseded_turn_result(session_id: Optional[str], routine_id: str, routine_result: Dict[str, Any]) -> Dict[str, Any]:
-    """The result of a turn whose prompt was rewound mid-turn: nothing is staged, and commits it made are named."""
+    """The result of a turn that was stopped, or whose prompt was rewound, before it ended: nothing is staged, and commits it made are named."""
     tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
-    msg = "This turn's prompt was rewound before it finished: its reply and session changes were not recorded; Bridge commits it made stay in Bridge history."
+    msg = "This turn was stopped, or its prompt rewound, before it finished: its reply and session changes were not recorded; Bridge commits it made stay in Bridge history."
     return {"message": msg, "artifact": {
         "session_id": session_id, "routine_id": routine_result.get("routine_id", routine_id), "status": "superseded", "superseded": True,
         "message_id": "", "response": "", "unapplied_patches": "", "task_actions": [], "task_manage_actions": [],
@@ -151,7 +152,7 @@ def settle_completed_turn(
     routine_result: Dict[str, Any],
     turn_message_id: str = "",
 ) -> Dict[str, Any]:
-    """Atomically settles a completed turn (plan updates, session state, compaction markers, assistant message); writes nothing if `turn_message_id` was rewound mid-turn."""
+    """Atomically settles a completed turn (plan updates, session state, compaction markers, assistant message); writes nothing for a void turn (stopped, or its prompt rewound)."""
     full_response = routine_result.get("response") or ""
     raw_full_response = routine_result.get("raw_response") or full_response
     all_tx_ids = routine_result.get("transaction_ids") or ([routine_result["transaction_id"]] if routine_result.get("transaction_id") else [])
@@ -188,7 +189,7 @@ def settle_completed_turn(
             session_deleted_mid_turn = True
         elif session_id and s_row is None and live_row is None:
             raise SessionNotFoundError(f"Session '{session_id}' not found.", status_code=404)
-        elif session_ledger.is_message_superseded(ctx, turn_message_id):
+        elif turn_is_void(ctx, turn_message_id):
             prompt_superseded = True
         else:
             effective_row = live_row if live_row is not None else s_row
@@ -355,13 +356,13 @@ def settle_paused_turn(
     updated_compacted_view: Optional[Dict[str, Any]] = None,
     turn_message_id: str = "",
 ) -> Dict[str, Any]:
-    """Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction; writes nothing if `turn_message_id` was rewound mid-turn."""
+    """Atomically persists a paused turn (Web-Chat handoff or execution budget checkpoint) in one DB transaction; writes nothing for a void turn (stopped, or its prompt rewound)."""
     now = time.time()
     if routine_result.get("status") == "paused_for_budget":
         checkpoint = routine_result.get("checkpoint") or {}
         budget_repair_notices: List[str] = []
         with session_ledger.session_transaction(ctx):
-            prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
+            prompt_superseded = turn_is_void(ctx, turn_message_id)
             if session_id and not prompt_superseded:
                 s_row_b = session_ledger.get_session_row(ctx, session_id)
                 if not s_row_b:
@@ -396,7 +397,7 @@ def settle_paused_turn(
     }
     pause_repair_notices: List[str] = []
     with session_ledger.session_transaction(ctx):
-        prompt_superseded = session_ledger.is_message_superseded(ctx, turn_message_id)
+        prompt_superseded = turn_is_void(ctx, turn_message_id)
         if session_id and not prompt_superseded:
             s_row_p = session_ledger.get_session_row(ctx, session_id)
             if not s_row_p:
@@ -731,10 +732,12 @@ def settle_prompt_submission(
     auto_title: str,
     job_id: str,
     now: float,
+    waiting_ids: Sequence[str] = (),
 ) -> Optional[str]:
-    """Atomically appends the user message (for new turns), updates auto-title, and binds active_job_id."""
+    """Atomically appends the user message (for new turns) in place of the waiting prompts it takes in, updates auto-title, and binds active_job_id."""
     user_msg_id: Optional[str] = None
     with session_ledger.session_transaction(ctx):
+        session_ledger.delete_waiting_prompts(ctx, session_id, waiting_ids)
         if not is_resume:
             u_msg = session_ledger.append_session_message(
                 ctx,
@@ -749,9 +752,7 @@ def settle_prompt_submission(
                 user_msg_id = u_msg["message_id"]
             if auto_title:
                 session_ledger.update_session_title(ctx, session_id, auto_title)
-        session_ledger.set_session_active_job(
-            ctx, session_id, job_id, updated_at=now, clear_checkpoint=(not is_resume)
-        )
+        session_ledger.set_session_active_job(ctx, session_id, job_id, updated_at=now, clear_checkpoint=(not is_resume))
     return user_msg_id
 
 
