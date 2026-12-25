@@ -37,17 +37,25 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 | experiment: tries, outcome unknown | edit: makes a known change (commit is the concept that settled it) |
 | reframe: reshapes the request | plan: orders work for a fixed request *(tentative)* |
 | reflect: mirrors the user's thinking | improve: sharpens or operationalizes the user's thinking, keeping its meaning *(name open)* |
+| the phatic pair, open: checks for or probes the connection *(name open)* | the phatic pair, fixed: confirms the connection, with little meaning beyond that *(name open)* |
 
-- Sixteen frames in eight pairs, eight on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism under every frame, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
+- Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism under every frame, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
 - The frame that reshapes the request is named **reframe**, so it doesn't clash with "frame" itself.
 - Verify is a method of check, not a frame of its own.
+- **The nine pairs are nine kinds, each open or fixed.** A step or a message carries its kind (the pair) and its side.
 - Each frame still has its three orientations. Drafting them frame by frame is open; the switch shows mostly in the orientation to the object (the goal or standard itself, or work inside it) and to knowledge.
 
 ## 3. Layer
 
-- Usual layer follows the pragmatic filter: a use that acts, or needs work beyond a direct answer, runs as an insetuPlan; otherwise it stays in the interaction role.
+- The plan filter picks the layer: a use with a side effect or a deliverable runs as an insetuPlan; otherwise it stays in the interaction role. Everything has a frame, and some frames just sometimes act as non-plan interactions.
 - None of the frames has been used yet, so the layers are hypotheses about where each frame seems primarily to belong, not a categorical ontology; any frame may turn out to work at both layers. Worked out from the pairs table: reflect and reframe seem to belong primarily in the interaction role (their object is the user or the request); experiment, edit and plan primarily as plans; the rest at either layer.
 - The weighting is still useful: it should help the decision model choose a layer.
+- **A message can carry several frames.**
+  - The most active part decides the layer: anything in it that changes or delivers something gets a plan.
+  - The dominant part decides the reply.
+  - When the parts bear on the same thing, the open side goes first: a challenge, a reframe or an inquiry comes before the edit it could change.
+  - Parts that don't bear on each other both run.
+  - When it can't tell, it answers before it acts.
 
 ## 4. Challenge and check
 
@@ -64,10 +72,10 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
   - **reach:** how far up it is verified: one layer (the parent's goal: do the actions fulfil the immediate aims?) or to the top (the root intent: do they fulfil the overall intention?);
   - **tolerance:** how fine a gap matters.
 - A step may begin at intent and still have to be verified through construction.
-- Reach to the top happens at two fixed points, the plan step and implementation completion, and dynamically when an event during the work calls for it: the first such event is a machine resolving a scope gap.
+- Reach to the top happens at two fixed points, the plan step and implementation completion, and dynamically when an event during the work calls for it: a machine resolving a scope gap, the plan being reshaped after a stop, or a hard dependency that stops.
 - For the paired frames, the grain level picks the side; rigor decides when settling stops.
 - Every step has grain, so every frame runs at some grain.
-- **Grain is absolute at the top plan and relative below it:** each step is finer than its parent.
+- **Grain is absolute at the top plan and relative below it:** each step is at the same grain as its parent or finer.
 - **The scale:**
   1. intent: what the user wants and why
   2. specification: what must be true when done
@@ -99,10 +107,9 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 
 ## 8. Open
 
-- Orientations for each of the sixteen frames.
-- Reframe and plan as a pair; the name improve.
+- Orientations for each of the eighteen frames.
+- Reframe and plan as a pair; the name improve; names for the phatic pair.
 - Whether tolerance can differ by grain level within one step.
-- Which other events call for dynamic reach to the top (candidates: an actor reshaping the plan after a stop; a hard dependency that stops).
 - Whether the moving cut picks the side for every pair, not only review and propose.
 - **Gaps as vectors:** a gap between a model and the code means different things depending on which side leads and whether it is closing. If the model is the north star the code reaches towards, a gap is work not yet done and says nothing against the model; if the model describes the code and the code has moved on, the gap means the model is stale. Trend matters too: closing, widening or static. How inSetu knows which side leads is open (a model declaring its stance, perhaps per section; a plan naming the model as its basis; the trend itself).
 - Prior-art reading, after the first-principles answers are complete.
