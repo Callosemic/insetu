@@ -135,15 +135,20 @@ def close_checks(tx: BridgeTransaction) -> None:
     """Orders the patches, flags the protected ones (S8: a person learns before the commit which files will wait for
     their confirmation instead of being written), and fails an empty batch."""
     telemetry = tx.telemetry
+    answers: Dict[str, bool] = {}  # akasa's answer per resolved file, for this batch only: a file can change before the next
+
+    def protected(uri: Optional[str]) -> bool:
+        if uri and uri not in answers:
+            answers[uri] = is_protected_vfs_target(uri, tx.workspace_id)
+        return bool(uri) and answers[uri]
+
     telemetry["patches"].sort(key=lambda p: p.get("patch_index", 0))
     telemetry["author"] = tx.author
     for patch in telemetry["patches"]:
         record_authorship(tx, patch)
         flags = list(patch.get("flags") or [])
         if patch.get("status") == "resolved" and PROTECTED_CONFIRMATION_FLAG not in flags:
-            if is_protected_vfs_target(patch.get("resolved_file"), tx.workspace_id) or (
-                patch.get("target_uri") and is_protected_vfs_target(patch.get("target_uri"), tx.workspace_id)
-            ):
+            if protected(patch.get("resolved_file")) or protected(patch.get("target_uri")):
                 patch["flags"] = flags + [PROTECTED_CONFIRMATION_FLAG]
     if telemetry["summary"]["total_patches"] == 0:
         telemetry["can_commit"] = False

@@ -15,6 +15,7 @@ from akasa.db import apply_declarative_schema
 from akasa.utils import load_config
 from akasa.workers import _init_worker_schema
 import insetu.core.protected_changes as protected_changes
+from insetu.core.bridge import bridge_check
 from insetu.core.bridge.bridge_vfs import PROTECTED_CONFIRMATION_FLAG, execute_bridge_sync
 from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
 from insetu.core.fs.engine_fs import fs_bp
@@ -266,6 +267,34 @@ class TestWritersSeeTheHold(_ProtectedCase):
         self.assertEqual((change["proposed_by"]["origin"], change["proposed_by"]["source"]), ("agent", "bridge"))
         self.assertEqual(change["content"], cli_source("patched"))
 
+    def test_a_batch_asks_once_per_file_and_flags_every_patch_of_a_protected_one(self):
+        """The answers are kept for one batch only: the next one asks again and goes by what it hears then."""
+        plain = self.cli.parent / "plain.py"
+        plain.write_text(ORIGINAL, encoding="utf-8")
+        plain_uri = "vfs://insetu/insetu/plain.py"
+        cell = "\n".join(["<" * 7 + " FILE: {uri}", "<" * 7 + " SEARCH", "{old}", "=" * 7, "{new}", ">" * 7 + " REPLACE"])
+        edits = (("def main():", "def main() -> None:"), ("    sys.exit(0)", "    sys.exit(1)"))
+
+        def flagged(*uris, answer=bridge_check.is_protected_vfs_target):
+            batch = "\n\n".join(cell.format(uri=uri, old=old, new=new) for old, new in edits for uri in uris)
+            with patch.object(bridge_check, "is_protected_vfs_target", side_effect=answer) as asked:
+                dry = json.loads(execute_bridge_sync("default", {"text": batch, "dry_run": True, "pinned_repos": ["ALL"]}))
+            self.assertEqual({p["status"] for p in dry["patches"]}, {"resolved"}, dry)
+            self.assertEqual(sorted(call.args[0] for call in asked.call_args_list), sorted(uris), "each file is asked about once")
+            return [p["resolved_file"] for p in dry["patches"] if PROTECTED_CONFIRMATION_FLAG in p["flags"]]
+
+        self.assertEqual(flagged(CLI_URI, plain_uri), [CLI_URI] * 2)
+        self.assertEqual(flagged(CLI_URI, plain_uri, answer=lambda uri, _workspace: uri == plain_uri), [plain_uri] * 2)
+
+    def test_a_symbol_moved_into_a_protected_file_is_flagged(self):
+        """The patch is reported on the ordinary file it takes from; the protected one is only its target."""
+        plain = self.cli.parent / "plain.py"
+        plain.write_text("def helper():\n    return 1\n\n\ndef stays():\n    return 2\n", encoding="utf-8")
+        plain_uri = "vfs://insetu/insetu/plain.py"
+        text = "\n".join(["<" * 7 + " RELOCATE", "SYMBOL: helper", f"FROM: {plain_uri}", f"TO: {CLI_URI}", ">" * 7 + " EXECUTE"])
+        [moved] = json.loads(execute_bridge_sync("default", {"text": text, "dry_run": True, "pinned_repos": ["ALL"]}))["patches"]
+        self.assertEqual((moved["status"], moved["resolved_file"], moved["target_uri"]), ("resolved", plain_uri, CLI_URI), moved)
+        self.assertIn(PROTECTED_CONFIRMATION_FLAG, moved["flags"])
 
 
 class TestProtectedWriteChokepoint(unittest.TestCase):

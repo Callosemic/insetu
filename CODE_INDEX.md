@@ -235,7 +235,7 @@ insetu/
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── agent.js            # Agent chat streaming UI, turn history, and session management.
 │   │   │   │   ├── function agentSettingField(id) # Footer toggles show the label and description the agent settings schema declares, so they match the Settings hub.
-│   │   │   │   └── class InSetuCoreAgent # Primary multi-turn chat view with Two-Part Context Budget HUD, Execution Trace, Staged Patch Stacks, and Web-Chat handoff.
+│   │   │   │   └── class InSetuCoreAgent # Agent chat streaming UI managing turn history, session state, token ledgers, and patch orchestration.
 │   │   │   ├── agent_handoff_and_plan.js # Context Budget Floating HUD, External Web-Chat Handoff Panel, and Multi-Step Plan Stepper components for Agent Chat.
 │   │   │   │   ├── function estimateFileTokensFromState(filepath, tier, fileTokenMap) # Estimates token count for a file URI using fileTokenMap, open FsStore buffers, or tier heuristics.
 │   │   │   │   ├── function estimateWorkingSetTokensFromComponent(comp) # Computes total estimated working-set tokens across scoped constitution, reference slices, pinned files, and prompt input.

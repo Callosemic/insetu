@@ -24,7 +24,7 @@ from insetu.core.bridge.bridge_vfs import (
 )
 from contextlib import ExitStack, contextmanager
 from unittest.mock import MagicMock
-from insetu.core.bridge import bridge_apply, bridge_resolve, bridge_syntax
+from insetu.core.bridge import bridge_apply, bridge_check, bridge_resolve, bridge_syntax
 
 
 @contextmanager
@@ -626,10 +626,10 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
             self.assertTrue(tel_4["can_commit"])
             self.assertEqual(spy_apply_remap.call_count, 5, "Changing the target file pointer must invalidate cached signatures and evaluate all 5 chunks against the new pointer")
 
-        # 5. Phase 4.4 70-Patch Multi-File Batch Benchmark:
+        # 5. Phase 4.4 70-Patch Multi-File Batch:
         # 14 files x 5 chunks = 70 patches total. Mutating 1 chunk in file_13 must skip 13 files via Tier 1
-        # (_FILE_EVAL_CACHE) and 4 leading chunks in file_13 via Tier 2 (_PATCH_EVAL_CACHE) -> 69/70 (98.5%) cache hits in < 15ms!
-        import time as _time
+        # (_FILE_EVAL_CACHE) and 4 leading chunks in file_13 via Tier 2 (_PATCH_EVAL_CACHE) -> 69/70 (98.5%) cache hits.
+        # The work is counted, not timed: a time limit depends on the machine.
         clear_bridge_eval_cache()
         batch_files = {
             f"vfs://repo/mod_{f_idx}.py": "\n".join([f"def fn_{f_idx}_{c_idx}():\n    return {c_idx}\n" for c_idx in range(5)])
@@ -657,15 +657,16 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
         self.assertTrue(tel_70_pass1["can_commit"])
         self.assertEqual(tel_70_pass1["summary"]["resolved"], 70)
 
-        # Mutate ONLY the 70th patch (file 13, chunk 4) and measure Pass 2 cache hits and wall time
+        # Mutate ONLY the 70th patch (file 13, chunk 4) and count Pass 2's cache hits and protection checks
         blocks_70_mutated = list(blocks_70)
         blocks_70_mutated[-1] = (
             "<<<<<<< FILE: vfs://repo/mod_13.py\n<<<<<<< ID: cell_13_4\n"
             "<<<<<<< SEARCH\ndef fn_13_4():\n    return 4\n"
             "=======\ndef fn_13_4():\n    return 9999\n>>>>>>> REPLACE"
         )
-        with _spy_on_bridge("apply_block_in_memory", apply_block_in_memory) as spy_apply_70:
-            t0 = _time.perf_counter()
+        with _spy_on_bridge("apply_block_in_memory", apply_block_in_memory) as spy_apply_70, \
+                _spy_on_bridge("validate_buffer_syntax", bridge_syntax.validate_buffer_syntax) as spy_syntax_70, \
+                patch.object(bridge_check, "is_protected_vfs_target", wraps=bridge_check.is_protected_vfs_target) as spy_protected_70:
             tel_70_pass2 = process_sync_transaction(
                 vfs_70,
                 workspace_id="default",
@@ -673,12 +674,12 @@ class TestBridgeAnchorInvariants(unittest.TestCase):
                 sister_repos=["repo"],
                 ws_root="/tmp",
             )
-            elapsed_ms = (_time.perf_counter() - t0) * 1000.0
             self.assertTrue(tel_70_pass2["can_commit"])
             self.assertEqual(tel_70_pass2["summary"]["resolved"], 70)
             # 69 out of 70 patches hit cache (98.57% >= 95%): only 1 call to apply_block_in_memory!
             self.assertEqual(spy_apply_70.call_count, 1)
-            self.assertLess(elapsed_ms, 50.0, f"Expected 70-patch memoized re-evaluation in <50ms, took {elapsed_ms:.2f}ms")
+            self.assertEqual(spy_syntax_70.call_count, 1, "The 13 untouched files must hit _FILE_EVAL_CACHE")
+            self.assertEqual(sorted(c.args[0] for c in spy_protected_70.call_args_list), sorted(active_70), "Each file is asked about once, not once per patch")
 
     def test_module_forward_ref_gate_allows_lambda_and_try_except_defs_and_rejects_true_forward_ref(self):
         """
