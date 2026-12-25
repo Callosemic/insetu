@@ -29,7 +29,8 @@ from insetu.core.agent.step_state import (
     format_invalid_uri_feedback,
     resolve_and_check_node_tier,
 )
-from insetu.core.bridge.parser import parse_blocks, strip_yomama_blocks_keep_prose
+from insetu.core.bridge.parser import parse_blocks
+from insetu.core.bridge.pasted_text import strip_yomama_blocks_keep_prose
 from insetu.core.gather.context_assemble import (
     discover_constitution_files,
     resolve_envelope_query_directives,

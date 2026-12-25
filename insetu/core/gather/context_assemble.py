@@ -331,11 +331,13 @@ def assemble_context_payload(
 def _compile_ephemeral_quickpack(
     ctx, base_uri: str, header_block: str, text_blocks: List[str],
     files: List[str], title: str, desc: str, ttl_seconds: int = 86400, owner: str = "quick_pack",
+    extra_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compiles an ephemeral Quickpack context artifact, flushes the VFS barrier, and registers its chunks."""
+    meta = {**(extra_meta or {}), "type": "gather", "title": title, "domain": "Quickpacks", "desc": desc}
     entry = ctx.compile_context(
         base_uri=base_uri, header_block=header_block, text_blocks=text_blocks, files=list(files),
-        meta={"type": "gather", "title": title, "domain": "Quickpacks", "desc": desc}, is_ephemeral=True,
+        meta=meta, is_ephemeral=True,
     )
     ctx.sync_vfs_barrier()
     ctx.save_manifest({base_uri: entry}, is_full_compile=False)
@@ -716,6 +718,18 @@ def heal_missing_ephemeral_quickpack(ctx, base_uri: str, parsed_entry: Dict[str,
     except Exception:
         pass
 
+    qp_spec = entry_meta.get("query_pack")
+    if isinstance(qp_spec, dict):
+        from .query_pack import compile_query_quickpack_from_spec as _compile_qp_spec
+        rebuilt = _compile_qp_spec(
+            ctx,
+            query_lines=list(qp_spec.get("query_lines") or []),
+            search_terms=list(qp_spec.get("search_terms") or []),
+            pinned_repos=qp_spec.get("pinned_repos"),
+            base_uri=base_uri,
+        )
+        return rebuilt is not None
+
     qp_files = [
         str(InSetuURI(f))
         for f in ((parsed_entry.get("files") or []) if isinstance(parsed_entry, dict) else [])
@@ -732,56 +746,3 @@ def heal_missing_ephemeral_quickpack(ctx, base_uri: str, parsed_entry: Dict[str,
         str(entry_meta.get("desc") or "Ad-hoc context export."),
     )
     return True
-
-
-def compile_query_quickpack(ctx, raw_text: str) -> Optional[Dict[str, Any]]:
-    """Compiles a standalone Quickpack (`ctx://contexts/quickpack_*_context.txt`) from any `<<<<<<< QUERY_CONTEXT` blocks in `raw_text`."""
-    from insetu.core.agent.schemas import extract_query_context_directives as _extract_q
-    directives = _extract_q(raw_text)
-    if not directives:
-        return None
-    candidate_uris: List[str] = []
-    for q_block in directives[:25]:
-        for raw_ln in str(q_block).splitlines():
-            s_ln = raw_ln.strip().strip("`'")
-            if not s_ln or s_ln.startswith("-") or s_ln.lower().startswith("drop:"):
-                continue
-            clean_ln = re.sub(r'^(?:[+*]|add:)\s*', '', s_ln, flags=re.IGNORECASE).strip().split("#", 1)[0].strip()
-            if not clean_ln or clean_ln.startswith(("msg://", "msg_", "{")):
-                continue
-            found_uris = re.findall(r'(?:vfs|ctx)://[A-Za-z0-9_./-]+', clean_ln)
-            candidate_uris.extend(found_uris if found_uris else [clean_ln])
-    pack_files = [
-        fp for fp in clamp_rag_files_to_topology(ctx, candidate_uris, max_files=50, allow_genesis=False)
-        if _readable_by_query(ctx, fp)
-    ]
-    if not pack_files:
-        return None
-    clean_tree = [
-        f"{InSetuURI(f).volume}/{InSetuURI(f).path}".strip("/") if InSetuURI(f).volume else InSetuURI(f).path
-        for f in pack_files
-    ]
-    header_block = (
-        "============================================================\n"
-        "INSETU AD-HOC CONTEXT PAYLOAD (Selection)\n"
-        "============================================================\n\n"
-        + generate_ascii_tree(clean_tree)
-        + "\n\n"
-    )
-    text_blocks: List[str] = []
-    for fp in pack_files:
-        proj = project_resource_lens(ctx, fp, lens="full")
-        served_lens = (proj.get("served_lens") or "full").upper()
-        body_txt = proj.get("content") or "[Error reading file: Not found]"
-        text_blocks.append(f"{'=' * 60}\n>>>NEW FILE :: {fp} | Lens: {served_lens}\n{'=' * 60}\n\n{body_txt}\n\n")
-    base_filename = f"ctx://contexts/quickpack_{int(time.time())}_context.txt"
-    compiled_entry = _compile_ephemeral_quickpack(
-        ctx, base_filename, header_block, text_blocks, pack_files,
-        "Query Quickpack", "Epistemic QUERY_CONTEXT export.",
-    )
-    return {
-        "base_filename": base_filename,
-        "chunks": compiled_entry.get("chunks") or [base_filename],
-        "files": pack_files,
-        "file_count": len(pack_files),
-    }

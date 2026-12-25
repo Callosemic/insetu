@@ -38,10 +38,10 @@ from .context_assemble import (
     ContextAssemblePayload,
     ContextAssembleResponse,
     assemble_context_payload,
-    compile_query_quickpack,
     heal_missing_ephemeral_quickpack,
     resolve_query_context,
 )
+from .query_pack import compile_query_quickpack
 
 SCRIPT_DIR = Path(__file__).resolve().parent.as_posix()
 __depends__ = ['topology']
@@ -811,19 +811,20 @@ class QueryContextPayload(TypedDict, total=False):
     query: str
     raw_text: str
     compile_quickpack: bool
+    pinned_repos: Optional[List[str]]
 
 @gather_bp.route('context/assemble', methods=['POST'], request_schema=ContextAssemblePayload, response_schema=ContextAssembleResponse, docstring="[sync] Assembles live workspace context via 'blast_radius' or 'llm_scout' with soft-budget AST interface slicing.")
 def api_gather_context_assemble(ctx):
     d = ctx.payload or {}
     return assemble_context_payload(ctx, edit_targets=d.get("edit_targets", []), user_message=str(d.get("user_message") or ""), strategy=d.get("strategy"), session_id=d.get("session_id"), history_summary=str(d.get("history_summary") or ""), reference_files=d.get("reference_files"), constitution_files=d.get("constitution_files"))
 
-@gather_bp.route('context/query', methods=['POST'], request_schema=QueryContextPayload, docstring="[sync] Resolves single-hop symbolic read directives or compiles a standalone Quickpack when compile_quickpack=True.")
+@gather_bp.route('context/query', methods=['POST'], request_schema=QueryContextPayload, docstring="[sync] Resolves single-hop symbolic read directives or compiles a standalone Quickpack from QUERY_CONTEXT and TEXT_SEARCH blocks when compile_quickpack=True.")
 def api_gather_context_query(ctx):
     d = ctx.payload or {}
     raw_q = str(d.get("raw_text") or d.get("query") or "").strip()
     if d.get("compile_quickpack"):
-        qp = compile_query_quickpack(ctx, raw_q)
-        return ({"status": "success", "quickpack": qp} if qp else ({"status": "empty", "quickpack": None, "error": "No valid files resolved from QUERY_CONTEXT."}, 404))
+        qp = compile_query_quickpack(ctx, raw_q, pinned_repos=d.get("pinned_repos"))
+        return ({"status": "success", "quickpack": qp} if qp else ({"status": "empty", "quickpack": None, "error": "Nothing to send: no QUERY_CONTEXT line or TEXT_SEARCH term in the text brought anything."}, 404))
     return resolve_query_context(ctx, raw_q)
 
 class ClearQuickpacksResponse(TypedDict):

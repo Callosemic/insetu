@@ -12,6 +12,7 @@ from .base import (
     compute_normalized_text_body_hash,
     find_brace_balanced_end,
     first_sentence,
+    normalize_symbol_query,
 )
 from .javascript import JavaScriptLanguageProvider
 from .markdown import MarkdownLanguageProvider
@@ -451,6 +452,7 @@ __all__ = [
         "describe_directory",
         "find_brace_balanced_end",
         "first_sentence",
+        "normalize_symbol_query",
         "compute_normalized_text_body_hash",
         "format_interleaved_file_diff",
 ]

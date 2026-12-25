@@ -18,7 +18,7 @@ export { InSetuAgentContextHud, InSetuAgentHandoffPanel, InSetuAgentPlanStepper,
 
 export function hasYomamaPatchBlocks(text) {
     if (!text || typeof text !== 'string') return false;
-    return /^[ \t]*(?:<[ \t]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT)\b/m.test(text);
+    return /^[ \t\u00a0]*(?:<[ \t\u00a0]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT|TEXT_SEARCH)\b/m.test(text);
 }
 
 /** Renders a live user/assistant message bubble, a session-repair notice, or a collapsible forward-rewind event group. */

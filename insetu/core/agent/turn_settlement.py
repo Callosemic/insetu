@@ -39,10 +39,8 @@ from insetu.core.agent.working_set import (
     reconcile_working_set_ttl,
     resolve_active_run_pins,
 )
-from insetu.core.gather.context_assemble import (
-    compile_query_quickpack,
-    record_affinity_interaction,
-)
+from insetu.core.gather.context_assemble import record_affinity_interaction
+from insetu.core.gather.query_pack import compile_query_quickpack
 
 
 def _best_effort_tick_plan_files(
@@ -465,9 +463,10 @@ def settle_ingested_reply(
     session_id: str,
     role: str,
     raw_text: str,
+    pinned_repos: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Atomically settles an ingested external reply (Quickpack, TASK_MANAGE plan updates, prose message, and checkpoint clear) in one DB transaction."""
-    quickpack_info = compile_query_quickpack(ctx, raw_text)
+    quickpack_info = compile_query_quickpack(ctx, raw_text, pinned_repos=pinned_repos)
     auto_comp = bool(ctx.settings.get("auto_complete_plan_tasks", False) if hasattr(ctx, "settings") else False)
     pre_row = session_ledger.get_session_row(ctx, session_id) if session_id else None
     pre_plan, pre_ws = _preview_plan_ws(ctx, session_id, pre_row)

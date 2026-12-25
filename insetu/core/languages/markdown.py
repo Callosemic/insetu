@@ -133,6 +133,7 @@ class MarkdownLanguageProvider(BaseLanguageProvider):
                     "kind": f"h{level}",
                     "signature": f"{hashes} {clean_title}",
                     "start_line": idx + 1,
+                    "name_line": idx + 1,
                     "end_line": total_lines,
                 })
 
@@ -335,31 +336,40 @@ class MarkdownLanguageProvider(BaseLanguageProvider):
                     })
         return exported
 
-    def extract_symbol_slice(self, filepath: str, content: str, symbol_query: str) -> Optional[Dict[str, Any]]:
-        """Slices a Markdown section by exact heading title, slug, or '[ID]' task prefix."""
+    def extract_symbol_slices(self, filepath: str, content: str, symbol_query: str) -> List[Dict[str, Any]]:
+        """Returns matching Markdown sections in priority order: exact heading text, then slug, then first substring match."""
         if not content or not symbol_query:
-            return None
+            return []
         lines = content.replace("\r\n", "\n").splitlines()
         clean_q = symbol_query.strip().lstrip("#").strip()
+        if not clean_q:
+            return []
+        q_lower = clean_q.lower()
         q_slug = slugify(clean_q)
         sections = self.parse_heading_sections(content)
 
-        for sec in sections:
-            if (
-                sec["name"].lower() == clean_q.lower()
-                or sec["slug"] == q_slug
-                or clean_q.lower() in sec["name"].lower()
-            ):
-                s_ln, e_ln = sec["start_line"], sec["end_line"]
-                return {
-                    "symbol": sec["name"],
-                    "kind": sec["kind"],
-                    "signature": sec["signature"],
-                    "start_line": s_ln,
-                    "end_line": e_ln,
-                    "source": "\n".join(lines[s_ln - 1 : e_ln]),
-                }
-        return None
+        def _fmt(sec: Dict[str, Any]) -> Dict[str, Any]:
+            s_ln, e_ln = sec["start_line"], sec["end_line"]
+            return {
+                "symbol": sec["name"],
+                "kind": sec["kind"],
+                "signature": sec["signature"],
+                "start_line": s_ln,
+                "end_line": e_ln,
+                "source": "\n".join(lines[s_ln - 1 : e_ln]),
+            }
+
+        exact = [_fmt(sec) for sec in sections if sec["name"].lower() == q_lower]
+        if exact:
+            return exact
+        if q_slug:
+            by_slug = [_fmt(sec) for sec in sections if sec["slug"] == q_slug]
+            if by_slug:
+                return by_slug
+        by_substr = [_fmt(sec) for sec in sections if q_lower in sec["name"].lower()]
+        if by_substr:
+            return by_substr
+        return []
 
     def slice_interface(self, filepath: str, content: str, max_tokens: int = 12000) -> str:
         """

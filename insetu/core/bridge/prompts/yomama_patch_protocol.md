@@ -49,7 +49,7 @@ Promote synthesize_step to the thinking tier.
 
 When moving complete functions/classes between files or renaming identifiers across a codebase, prefer declarative AST blocks over manual `SEARCH/REPLACE` blocks to prevent transcription errors and save output tokens:
 
-* **AST Symbol Relocation (`RELOCATE`):** Performs a deterministic, byte-exact cut-and-paste of a class, method (`ClassName.method_name`), or function (including its decorators and leading docstring/JSDoc) from one file to another. Pair with a small `SEARCH/REPLACE` block if `import` headers need updating:
+* **AST Symbol Relocation (`RELOCATE`):** Performs a deterministic, byte-exact cut-and-paste of a class, method (`ClassName.method_name`), or function (including its decorators and leading docstring/JSDoc) from one file to another. When several parts share a name, `SYMBOL` must give the full one (e.g. `ClassName.method_name`). Pair with a small `SEARCH/REPLACE` block if `import` headers need updating:
 
 ```text
 <<<<<<< COMMENT
@@ -115,7 +115,7 @@ msg://msg_a1b2c3d4e5f6
 >>>>>>> EXECUTE
 ```
 * **Add / Promote File (`vfs://...`):** Mounts the full file into the working set for the follow-up pass.
-* **Slice Specific Symbol (`vfs://...#symbol`):** Extracts the exact source definition of `symbol`.
+* **Slice Specific Symbol (`vfs://...#symbol`):** Extracts the exact source of a function, a class, `Class.method`, a top-level constant, or a Markdown heading.
 * **Drop Unneeded File (`- vfs://...`):** Evicts an irrelevant non-pinned file from the working set.
 * **Recall Session Turn (`msg://<message_id>`):** Recalls the full verbatim text (or turn dossier) of a Warm or Cold compacted turn receipt.
 * **Active-Step Scoping:** When an `ACTIVE MULTI-STEP EXECUTION PLAN` is present, only request `QUERY_CONTEXT` for files or symbols needed to complete the **currently active step**—never pause to pre-fetch files that belong only to deferred future steps (`T2+`).

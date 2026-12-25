@@ -8,8 +8,13 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from insetu.core.utils_core import InSetuURI, get_sister_repos, slugify
 from .parser import scope_matcher
-from insetu.core.cartographer.cartographer import extract_symbol_source_slice
-from insetu.core.languages import MarkdownLanguageProvider, PythonLanguageProvider, first_sentence as _first_sentence, get_language_provider
+from insetu.core.languages import (
+    MarkdownLanguageProvider,
+    PythonLanguageProvider,
+    first_sentence as _first_sentence,
+    get_language_provider,
+    normalize_symbol_query,
+)
 from insetu.core.topology.engine_topology import get_omniscient_workspace_files
 
 
@@ -41,14 +46,37 @@ def _heading(text: str) -> str:
     return unicodedata.normalize("NFC", text.strip()).lower()
 
 
-def _symbol_slice(uri: str, content: str, symbol: str, heading_only: bool = False) -> Optional[Dict[str, Any]]:
-    """The symbol's own source. A Markdown section is found by its whole heading, a slug written as one, or its [ID]:
-    the lookup that reads also takes a heading that merely contains the text or shares its slug ('Má' and 'Mạ'), and a
-    RELOCATE cuts and replaces what it finds. `heading_only` is for the target, where the whole heading alone says a
-    section is the same one: a section added beside another loses nothing."""
+def _symbol_slice(
+    uri: str,
+    content: str,
+    symbol: str,
+    heading_only: bool = False,
+    exact_code_only: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """The symbol's own source. For code, RELOCATE takes an exact full-name match or a unique bare-name match, refusing
+    with full names and lines when several fit; in targets (`heading_only` or `exact_code_only`) only an exact full-name
+    match counts. Markdown keeps its own stricter heading lookup."""
     sections = _markdown_sections(uri, content)
     if sections is None:
-        return extract_symbol_source_slice(uri, content, symbol)
+        if not content or not symbol:
+            return None
+        provider = get_language_provider(uri)
+        if not provider:
+            return None
+        matches = provider.extract_symbol_slices(uri, content, symbol)
+        if not matches:
+            return None
+        wanted = normalize_symbol_query(symbol)
+        exact = [m for m in matches if m.get("symbol") == wanted]
+        if heading_only or exact_code_only:
+            return exact[0] if len(exact) == 1 else None
+        if len(exact) == 1:
+            return exact[0]
+        candidates = exact if len(exact) > 1 else matches
+        if len(candidates) == 1:
+            return candidates[0]
+        listed = ", ".join(f"{m['symbol']} (lines {m['start_line']}-{m['end_line']})" for m in candidates)
+        raise ValueError(f"Symbol '{symbol}' matches {len(candidates)} parts in '{uri}'; specify the full name: {listed}")
     bare = re.sub(r'^#{1,6}\s+', '', symbol.strip())
     if not bare:
         return None
@@ -164,7 +192,7 @@ def _relocate(
     if not span:
         # Idempotency check: if symbol is already in target_content and absent from source_content
         try:
-            already_in_target = _symbol_slice(target_uri, target_base, symbol) if target_base else None
+            already_in_target = _symbol_slice(target_uri, target_base, symbol, exact_code_only=True) if target_base else None
         except ValueError:
             already_in_target = None
         if already_in_target:

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 
 from insetu.core.sdk import execution_frame
 from insetu.core.gather.blueprint import gather_bp
@@ -209,6 +209,7 @@ def execute_caller_search(
     token_budget: Optional[int] = None,
     offset: int = 0,
     offsets: Optional[Dict[str, int]] = None,
+    exclude_basenames: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """Deterministic exact caller search across pinned repositories with token-budget trimming and offset paging.
 
@@ -232,6 +233,8 @@ def execute_caller_search(
     secrets_list = security_io.collect_workspace_secrets(ctx)
 
     for uri, is_vendored in _collect_repo_search_files(ctx, ctx.workspace_id, target_repos):
+        if exclude_basenames and InSetuURI(uri).basename in exclude_basenames:
+            continue
         lines = _read_text_lines(ctx, uri, is_vendored)
         if not lines:
             continue

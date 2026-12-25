@@ -7,6 +7,24 @@ from typing import Any, Dict, List, Optional, Set
 
 _REST_UNDERLINE_RE = re.compile(r'^[~=_-]{3,}$')
 _BARE_MODULE_HEADER_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$')
+_SYMBOL_PREFIX_RE = re.compile(
+    r'^(?:export\s+(?:default\s+)?|pub(?:\([^)]+\))?\s+|async\s+|static\s+)*'
+    r'(?:def|class|function\*?|const|let|var|fn|struct|enum|trait|type)\s+'
+)
+
+
+def normalize_symbol_query(symbol_query: str) -> str:
+    """Normalizes a code symbol query (e.g. 'def go(x):' or 'Owner.member()') into a clean name or Owner.member, or '' if malformed."""
+    q = (symbol_query or "").strip()
+    if not q:
+        return ""
+    q = _SYMBOL_PREFIX_RE.sub("", q).strip()
+    if "(" in q:
+        q = q.split("(", 1)[0].strip()
+    q = q.rstrip(":").strip()
+    if not q or q.startswith(".") or q.endswith(".") or ".." in q or any(ch.isspace() for ch in q):
+        return ""
+    return q
 
 
 def first_sentence(text: Optional[str]) -> str:
@@ -226,9 +244,14 @@ class BaseLanguageProvider(ABC):
         """Extracts a one-sentence file summary from module docstrings or leading file comments."""
         return ""
 
+    def extract_symbol_slices(self, filepath: str, content: str, symbol_query: str) -> List[Dict[str, Any]]:
+        """Extracts all matching source blocks for a target symbol or Owner.member, top-level definitions first."""
+        return []
+
     def extract_symbol_slice(self, filepath: str, content: str, symbol_query: str) -> Optional[Dict[str, Any]]:
-        """Extracts the exact source block for a target symbol or Class.method."""
-        return None
+        """Extracts the first matching source block for a target symbol or Owner.member."""
+        matches = self.extract_symbol_slices(filepath, content, symbol_query)
+        return matches[0] if matches else None
 
     @abstractmethod
     def call_sites(self, filepath: str, content: str) -> Set[str]:

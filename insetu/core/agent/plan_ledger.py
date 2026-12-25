@@ -21,6 +21,7 @@ from insetu.core.agent.schemas.plan import (
     reduce_plan_actions,
     tick_task_in_plan_markdown,
 )
+from insetu.core.agent.schemas import strip_query_context_directives, strip_text_search_directives
 from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.bridge.parser import (
     directive_raw_ends,
@@ -28,8 +29,8 @@ from insetu.core.bridge.parser import (
     parse_blocks,
     scope_matcher,
     serialize_block_chunk,
-    strip_yomama_blocks_keep_prose,
 )
+from insetu.core.bridge.pasted_text import strip_blocks_from_text, strip_yomama_blocks_keep_prose
 from insetu.core.sdk import slugify
 from insetu.core.session_writes import register_session_readonly
 from insetu.core.utils_core import (
@@ -357,7 +358,12 @@ def evaluate_ingested_reply_directives(
     ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(
         raw_text, auto_complete=auto_complete, active_plan=plan_arg
     )
-    clean_prose = strip_yomama_blocks_keep_prose(cleaned_patch_text)
+    prose_src = cleaned_patch_text
+    if "QUERY_CONTEXT" in prose_src or "TEXT_SEARCH" in prose_src:
+        prose_src = strip_blocks_from_text(
+            prose_src, lambda s: strip_text_search_directives(strip_query_context_directives(s))
+        )
+    clean_prose = strip_yomama_blocks_keep_prose(prose_src)
     act_t = first_open_plan_task(plan_arg)
     act_targets = set(normalize_plan_uris((act_t or {}).get("targets"), strict=False))
     paste_ro_pins = [

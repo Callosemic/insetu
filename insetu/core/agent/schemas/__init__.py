@@ -180,33 +180,76 @@ def _directive_conversational_with_patches() -> str:
     )
 
 
-_QUERY_CONTEXT_RE = re.compile(
-    r'^[ \t]*(?:<[ \t]*){3,}QUERY_CONTEXT[ \t]*\r?\n([\s\S]*?)^[ \t]*(?:>[ \t]*){1,}(?:EXECUTE|REPLACE|QUERY_CONTEXT)[ \t]*$',
-    re.MULTILINE,
-)
+def _compile_pasted_block_re(kind: str) -> re.Pattern:
+    open_mark = r'(?:(?:<[ \t\xa0]*){3,}|\{\{[ \t\xa0]*ymm:<[x*][1-9][ \t\xa0]*\}\}[ \t\xa0]*)'
+    close_mark = r'(?:(?:>[ \t\xa0]*){1,}|\{\{[ \t\xa0]*ymm:>[x*][1-9][ \t\xa0]*\}\}[ \t\xa0]*)'
+    return re.compile(
+        rf'^[ \t\xa0]*{open_mark}{kind}[ \t\xa0]*\r?\n([\s\S]*?)^[ \t\xa0]*{close_mark}(?:EXECUTE|REPLACE|{kind})[ \t\xa0]*\r?$',
+        re.MULTILINE,
+    )
+
+
+_QUERY_CONTEXT_RE = _compile_pasted_block_re("QUERY_CONTEXT")
+_TEXT_SEARCH_RE = _compile_pasted_block_re("TEXT_SEARCH")
+
+
+def _normalize_directive_body(body: str) -> str:
+    return re.sub(
+        r'\{\{\s*ymm:(.)[x*]([1-9])\s*\}\}',
+        lambda m: m.group(1) * int(m.group(2)),
+        body.replace('\r\n', '\n').replace('\xa0', ' '),
+    )
 
 
 def strip_query_context_directives(raw_text: str) -> str:
-    """Removes bounded <<<<<<< QUERY_CONTEXT ... >>>>>>> EXECUTE blocks from raw_text."""
+    """Removes bounded QUERY_CONTEXT blocks from raw_text (including mangled, escaped, or CRLF blocks)."""
     if not raw_text or "QUERY_CONTEXT" not in raw_text:
         return raw_text or ""
     return _QUERY_CONTEXT_RE.sub("", raw_text)
 
 
-def extract_query_context_directives(raw_text: str) -> List[str]:
-    """Extracts bounded <<<<<<< QUERY_CONTEXT read directives from an LLM response, tolerating web-chat chevron meltdown."""
+def strip_text_search_directives(raw_text: str) -> str:
+    """Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks)."""
+    if not raw_text or "TEXT_SEARCH" not in raw_text:
+        return raw_text or ""
+    return _TEXT_SEARCH_RE.sub("", raw_text)
+
+
+def extract_query_context_blocks(raw_text: str) -> List[str]:
+    """Returns the normalized body of each bounded QUERY_CONTEXT block without stripping leading dashes."""
     if not raw_text or "QUERY_CONTEXT" not in raw_text:
         return []
-    norm = re.sub(
-        r'\{\{\s*ymm:(.)[x*]([1-9])\s*\}\}',
-        lambda m: m.group(1) * int(m.group(2)),
-        raw_text.replace('\r\n', '\n').replace('\xa0', ' '),
-    )
+    out: List[str] = []
+    for m in _QUERY_CONTEXT_RE.finditer(raw_text):
+        body = _normalize_directive_body(m.group(1)).strip()
+        if body:
+            out.append(body)
+    return out
+
+
+def extract_text_search_terms(raw_text: str) -> List[str]:
+    """Extracts search terms (one per line) from bounded TEXT_SEARCH blocks, stripping bullets and paired backticks while preserving leading '--' or '_'."""
+    if not raw_text or "TEXT_SEARCH" not in raw_text:
+        return []
+    terms: List[str] = []
+    for m in _TEXT_SEARCH_RE.finditer(raw_text):
+        body = _normalize_directive_body(m.group(1))
+        for raw_ln in body.splitlines():
+            s = raw_ln.strip()
+            if not s:
+                continue
+            s = re.sub(r'^(?:[-*+•][ \t]+)', '', s).strip()
+            if len(s) >= 2 and s.startswith("`") and s.endswith("`"):
+                s = s[1:-1].strip()
+            if s:
+                terms.append(s)
+    return terms
+
+
+def extract_query_context_directives(raw_text: str) -> List[str]:
+    """Extracts bounded QUERY_CONTEXT read directives from an LLM response, tolerating web-chat chevron meltdown."""
     directives: List[str] = []
-    for m in _QUERY_CONTEXT_RE.finditer(norm):
-        body = m.group(1).strip()
-        if not body:
-            continue
+    for body in extract_query_context_blocks(raw_text):
         lines = [ln.strip().lstrip("-* ").strip("`'") for ln in body.splitlines() if ln.strip()]
         if len(lines) > 1 and all(ln.startswith(("vfs://", "ctx://")) for ln in lines):
             directives.extend(lines)
@@ -300,5 +343,8 @@ __all__ = [
     "parse_junit_xml",
     "parse_test_tail_output",
     "extract_query_context_directives",
+    "extract_query_context_blocks",
+    "extract_text_search_terms",
     "strip_query_context_directives",
+    "strip_text_search_directives",
 ]

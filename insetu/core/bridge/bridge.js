@@ -208,16 +208,16 @@ export class InSetuExtBridge extends InSetuElement {
         }
     }
     _hasBridgeDirective(text) {
-        return Boolean(text && typeof text === 'string' && /^[ \t]*(?:<[ \t]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT)\b/m.test(text));
+        return Boolean(text && typeof text === 'string' && /^[ \t\u00a0]*(?:<[ \t\u00a0]*){3,}(?:FILE:|SEARCH|TEXTEDIT|JSON_PATCH|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TASK_?MANAGE|QUERY_CONTEXT|TEXT_SEARCH)\b/m.test(text));
     }
 
     async _ingestBridgeText(text) {
         if (!text || typeof text !== 'string') return;
         BridgeStore.getState().parseAndAppendCells(text);
-        if (/^[ \t]*(?:<[ \t]*){3,}QUERY_CONTEXT[ \t]*$/m.test(text)) {
+        if (/^[ \t\u00a0]*(?:<[ \t\u00a0]*){3,}(?:QUERY_CONTEXT|TEXT_SEARCH)[ \t\u00a0]*$/m.test(text)) {
             this.setStatus('⏳ Compiling Query Quickpack...', null);
             try {
-                const res = await this.api.postJson('gather/context/query', { raw_text: text, compile_quickpack: true });
+                const res = await this.api.postJson('gather/context/query', { raw_text: text, compile_quickpack: true, pinned_repos: Array.from(this.ecosystem?.pinnedRepos || []) });
                 if (res?.quickpack?.base_filename) {
                     this._lastQueryQuickpack = res.quickpack;
                     this.requestUpdate();

@@ -1,6 +1,6 @@
 # Branch identity: master, main and gone upstreams
 
-Status: in progress (2026-12-11). Built in the git extension now, written to the interface git in core will take.
+Status: completed (2026-12-12). Built in the git extension (`branch_identity.py`), written to the interface git in core will take.
 Out of scope: #71 to #74 (push-only path, stalled push, force-push guard, uncaptured 403s); they stay with git in core.
 
 ## The problem

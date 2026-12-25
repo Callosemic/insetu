@@ -321,7 +321,8 @@ export class InSetuCoreAgent extends InSetuElement {
         const res = await this.api.postJson('agent/ingest_reply', {
             session_id: sesId || '',
             role: 'assistant',
-            raw_text: rawText
+            raw_text: rawText,
+            pinned_repos: Array.from(this.ecosystem?.pinnedRepos || [])
         }).catch(() => null);
         const stagedCount = AgentStore.getState().applyTurnSettlement(res || { unapplied_patches: rawText }, { clearBridgeFirst: false, sourceSessionId: sesId || null });
         if (res?.quickpack?.base_filename) {

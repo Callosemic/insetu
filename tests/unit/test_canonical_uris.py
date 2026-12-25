@@ -520,10 +520,10 @@ assert.equal(repoRoot.isRootVolume, true);
     def test_query_context_topology_confinement_and_resource_lenses(self):
         """resolve_query_context and compile_query_quickpack refuse files outside topology_ledger, and project_resource_lens serves full, slice, outline, and genesis lenses."""
         from insetu.core.gather.context_assemble import (
-            compile_query_quickpack as _compile_qq,
             project_resource_lens as _project_lens,
             resolve_query_context as _resolve_qc,
         )
+        from insetu.core.gather.query_pack import compile_query_quickpack as _compile_qq
 
         apply_declarative_schema("vfs_index", VFS_INDEX_SCHEMA, "default")
         (self.repo_dir / "tracked.py").write_text("def public_api(x: int) -> int:\n    return x + 1\n", encoding="utf-8")

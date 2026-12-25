@@ -8,6 +8,7 @@ from .base import (
     compute_normalized_text_body_hash,
     find_brace_balanced_end,
     first_sentence,
+    normalize_symbol_query,
 )
 
 _RUST_USE_RE = re.compile(r'^(?:pub\s+)?use\s+(?P<path>[^;]+);', re.MULTILINE)
@@ -105,21 +106,23 @@ class RustLanguageProvider(BaseLanguageProvider):
             })
         return results
 
-    def extract_symbol_slice(self, filepath: str, content: str, symbol_query: str) -> Optional[Dict[str, Any]]:
-        clean_query = symbol_query.strip().split("(")[0].split()[-1].strip()
+    def extract_symbol_slices(self, filepath: str, content: str, symbol_query: str) -> List[Dict[str, Any]]:
+        clean_query = normalize_symbol_query(symbol_query)
+        if not clean_query or "." in clean_query:
+            return []
         lines = (content or "").splitlines()
-        for sym in self.definitions(filepath, content):
-            if sym["name"] == clean_query:
-                s_line = sym["start_line"]
-                e_line = sym["end_line"]
-                return {
-                    "symbol": sym["name"],
-                    "signature": sym["signature"],
-                    "start_line": s_line,
-                    "end_line": e_line,
-                    "source": "\n".join(lines[s_line - 1:e_line]),
-                }
-        return None
+        defs = [sym for sym in self.definitions(filepath, content) if sym["name"] == clean_query]
+        ordered = [sym for sym in defs if sym.get("top_level")] + [sym for sym in defs if not sym.get("top_level")]
+        return [
+            {
+                "symbol": sym["name"],
+                "signature": sym["signature"],
+                "start_line": sym["start_line"],
+                "end_line": sym["end_line"],
+                "source": "\n".join(lines[sym["start_line"] - 1:sym["end_line"]]),
+            }
+            for sym in ordered
+        ]
 
     def call_sites(self, filepath: str, content: str) -> Set[str]:
         calls = set()
@@ -130,20 +133,19 @@ class RustLanguageProvider(BaseLanguageProvider):
         return calls
 
     def scope_boundaries(self, filepath: str, content: str) -> List[Dict[str, Any]]:
-        lines = (content or "").splitlines()
-        scopes = []
-        for m in _RUST_FN_RE.finditer(content or ""):
-            name = m.group("name")
-            line_idx = content.count("\n", 0, m.start())
-            end_line = find_brace_balanced_end(lines, line_idx)
-            scopes.append({
-                "name": name,
-                "start_line": line_idx + 1,
-                "end_line": end_line,
-                "body_start_line": line_idx + 1,
-                "body_end_line": end_line,
-            })
-        return scopes
+        return [
+            {
+                "name": sym["name"],
+                "kind": sym["kind"],
+                "start_line": sym["start_line"],
+                "name_line": sym["start_line"],
+                "end_line": sym["end_line"],
+                "body_start_line": sym["start_line"],
+                "body_end_line": sym["end_line"],
+            }
+            for sym in self.definitions(filepath, content)
+            if sym.get("top_level")
+        ]
 
     def slice_interface(self, filepath: str, content: str, requested_symbols: Optional[List[str]] = None) -> str:
         lines = (content or "").splitlines()

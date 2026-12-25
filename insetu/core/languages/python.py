@@ -6,7 +6,24 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .base import BaseLanguageProvider, first_sentence
+from .base import BaseLanguageProvider, first_sentence, normalize_symbol_query
+
+
+def _node_start_line(node: ast.AST) -> int:
+    """Returns the 1-based starting line of a Python def/class node including its decorators."""
+    return min([node.lineno] + [getattr(d, "lineno", node.lineno) for d in getattr(node, "decorator_list", [])])
+
+
+def _assigned_target_names(target: ast.AST) -> Set[str]:
+    """Extracts directly bound variable names from an assignment target (handling tuple/list unpacking, ignoring subscripts/attributes)."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: Set[str] = set()
+        for elt in target.elts:
+            names.update(_assigned_target_names(elt))
+        return names
+    return set()
 
 
 def format_py_signature(node: ast.AST) -> str:
@@ -267,9 +284,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
                 if not sig:
                     continue
                 doc = first_sentence(ast.get_docstring(node))
-                start_line = min(
-                    [node.lineno] + [getattr(d, "lineno", node.lineno) for d in getattr(node, "decorator_list", [])]
-                )
+                start_line = _node_start_line(node)
                 end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
                 full_slice = "\n".join(lines[max(0, start_line - 1):min(len(lines), end_line)])
                 snippet = "\n".join(lines[max(0, start_line - 1):min(len(lines), start_line - 1 + 30)])
@@ -296,9 +311,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
             if isinstance(node, ast.ClassDef):
                 doc = first_sentence(ast.get_docstring(node))
                 sig = format_py_signature(node)
-                start_line = min(
-                    [node.lineno] + [getattr(d, "lineno", node.lineno) for d in getattr(node, "decorator_list", [])]
-                )
+                start_line = _node_start_line(node)
                 end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
                 full_slice = "\n".join(lines[max(0, start_line - 1):min(len(lines), end_line)])
                 defs.append({
@@ -316,9 +329,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
                     if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         c_doc = first_sentence(ast.get_docstring(child))
                         c_sig = format_py_signature(child)
-                        c_start = min(
-                            [child.lineno] + [getattr(d, "lineno", child.lineno) for d in getattr(child, "decorator_list", [])]
-                        )
+                        c_start = _node_start_line(child)
                         c_end = getattr(child, "end_lineno", child.lineno) or child.lineno
                         c_slice = "\n".join(lines[max(0, c_start - 1):min(len(lines), c_end)])
                         defs.append({
@@ -335,9 +346,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 f_doc = first_sentence(ast.get_docstring(node))
                 f_sig = format_py_signature(node)
-                start_line = min(
-                    [node.lineno] + [getattr(d, "lineno", node.lineno) for d in getattr(node, "decorator_list", [])]
-                )
+                start_line = _node_start_line(node)
                 end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
                 full_slice = "\n".join(lines[max(0, start_line - 1):min(len(lines), end_line)])
                 defs.append({
@@ -353,12 +362,11 @@ class PythonLanguageProvider(BaseLanguageProvider):
                 })
         return defs
 
-    def extract_symbol_slice(self, filepath: str, content: str, symbol_query: str) -> Optional[Dict[str, Any]]:
-        clean_query = symbol_query.strip()
-        if clean_query.startswith(("def ", "async def ", "class ", "function ")):
-            clean_query = clean_query.split("(")[0].split()[-1].strip()
-        elif "(" in clean_query:
-            clean_query = clean_query.split("(", 1)[0].strip()
+    def extract_symbol_slices(self, filepath: str, content: str, symbol_query: str) -> List[Dict[str, Any]]:
+        """Returns all matching source slices for `symbol_query`, ordered top-level defs -> constants -> class methods."""
+        clean_query = normalize_symbol_query(symbol_query)
+        if not clean_query:
+            return []
 
         try:
             tree = ast.parse(content)
@@ -366,41 +374,66 @@ class PythonLanguageProvider(BaseLanguageProvider):
             raise ValueError(f"SyntaxError in '{filepath}' at line {e.lineno}: {e.msg}") from e
 
         lines = content.splitlines()
-        target_class, _, target_member = clean_query.partition(".")
+        target_class, has_dot, target_member = clean_query.partition(".")
+
+        def _make_def_slice(node: ast.AST, sym_name: str, include_comments: bool) -> Dict[str, Any]:
+            start_line = _node_start_line(node)
+            end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+            if include_comments:
+                while start_line > 1 and lines[start_line - 2].strip().startswith("#"):
+                    start_line -= 1
+            return {
+                "symbol": sym_name,
+                "signature": format_py_signature(node),
+                "start_line": start_line,
+                "end_line": end_line,
+                "source": "\n".join(lines[start_line - 1:end_line]),
+            }
+
+        if has_dot:
+            return [
+                _make_def_slice(child, f"{node.name}.{child.name}", include_comments=False)
+                for node in tree.body
+                if isinstance(node, ast.ClassDef) and node.name == target_class
+                for child in node.body
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == target_member
+            ]
+
+        top_defs = [
+            _make_def_slice(node, node.name, include_comments=True)
+            for node in tree.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == target_class
+        ]
+
+        top_consts: List[Dict[str, Any]] = []
         for node in tree.body:
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                if not target_member and node.name == target_class:
-                    start_line = min(
-                        [node.lineno] + [getattr(d, "lineno", node.lineno) for d in getattr(node, "decorator_list", [])]
-                    )
-                    end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
-                    while start_line > 1 and lines[start_line - 2].strip().startswith("#"):
-                        start_line -= 1
-                    return {
-                        "symbol": node.name,
-                        "signature": format_py_signature(node),
-                        "start_line": start_line,
-                        "end_line": end_line,
-                        "source": "\n".join(lines[start_line - 1:end_line]),
-                    }
-                if isinstance(node, ast.ClassDef) and (node.name == target_class or not target_member):
-                    method_name = target_member if target_member else target_class
-                    for child in node.body:
-                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == method_name:
-                            if target_member and node.name != target_class:
-                                continue
-                            start_line = min(
-                                [child.lineno] + [getattr(d, "lineno", child.lineno) for d in getattr(child, "decorator_list", [])]
-                            )
-                            end_line = getattr(child, "end_lineno", child.lineno) or child.lineno
-                            return {
-                                "symbol": f"{node.name}.{child.name}",
-                                "signature": format_py_signature(child),
-                                "start_line": start_line,
-                                "end_line": end_line,
-                                "source": "\n".join(lines[start_line - 1:end_line]),
-                            }
-        return None
+            bound: Set[str] = set()
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    bound.update(_assigned_target_names(t))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                bound.update(_assigned_target_names(node.target))
+            if target_class in bound:
+                start_line = node.lineno
+                end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+                while start_line > 1 and lines[start_line - 2].strip().startswith("#"):
+                    start_line -= 1
+                top_consts.append({
+                    "symbol": target_class,
+                    "signature": lines[node.lineno - 1].strip(),
+                    "start_line": start_line,
+                    "end_line": end_line,
+                    "source": "\n".join(lines[start_line - 1:end_line]),
+                })
+
+        cls_methods = [
+            _make_def_slice(child, f"{node.name}.{child.name}", include_comments=False)
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            for child in node.body
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == target_class
+        ]
+        return top_defs + top_consts + cls_methods
 
     def call_sites(self, filepath: str, content: str) -> Set[str]:
         tree = self._parse_tree(content)
@@ -419,19 +452,48 @@ class PythonLanguageProvider(BaseLanguageProvider):
         tree = self._parse_tree(content)
         if not tree:
             return []
-        scopes = []
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                body_start = node.lineno
-                if node.body:
-                    body_start = node.body[0].lineno
+        scopes: List[Dict[str, Any]] = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                start_line = _node_start_line(node)
+                end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+                body_start = node.body[0].lineno if node.body else node.lineno
                 scopes.append({
-                    "name": getattr(node, "name", "anonymous"),
-                    "start_line": node.lineno,
-                    "end_line": getattr(node, "end_lineno", node.lineno),
+                    "name": node.name,
+                    "kind": "function",
+                    "start_line": start_line,
+                    "name_line": node.lineno,
+                    "end_line": end_line,
                     "body_start_line": body_start,
-                    "body_end_line": getattr(node, "end_lineno", node.lineno),
+                    "body_end_line": end_line,
                 })
+            elif isinstance(node, ast.ClassDef):
+                start_line = _node_start_line(node)
+                end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+                body_start = node.body[0].lineno if node.body else node.lineno
+                scopes.append({
+                    "name": node.name,
+                    "kind": "class",
+                    "start_line": start_line,
+                    "name_line": node.lineno,
+                    "end_line": end_line,
+                    "body_start_line": body_start,
+                    "body_end_line": end_line,
+                })
+                for child in node.body:
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        c_start = _node_start_line(child)
+                        c_end = getattr(child, "end_lineno", child.lineno) or child.lineno
+                        c_body_start = child.body[0].lineno if child.body else child.lineno
+                        scopes.append({
+                            "name": f"{node.name}.{child.name}",
+                            "kind": "method",
+                            "start_line": c_start,
+                            "name_line": child.lineno,
+                            "end_line": c_end,
+                            "body_start_line": c_body_start,
+                            "body_end_line": c_end,
+                        })
         return scopes
 
     def slice_interface(self, filepath: str, content: str, requested_symbols: Optional[List[str]] = None) -> str:

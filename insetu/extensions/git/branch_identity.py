@@ -1,6 +1,6 @@
 """Branch identity: which branch a repository is on, what it tracks, and what the remote calls its default.
 
-Plan: docs/plans/2026-12-11-branch-identity.md. Written to lift into git in core unchanged: nothing here knows about
+Plan: docs/plans/archived/2026-12-11-branch-identity.md. Written to lift into git in core unchanged: nothing here knows about
 workspaces, jobs or the UI. Every function takes `run(args, check=False, timeout=None) -> CompletedProcess`, a git
 runner already bound to one repository.
 

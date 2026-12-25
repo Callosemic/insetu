@@ -1593,10 +1593,8 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
 
     def test_query_context_refuses_untracked_files_across_all_forms(self):
         """A QUERY_CONTEXT directive naming a file outside the topology (by direct URI, file_slice, symbol_def, or fuzzy name) is refused by resolve_query_context and excluded from compile_query_quickpack."""
-        from insetu.core.gather.context_assemble import (
-            compile_query_quickpack as _compile_qq,
-            resolve_query_context as _resolve_qc,
-        )
+        from insetu.core.gather.context_assemble import resolve_query_context as _resolve_qc
+        from insetu.core.gather.query_pack import compile_query_quickpack as _compile_qq
 
         (self.repo_dir / "tracked_mod.py").write_text("def ok_fn():\n    return 1\n", encoding="utf-8")
         (self.repo_dir / "secret_untracked.env").write_text("API_SECRET=top_secret\n", encoding="utf-8")

@@ -2,13 +2,14 @@
 import unittest
 from pathlib import Path
 
+from insetu.core.agent.plan_ledger import evaluate_ingested_reply_directives
 from insetu.core.bridge.parser import (
     EXAMPLES_BEGIN_MARKER as BEGIN,
     EXAMPLES_END_MARKER as END,
     blank_example_regions,
     parse_blocks,
-    strip_yomama_blocks_keep_prose,
 )
+from insetu.core.bridge.pasted_text import strip_yomama_blocks_keep_prose
 
 PROTOCOL = Path(__file__).resolve().parents[2] / "insetu" / "core" / "bridge" / "prompts" / "yomama_patch_protocol.md"
 M7 = "<" * 7
@@ -39,6 +40,28 @@ class TestStripPatchesKeepProse(unittest.TestCase):
 
     def test_tilde_fence_is_stripped(self):
         self.assertEqual(strip_yomama_blocks_keep_prose(f"Hi\n~~~text\n{_patch()}\n~~~\nBye"), "Hi\n\nBye")
+
+    def test_a_pasted_reply_loses_only_the_fence_that_held_a_block(self):
+        """Everything else stays as written: samples side by side, blank lines inside one, and other text in the block's fence."""
+        samples = "I used QUERY_CONTEXT.\n```py\na = 1\n\n\nb = 2\n```\n```js\nb\n```"
+        spaced = "< " * 7
+        query = f"{spaced}QUERY_CONTEXT\u00a0\nvfs://a/b.js\n> > > EXECUTE"
+        for name, extra, left in (
+            ("no block at all", "", ""),
+            ("a query", f"\n\n```text\n{query}\n```", ""),
+            ("a search", f"\n\n```text\n{spaced}TEXT_SEARCH\nterm\n> > > EXECUTE\n```", ""),
+            ("an escaped query", "\n\n```text\n{{ymm:<x7}} QUERY_CONTEXT\nvfs://a/b.js\n{{ymm:>x7}} EXECUTE\n```", ""),
+            ("a query in a tilde fence", f"\n\n~~~\n{query}\n~~~", ""),
+            ("a query in a longer fence", f"\n\n````text\n{query}\n````", ""),
+            ("a query with no fence", f"\n\n{query}", ""),
+            ("other text in the fence", f"\n\n```text\nsee\n{query}\n```", "\n\n```text\nsee\n\n```"),
+            ("other text and a sample in a longer fence", f"\n\n````text\n```\nsee\n```\n{query}\n````", "\n\n````text\n```\nsee\n```\n\n````"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(evaluate_ingested_reply_directives(samples + extra, active_plan=None, working_set=[])[3], samples + left)
+        with self.subTest("Windows line ends"):
+            got = evaluate_ingested_reply_directives(f"Hi\n```text\n{query}\n```".replace("\n", "\r\n"), active_plan=None, working_set=[])[3]
+            self.assertEqual(got.strip(), "Hi")
 
 
 class TestProtocolExamplesAreNotStaged(unittest.TestCase):
@@ -71,6 +94,12 @@ class TestProtocolExamplesAreNotStaged(unittest.TestCase):
             f"{BEGIN}\n{_patch('vfs://a/ex2.js')}\n{END}"
         )
         self.assertEqual(list(parse_blocks(text).keys()), ["vfs://a/real.js"])
+
+    def test_a_search_block_beside_a_patch_changes_nothing_about_the_patch(self):
+        search = f"{M7} TEXT_SEARCH\na_term\n{G7} EXECUTE"
+        both, alone = ([(f, b["type"], b["search"], b["replace"]) for f, blocks in parse_blocks(text).items() for b in blocks]
+                       for text in (f"{_patch()}\n\n{search}", _patch()))
+        self.assertEqual(both, alone)
 
     def test_a_marker_quoted_inside_a_line_is_ordinary_text(self):
         # A patch that edits code holding the marker (a string constant, a test) must still parse.

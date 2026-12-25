@@ -14,7 +14,8 @@ from insetu.core.utils_core import (
     interpolate_mustache_chain as _interpolate_all_syntax,
     resolve_context_var_path as _resolve_var_path,
 )
-from insetu.core.bridge.parser import parse_blocks, strip_yomama_blocks_keep_prose
+from insetu.core.bridge.parser import parse_blocks
+from insetu.core.bridge.pasted_text import strip_yomama_blocks_keep_prose
 from insetu.core.topology.engine_topology import build_sys_landmarks_context, clamp_uris_to_topology
 from insetu.core.gather.context_assemble import (
     assemble_context_payload, collect_workspace_secrets as _collect_secret_values_for_scrubbing,

@@ -320,7 +320,7 @@ def api_delete_session(ctx, session_id):
         return settle_delete_session(ctx, clean_sid)
 
 
-AgentIngestReplyPayload = TypedDict("AgentIngestReplyPayload", {"session_id": str, "role": str, "raw_text": str}, total=False)
+AgentIngestReplyPayload = TypedDict("AgentIngestReplyPayload", {"session_id": str, "role": str, "raw_text": str, "pinned_repos": Optional[List[str]]}, total=False)
 INGEST_REPLY_ROLES = frozenset({"assistant", "user"})
 
 
@@ -340,7 +340,7 @@ def api_ingest_reply(ctx):
     if session_id and not _get_session_row(ctx, session_id):
         return {"error": f"Session '{session_id}' not found."}, 404
     try:
-        return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text)
+        return settle_ingested_reply(ctx, session_id=session_id, role=role, raw_text=raw_text, pinned_repos=data.get("pinned_repos"))
     except SessionNotFoundError as exc:
         return {"error": exc.message}, exc.status_code
     except ValueError as exc:
