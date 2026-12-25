@@ -3,12 +3,13 @@ import io
 import re
 import json
 import tokenize
+import unicodedata
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
-from insetu.core.utils_core import InSetuURI, get_sister_repos
+from insetu.core.utils_core import InSetuURI, get_sister_repos, slugify
 from .parser import scope_matcher
 from insetu.core.cartographer.cartographer import extract_symbol_source_slice
-from insetu.core.languages import PythonLanguageProvider, first_sentence as _first_sentence
+from insetu.core.languages import MarkdownLanguageProvider, PythonLanguageProvider, first_sentence as _first_sentence, get_language_provider
 from insetu.core.topology.engine_topology import get_omniscient_workspace_files
 
 
@@ -29,6 +30,69 @@ def _format_new_module_docstring(target_uri: str, comment: Optional[str]) -> str
     return ""
 
 
+def _markdown_sections(uri: str, content: str) -> Optional[List[Dict[str, Any]]]:
+    """A Markdown file's sections, None for any other file."""
+    provider = get_language_provider(uri)
+    return provider.parse_heading_sections(content) if isinstance(provider, MarkdownLanguageProvider) else None
+
+
+def _heading(text: str) -> str:
+    """A heading as it is compared: case and the two ways to write an accented letter don't count, accents do."""
+    return unicodedata.normalize("NFC", text.strip()).lower()
+
+
+def _symbol_slice(uri: str, content: str, symbol: str, heading_only: bool = False) -> Optional[Dict[str, Any]]:
+    """The symbol's own source. A Markdown section is found by its whole heading, a slug written as one, or its [ID]:
+    the lookup that reads also takes a heading that merely contains the text or shares its slug ('Má' and 'Mạ'), and a
+    RELOCATE cuts and replaces what it finds. `heading_only` is for the target, where the whole heading alone says a
+    section is the same one: a section added beside another loses nothing."""
+    sections = _markdown_sections(uri, content)
+    if sections is None:
+        return extract_symbol_source_slice(uri, content, symbol)
+    bare = re.sub(r'^#{1,6}\s+', '', symbol.strip())
+    if not bare:
+        return None
+    task = f"[{_heading(bare.strip('[]'))}]"
+    tests = (lambda s: _heading(s["name"]) == _heading(symbol), lambda s: _heading(s["name"]) == _heading(bare),
+             lambda s: s["slug"] == bare == slugify(bare), lambda s: _heading(s["name"]).startswith(task))
+    section = next((s for test in tests[:1 if heading_only else 4] for s in sections if test(s)), None)
+    if section is None:
+        return None
+    start, end = section["start_line"], section["end_line"]
+    return {"heading": section["name"], "start_line": start, "end_line": end,
+            "source": "\n".join(content.replace("\r\n", "\n").splitlines()[start - 1:end])}
+
+
+def _close_headings(uri: str, content: str, symbol: str) -> List[str]:
+    """Headings the symbol may have meant: they contain it, or share its slug."""
+    wanted = _heading(symbol.strip().lstrip("#"))
+    return [s["name"] for s in _markdown_sections(uri, content) or []
+            if wanted and (wanted in _heading(s["name"]) or s["slug"] == slugify(wanted))][:3]
+
+
+class WouldDeleteText(Exception):
+    """A RELOCATE that would delete what an earlier one of its patch moved in, or a section to put code there or the reverse."""
+
+
+def _squeeze(text: str) -> str:
+    return re.sub(r'\n{3,}', '\n\n', text)
+
+
+def _holds(text: str, part: str) -> bool:
+    """Whether the text has the part on whole lines, so `return 1` isn't found in `return 10`. Runs of blank lines don't
+    count: a move out of a file squeezes them."""
+    return re.search(rf"^[ \t]*{re.escape(_squeeze(part))}[ \t]*$", _squeeze(text), re.M) is not None
+
+
+def _refuse_lost_moves(target_uri: str, before: str, after: str, symbol: str, moved_in: List[str]) -> None:
+    """What an earlier move of the same patch put in the target is still there after this one."""
+    lost = next((text for text in moved_in if _holds(before, text) and not _holds(after, text)), None)
+    if lost is not None:
+        raise WouldDeleteText(
+            f"Moving '{symbol}' into '{target_uri}' would delete text of '{lost.splitlines()[0].strip()}', which an earlier move in this "
+            f"patch put there. Move '{symbol}' first, or give one of the two another name.")
+
+
 def apply_ast_relocate_in_memory(
     source_content: str,
     target_content: Optional[str],
@@ -36,6 +100,28 @@ def apply_ast_relocate_in_memory(
     target_uri: str,
     symbol: str,
     comment: Optional[str] = None,
+    moved_in: Optional[List[str]] = None,
+) -> Tuple[bool, str, str, str]:
+    """
+    Moves a symbol, or a comma-separated list of them, whole or not at all: see `_relocate`. Raises WouldDeleteText for a
+    move that would delete other text. `moved_in` holds the texts the patch's earlier moves put in this target; this
+    one's are added when it succeeds.
+    """
+    texts = list(moved_in or [])
+    result = _relocate(source_content, target_content, source_uri, target_uri, symbol, comment, texts)
+    if result[0] and moved_in is not None:
+        moved_in[:] = texts
+    return result
+
+
+def _relocate(
+    source_content: Optional[str],
+    target_content: Optional[str],
+    source_uri: str,
+    target_uri: str,
+    symbol: str,
+    comment: Optional[str],
+    moved_in: List[str],
 ) -> Tuple[bool, str, str, str]:
     """
     Byte-exact AST symbol cut-and-paste from source_content into target_content.
@@ -49,17 +135,20 @@ def apply_ast_relocate_in_memory(
     if source_content is None:
         return False, "", target_content or "", f"Source file '{source_uri}' not found."
 
-    # Support comma-separated multi-symbol relocation (e.g., SYMBOL: fn_a, fn_b, fn_c) atomically
-    if "," in symbol:
+    # Support comma-separated multi-symbol relocation (e.g., SYMBOL: fn_a, fn_b, fn_c) atomically, unless the commas
+    # are a Markdown heading's own
+    if "," in symbol and not (_markdown_sections(source_uri, source_content) and _symbol_slice(source_uri, source_content, symbol)):
         symbols_list = [s.strip() for s in symbol.split(",") if s.strip()]
         cur_src = source_content
         cur_dst = target_content
         statuses = []
         for single_sym in symbols_list:
-            ok_s, cur_src, cur_dst, st_s = apply_ast_relocate_in_memory(
-                cur_src, cur_dst, source_uri, target_uri, single_sym, comment=comment
-            )
+            ok_s, cur_src, cur_dst, st_s = _relocate(cur_src, cur_dst, source_uri, target_uri, single_sym, comment, moved_in)
             if not ok_s:
+                if (_markdown_sections(source_uri, source_content) is not None and _markdown_sections(target_uri, target_content or "")
+                        and _symbol_slice(target_uri, target_content, symbol, heading_only=True)
+                        and not any(_symbol_slice(source_uri, source_content, s) for s in symbols_list)):
+                    return True, source_content, target_content, "idempotent"  # one heading with commas, already moved
                 return False, source_content, target_content or "", st_s
             statuses.append(st_s)
         final_status = "idempotent" if all(s == "idempotent" for s in statuses) else "success"
@@ -68,19 +157,21 @@ def apply_ast_relocate_in_memory(
     target_base = target_content or ""
 
     try:
-        span = extract_symbol_source_slice(source_uri, source_content, symbol)
+        span = _symbol_slice(source_uri, source_content, symbol)
     except ValueError as e:
         return False, source_content, target_base, str(e)
 
     if not span:
         # Idempotency check: if symbol is already in target_content and absent from source_content
         try:
-            already_in_target = extract_symbol_source_slice(target_uri, target_base, symbol) if target_base else None
+            already_in_target = _symbol_slice(target_uri, target_base, symbol) if target_base else None
         except ValueError:
             already_in_target = None
         if already_in_target:
             return True, source_content, target_base, "idempotent"
-        return False, source_content, target_base, f"Symbol '{symbol}' not found in source file '{source_uri}'."
+        close = _close_headings(source_uri, source_content, symbol)
+        hint = f" Did you mean {' or '.join(repr(name) for name in close)}?" if close else ""
+        return False, source_content, target_base, f"Symbol '{symbol}' not found in source file '{source_uri}'.{hint}"
 
     slice_text = span["source"]
     start_line = span["start_line"]
@@ -88,22 +179,27 @@ def apply_ast_relocate_in_memory(
 
     src_lines = source_content.splitlines()
     remaining_lines = src_lines[:start_line - 1] + src_lines[end_line:]
-    new_source = re.sub(r'\n{3,}', '\n\n', "\n".join(remaining_lines)).strip()
+    new_source = _squeeze("\n".join(remaining_lines)).strip()
     if new_source:
         new_source += "\n"
 
     # Guard against duplicating the symbol if target already has it
     try:
-        existing_in_target = extract_symbol_source_slice(target_uri, target_base, symbol) if target_base else None
+        existing_in_target = _symbol_slice(target_uri, target_base, span.get("heading") or symbol, heading_only=True) if target_base else None
     except ValueError:
         existing_in_target = None
 
     if existing_in_target:
+        if ("heading" in span) != ("heading" in existing_in_target):
+            raise WouldDeleteText(
+                f"'{target_uri}' already has '{symbol}', but of another kind: one is a Markdown section and the other is code, "
+                f"and moving it would replace what is there. Give one of the two another name first.")
         t_lines = target_base.splitlines()
         t_start = existing_in_target["start_line"]
         t_end = existing_in_target["end_line"]
         updated_t_lines = t_lines[:t_start - 1] + slice_text.splitlines() + t_lines[t_end:]
         new_target = "\n".join(updated_t_lines).rstrip() + "\n"
+        _refuse_lost_moves(target_uri, target_base, new_target, symbol, moved_in)
     else:
         if target_base.strip():
             insert_before_line = None
@@ -120,6 +216,7 @@ def apply_ast_relocate_in_memory(
             header_doc = _format_new_module_docstring(target_uri, comment)
             new_target = header_doc + slice_text.strip() + "\n"
 
+    moved_in.append("\n".join(slice_text.splitlines()).strip())
     return True, new_source, new_target, "success"
 
 

@@ -109,14 +109,15 @@ export const BRIDGE_FLAG_UI_MAP = {
     protected_needs_confirmation: { label: () => 'Protected: Waits for Your Confirmation', intent: 'warning' },
     read_only_mount: { label: () => 'Read-Only Mount', intent: 'danger' },
     banned_target: { label: () => 'Banned Target', intent: 'danger' },
+    would_delete: { label: () => 'Would Delete Other Text', intent: 'danger' },
     execution_locked: { label: () => 'Execution Locked', intent: 'danger' }
 };
 
 /** Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help. */
 export const needsNewText = (patch) => !['resolved', 'auto_skipped'].includes(patch?.status) && !(patch?.flags || []).includes('not_written');
 
-/** Whether an AI repair can help: never on a target the patch may not touch. */
-export const isRepairable = (patch) => ['needs_confirmation', 'failed', 'syntax_error'].includes(patch?.status) && needsNewText(patch) && !(patch.flags || []).includes('banned_target');
+/** Whether an AI repair can help: never on a target the patch may not touch, or a move refused for what it would delete. */
+export const isRepairable = (patch) => ['needs_confirmation', 'failed', 'syntax_error'].includes(patch?.status) && needsNewText(patch) && !(patch.flags || []).some(f => f === 'banned_target' || f === 'would_delete');
 
 /** The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none). */
 export const touchedFiles = (telemetry) => {

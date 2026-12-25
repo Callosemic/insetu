@@ -272,19 +272,29 @@ def directive_raw_ends(block: Dict[str, Any]) -> List[str]:
     return [v for v in (next((kv[k] for k in pair if kv.get(k)), "") for pair in keys) if v]
 
 
+def _glob(pattern: str) -> Callable[[str], bool]:
+    """fnmatch's test for a glob, except that a '**/' standing for whole folders matches none of them too, so
+    'folder/**/*.py' covers the files directly in the folder. ('*' alone crosses folders, as in fnmatch.)"""
+    parts = [fnmatch.translate(part)[:-2] for part in re.split(r'(?:^|(?<=/))\*\*/', pattern)]  # [:-2]: its end-of-string mark
+    matches = re.compile(r'(?s:.*/)?'.join(parts)).fullmatch
+    return lambda text: matches(text) is not None
+
+
 def scope_matcher(scope_prefix: str) -> Callable[[str], bool]:
     """The test bridge_ast.resolve_scope_files applies to each workspace file for a RENAME SCOPE, so the read-only gate
     checks the files the bridge would rename. It covers every file for an empty scope, '*', 'vfs://' or 'vfs://*'; else
-    the scope's own file and files under it, and a glob ('*', '?', '[...]') matching the full URI or the path alone."""
+    the scope's own file and files under it, and a glob ('*', '?', '[...]', and '**/' for any number of
+    folders, none included) matching the full URI or the path alone."""
     if not scope_prefix or scope_prefix.strip() in ("*", "vfs://", "vfs://*"):
         return lambda _uri: True
     norm_scope = str(InSetuURI.from_external_input(scope_prefix))
+    in_uri, in_path = _glob(norm_scope), _glob(scope_prefix)
 
     def covers(uri: str) -> bool:
-        if uri == norm_scope or uri.startswith(norm_scope.rstrip("/") + "/") or fnmatch.fnmatch(uri, norm_scope):
+        if uri == norm_scope or uri.startswith(norm_scope.rstrip("/") + "/") or in_uri(uri):
             return True
         try:
-            return fnmatch.fnmatch(InSetuURI(uri).path, scope_prefix)
+            return in_path(InSetuURI(uri).path)
         except Exception:
             return False
     return covers

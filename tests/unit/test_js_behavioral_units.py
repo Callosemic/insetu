@@ -789,7 +789,8 @@ const { InSetuAgentStagedStacks } = await import('/static/extensions/agent/agent
 assert.ok(BRIDGE_FLAG_UI_MAP.not_written, 'the flag has a tag');
 assert.equal(isRepairable({ status: 'failed', flags: ['not_written'] }), false);
 assert.equal(isRepairable({ status: 'failed' }), true);
-assert.equal(isRepairable({ status: 'failed', flags: ['banned_target'] }), false);
+for (const flag of ['banned_target', 'would_delete']) assert.equal(isRepairable({ status: 'failed', flags: [flag] }), false);
+assert.ok(BRIDGE_FLAG_UI_MAP.would_delete && needsNewText({ status: 'failed', flags: ['would_delete'] }));
 assert.deepEqual([{ status: 'failed' }, { status: 'gate' }, { status: 'resolved' }, { status: 'failed', flags: ['not_written'] }].map(needsNewText), [true, true, false, false]);
 window.inSetu.stores.Bridge = BridgeStore;
 const applyWith = async (telemetry) => {

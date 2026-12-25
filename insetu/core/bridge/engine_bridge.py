@@ -473,7 +473,7 @@ def _background_bridge_sync(
             scoped_failures = [
                 df for df in deferred_failures
                 if (not target_cell_id or df["block"].get("id") == target_cell_id)
-                and df["block"].get("id") not in attempted_cell_ids
+                and df["block"].get("id") not in attempted_cell_ids and "would_delete" not in (df["patch_tel"].get("flags") or [])  # done another way, it could delete
             ]
             if not scoped_failures:
                 break

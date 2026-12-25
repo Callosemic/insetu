@@ -562,6 +562,7 @@ insetu/
 │   │   │   │   ├── def apply_group(tx, group) # Applies a group's blocks (or replays its tier-1 result) and runs its syntax gate.
 │   │   │   │   └── def close_batch(tx) # A batch that moves content between files gets its syntax gate once, over every file it touched.
 │   │   │   ├── bridge_ast.py       # Yomama v4 AST symbol relocation, token-aware renaming, and commit message synthesis.
+│   │   │   │   ├── class WouldDeleteText(Exception) # A RELOCATE that would delete what an earlier one of its patch moved in, or a section to put code there or the reverse.
 │   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Byte-exact AST symbol cut-and-paste (supporting single or comma-separated symbols) from source_content into target_content.
 │   │   │   │   ├── def apply_ast_rename_to_content(filepath, content, target_symbol, new_symbol) # Token-aware symbol renamer for a single file buffer.
 │   │   │   │   ├── def resolve_scope_files(workspace_id, scope_prefix, allowed_repos) # Resolves a URI prefix or glob pattern (e.g.
@@ -648,7 +649,7 @@ insetu/
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   ├── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
 │   │   │   │   ├── function needsNewText(patch) # Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help.
-│   │   │   │   ├── function isRepairable(patch) # Whether an AI repair can help: never on a target the patch may not touch.
+│   │   │   │   ├── function isRepairable(patch) # Whether an AI repair can help: never on a target the patch may not touch, or a move refused for what it would delete.
 │   │   │   │   └── function touchedFiles(telemetry) # The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none).
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
 │   │   │   │   ├── def validate_buffer_syntax(ctx, resolved_path, new_content) # Validates full-buffer syntax for .json, .py, and .js/.ts/.mjs files.
@@ -2133,7 +2134,9 @@ insetu/
         │   ├── def cell(uri, cid, search, replace)
         │   ├── class TestARefusedProtectedChange(BridgeCase)
         │   ├── class TestTheFlagGoesByTheFilesAPatchChanged(BridgeCase)
-        │   └── class TestACachedResultIsTheSameResult(BridgeCase) # Tier 1 keeps a whole file's result.
+        │   ├── class TestACachedResultIsTheSameResult(BridgeCase) # Tier 1 keeps a whole file's result.
+        │   ├── class TestDirectivesReachWhatTheyName(BridgeCase)
+        │   └── class TestAMoveKeepsWhatWasJustMovedIn(BridgeCase) # A RELOCATE that would delete what an earlier one of the same patch moved in, or that would put code in a section's place or a section in cod...
         ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
         │   ├── class TestNotConfirmed(BridgeCase) # Verifies that protected changes are marked not_confirmed when sync fails or is incomplete.
         │   ├── class TestAuthorshipIsRecordedPerBlock(BridgeCase) # Authorship §1 (round 4): who wrote each block's content, and whether a person okayed it, is on the transaction and on its ledger entry, so a...

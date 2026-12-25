@@ -3,7 +3,7 @@
 timelines; nothing is written until the commit stage."""
 from typing import Any, Dict
 
-from .bridge_ast import apply_ast_relocate_in_memory, apply_ast_rename_to_content, resolve_scope_files
+from .bridge_ast import WouldDeleteText, apply_ast_relocate_in_memory, apply_ast_rename_to_content, resolve_scope_files
 from insetu.core.utils_core import InSetuURI
 from .bridge_check import is_protected, refused_delete
 from .bridge_fuzzy import apply_json_patch_in_memory
@@ -72,14 +72,19 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
     if src_content is None and _offer_moved_path(tx, patch_tel, src_uri):
         return
     dst_content = tx.tree.read(dst_uri)
-    ok_rel, new_src, new_dst, rel_status = apply_ast_relocate_in_memory(
-        src_content, dst_content, src_uri, dst_uri, sym_name, comment=b.get("comment")
-    )
+    moved_in, flags = list(tx.moved_in.get(dst_uri, [])), []
+    try:
+        ok_rel, new_src, new_dst, rel_status = apply_ast_relocate_in_memory(
+            src_content, dst_content, src_uri, dst_uri, sym_name, comment=b.get("comment"), moved_in=moved_in
+        )
+    except WouldDeleteText as refused:
+        ok_rel, rel_status, flags = False, str(refused), ["would_delete"]  # by this flag AI repair leaves it alone
     if not ok_rel:
         patch_tel.update({
             "resolved_file": src_uri,
             "status": "failed",
             "resolution_type": "ast_relocate",
+            "flags": flags,
             "error_message": rel_status,
             "available_actions": ["deselect_patch"],
         })
@@ -108,6 +113,7 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
         _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", error_message=split,
               flags=["banned_target"], available_actions=["deselect_patch"])
         return
+    tx.moved_in[dst_uri] = moved_in
     tx.tree.apply_step(src_uri, new_src, b, patch_tel, group.raw_target_file, b_idx)
     tx.tree.apply_step(dst_uri, new_dst, b, patch_tel, group.raw_target_file, b_idx)
     tx.touched(src_uri, dst_uri, group=touched)
@@ -266,6 +272,7 @@ def _move_archive_delete(tx, group, b, b_idx, patch_tel, touched):
         ledger_type="exact", ledger_search=dst_prev or "", ledger_replace=src_content
     )
     tx.tree.redirects[src_uri] = dst_uri
+    tx.moved_in[dst_uri] = tx.moved_in.pop(src_uri, [])
     tx.tree.moves.append((src_uri, dst_uri, len(tx.tree.timeline(src_uri).transitions), len(tx.tree.timeline(dst_uri).transitions)))
     tx.touched(dst_uri, group=touched)
     patch_tel.update({

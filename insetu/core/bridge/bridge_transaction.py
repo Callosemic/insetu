@@ -271,6 +271,7 @@ class BridgeTransaction:
         self.protected_answers: Dict[str, bool] = {}
         # Filled in by the apply stage.
         self.all_touched: Set[str] = set()
+        self.moved_in: Dict[str, List[str]] = {}  # per file, the texts RELOCATEs put there, so that no later one deletes them
         self.patch_index = 0
 
     # --- the request ---
