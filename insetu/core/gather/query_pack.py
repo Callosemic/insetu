@@ -5,7 +5,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.schemas import extract_query_context_blocks, extract_text_search_terms
-from insetu.core.gather.caller_search import compile_caller_term_regex, execute_caller_search
+from insetu.core.gather.text_search import compile_term_regex, execute_text_search
 from insetu.core.gather.rag_proximity import clamp_rag_files_to_topology, describe_unresolved_rag_path
 from insetu.core.languages import get_language_provider, normalize_symbol_query
 from insetu.core.languages.markdown import MarkdownLanguageProvider
@@ -208,7 +208,7 @@ def _run_pasted_text_search(
         dedup_terms = dedup_terms[:_MAX_SEARCH_TERMS]
         notes.append(f"- Skipped {len(overflow)} search term(s) past the {_MAX_SEARCH_TERMS}-term limit: {', '.join(overflow)}")
 
-    res = execute_caller_search(
+    res = execute_text_search(
         ctx,
         dedup_terms,
         repos=target_repos,
@@ -237,7 +237,7 @@ def _run_pasted_text_search(
 
     for entry in res.get("results") or []:
         term = entry["term"]
-        term_re = compile_caller_term_regex(term)
+        term_re = compile_term_regex(term)
         hits = entry.get("hits") or []
         total_cnt = int(entry.get("total_count") or 0)
         rem_cnt = int(entry.get("remaining_count") or 0)

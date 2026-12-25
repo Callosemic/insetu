@@ -26,10 +26,10 @@ def test_clamp_uris_to_topology_keeps_ctx_run_pins(agent_workspace):
     force_topology_scan("default")
     kept = clamp_uris_to_topology(
         "default",
-        ["ctx://contexts/caller_search.txt", "vfs://alpha/brief.md", "vfs://alpha/untracked.py"],
+        ["ctx://contexts/text_search.txt", "vfs://alpha/brief.md", "vfs://alpha/untracked.py"],
         expand_dirs=False,
     )
-    assert "ctx://contexts/caller_search.txt" in kept
+    assert "ctx://contexts/text_search.txt" in kept
     assert "vfs://alpha/brief.md" in kept
     assert "vfs://alpha/untracked.py" not in kept
 
@@ -45,18 +45,18 @@ def test_run_pins_exempt_from_soft_ceiling_slicing(agent_workspace):
     force_topology_scan("default")
 
     agent_ctx = agent_bp.get_context("default")
-    agent_ctx.vfs.save("ctx://contexts/caller_search_pin.txt", "CALLER_SEARCH_SENTINEL\n" * 80)
+    agent_ctx.vfs.save("ctx://contexts/text_search_pin.txt", "TEXT_SEARCH_SENTINEL\n" * 80)
     sync_vfs_barrier("default")
 
     env = RoutineEnvelope(session_id="ses_ceiling", pinned_repos=["alpha"], context_soft_ceiling=100)
     env.apply_working_set_delta(add=["vfs://alpha/scouted_code.py"], source="scout_hop1")
     env.add_reference_target("vfs://alpha/pinned_code.py", reason="run_pin", lens="full", source="run_pin")
-    env.add_reference_target("ctx://contexts/caller_search_pin.txt", reason="run_pin", lens="full", source="run_pin")
+    env.add_reference_target("ctx://contexts/text_search_pin.txt", reason="run_pin", lens="full", source="run_pin")
 
     _, packed = pack_envelope_working_set(agent_ctx, env, [])
     assert env.artifacts["vfs://alpha/pinned_code.py"].served_lens == "full", "vfs:// run_pin must not be sliced under soft ceiling"
     assert "x_119 = 119" in packed
-    assert env.artifacts["ctx://contexts/caller_search_pin.txt"].served_lens == "full", "ctx:// run_pin must stay full"
+    assert env.artifacts["ctx://contexts/text_search_pin.txt"].served_lens == "full", "ctx:// run_pin must stay full"
     assert env.artifacts["vfs://alpha/scouted_code.py"].served_lens == "slice", "Non-pinned scout_hop1 code file must still slice over ceiling"
 
 
@@ -191,7 +191,7 @@ def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_work
     force_topology_scan("default")
 
     agent_ctx = agent_bp.get_context("default")
-    agent_ctx.vfs.save("ctx://contexts/caller_search_run.txt", "CALLER_HIT_1\n")
+    agent_ctx.vfs.save("ctx://contexts/text_search_run.txt", "CALLER_HIT_1\n")
     sync_vfs_barrier("default")
 
     sid = "ses_ctx_vfs_rp"
@@ -202,7 +202,7 @@ def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_work
         "tasks": [{"id": "T1", "kind": "edit", "description": "Edit step1", "targets": ["vfs://alpha/step1.py"], "reads": [], "completed": False}],
     }
     init_ws = [
-        {"filepath": "ctx://contexts/caller_search_run.txt", "tier": "pinned", "idle_turns": 0, "user_pinned": False, "run_pin": True},
+        {"filepath": "ctx://contexts/text_search_run.txt", "tier": "pinned", "idle_turns": 0, "user_pinned": False, "run_pin": True},
         {"filepath": "vfs://alpha/brief.md", "tier": "pinned", "idle_turns": 0, "user_pinned": False, "run_pin": True},
         {"filepath": "vfs://alpha/step1.py", "tier": "pinned", "idle_turns": 0, "user_pinned": False, "run_pin": False},
     ]
@@ -217,7 +217,7 @@ def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_work
         agent_ctx.db.execute("SELECT working_set_json FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()["working_set_json"]
     )
     by_fp = {w["filepath"]: w for w in restored_ws}
-    assert by_fp["ctx://contexts/caller_search_run.txt"]["run_pin"] is True
+    assert by_fp["ctx://contexts/text_search_run.txt"]["run_pin"] is True
     assert by_fp["vfs://alpha/brief.md"]["run_pin"] is True
 
     res = _execute_agent_turn(
@@ -231,9 +231,9 @@ def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_work
     )
     assert res["artifact"]["status"] == "paused_for_user"
     ro_files = res["artifact"]["read_only_files"]
-    assert "ctx://contexts/caller_search_run.txt" in ro_files
+    assert "ctx://contexts/text_search_run.txt" in ro_files
     assert "vfs://alpha/brief.md" in ro_files
-    assert "ctx://contexts/caller_search_run.txt" not in res["artifact"]["attached_files"]
+    assert "ctx://contexts/text_search_run.txt" not in res["artifact"]["attached_files"]
 
 
 # --- Third Review Item 1: run_pinned_files recorded on every pass ---

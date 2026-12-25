@@ -124,7 +124,7 @@ def test_wsgi_single_slash_ctx_uri_normalized_across_plan_ingress():
 @pytest.mark.parametrize(
     "ctx_input",
     [
-        "ctx://contexts/caller_search.txt",
+        "ctx://contexts/text_search.txt",
         "ctx://prompts/guide.md",
     ],
 )

@@ -893,12 +893,6 @@ insetu/
 │   │   ├── gather/                 # RAG Context compiler and manifest synchronizer.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── blueprint.py        # Shared gather_bp InSetuExtension blueprint, VFS_INDEX_SCHEMA, and GATHER_SETTINGS_SCHEMA for insetu.core.gather.
-│   │   │   ├── caller_search.py    # Deterministic, read-only exact caller search capability (gather.caller_search) with separator normalization, vendored inclusion/marking, tok...
-│   │   │   │   ├── class CallerSearchPayload(TypedDict) # Request schema for deterministic exact caller search (terms, repos, token_budget, offset, offsets).
-│   │   │   │   ├── class CallerSearchResponse(TypedDict) # Response schema returning token_budget, repos, and per-term hit/truncation records.
-│   │   │   │   ├── def compile_caller_term_regex(term) # Compiles a search term so `.`, `/`, and `_` separators match interchangeably across code, strings, and YAML.
-│   │   │   │   ├── def execute_caller_search(ctx, terms) # Deterministic exact caller search across pinned repositories with token-budget trimming and offset paging.
-│   │   │   │   └── def api_gather_caller_search(ctx) # Read-only route executing deterministic exact caller search across pinned repositories with input validation and offset paging.
 │   │   │   ├── context_assemble.py # Unified RAG funnel (context.assemble) and Hebbian affinity graph.
 │   │   │   │   ├── def project_resource_lens(ctx, uri, lens, **params) # Universal Representational Lens Projector projecting vfs://, ctx://, msg://, and mddb:// URIs across full, diff, slice, outline, and genesis.
 │   │   │   │   ├── def detect_external_edits(ctx, filepaths) # SHA-256 External Edit Detection (Section 3.1): Compares live disk SHA-256 of working_set files against the latest bridge_ledger post_patch_h...
@@ -963,12 +957,18 @@ insetu/
 │   │   │   │   ├── def get_affinity_neighbors(ctx, seed_files, top_k) # Calculates time-decayed Hebbian affinity scores clamped to topology_ledger to return top correlated peer files.
 │   │   │   │   ├── def prune_stale_affinity_edges(ctx, grace_period_seconds) # Garbage-collects affinity_edges rows older than grace_period_seconds whose endpoints are no longer tracked in topology_ledger.
 │   │   │   │   └── def slice_code_index_for_blast_radius(ctx, seed_files, max_chars) # Slices a repository's CODE_INDEX.md to retain top-level landmarks and the directory subtrees matching seed_files.
-│   │   │   └── rag_scout.py        # Format-agnostic document budget guard, deterministic fallback URI extractor, and working-set token metric estimator.
-│   │   │       ├── def collect_workspace_file_extensions(ctx, allowed_repos) # Returns (known_extensions_lower, known_basenames_lower) from the workspace's live topology_ledger.
-│   │   │       ├── def prioritize_document_sections(user_prompt, docs_text, full_threshold_chars) # Format-agnostic document budget guard: returns `docs_text` untouched when <= `full_threshold_chars`, and delegates strictly to `BaseLanguageProvider.slice_interface` when a document exceeds the threshold.
-│   │   │       ├── def build_context_file_metrics(ctx, constitution_files, reference_files, pinned_files) # Computes memoized estimated token counts per file URI in the active working set.
-│   │   │       ├── def extract_doc_referenced_files(ctx, user_prompt, docs_text, allowed_repos, ...) # Format- and repository-agnostic file reference extractor for attached plans, tickets, and notes.
-│   │   │       └── def accumulate_scout_candidates(ctx, parsed_payload, existing_list, allowed_repos) # Merges clamped `requested_files` / `candidate_files` from `parsed_payload` into `existing_list` while removing `drop_files`.
+│   │   │   ├── rag_scout.py        # Format-agnostic document budget guard, deterministic fallback URI extractor, and working-set token metric estimator.
+│   │   │   │   ├── def collect_workspace_file_extensions(ctx, allowed_repos) # Returns (known_extensions_lower, known_basenames_lower) from the workspace's live topology_ledger.
+│   │   │   │   ├── def prioritize_document_sections(user_prompt, docs_text, full_threshold_chars) # Format-agnostic document budget guard: returns `docs_text` untouched when <= `full_threshold_chars`, and delegates strictly to `BaseLanguageProvider.slice_interface` when a document exceeds the threshold.
+│   │   │   │   ├── def build_context_file_metrics(ctx, constitution_files, reference_files, pinned_files) # Computes memoized estimated token counts per file URI in the active working set.
+│   │   │   │   ├── def extract_doc_referenced_files(ctx, user_prompt, docs_text, allowed_repos, ...) # Format- and repository-agnostic file reference extractor for attached plans, tickets, and notes.
+│   │   │   │   └── def accumulate_scout_candidates(ctx, parsed_payload, existing_list, allowed_repos) # Merges clamped `requested_files` / `candidate_files` from `parsed_payload` into `existing_list` while removing `drop_files`.
+│   │   │   └── text_search.py      # Deterministic, read-only exact text search (gather.text_search): separators match each other, vendored files marked, answers paged by token budget.
+│   │   │       ├── class TextSearchPayload(TypedDict) # Request schema for the exact text search (terms, repos, token_budget, offset, offsets).
+│   │   │       ├── class TextSearchResponse(TypedDict) # Response schema: token_budget, repos, and each term's hits and what was left out.
+│   │   │       ├── def compile_term_regex(term) # Compiles a search term so `.`, `/`, and `_` separators match interchangeably across code, strings, and YAML.
+│   │   │       ├── def execute_text_search(ctx, terms) # Deterministic exact text search across pinned repositories with token-budget trimming and offset paging.
+│   │   │       └── def api_gather_text_search(ctx) # Read-only route for the exact text search across pinned repositories, with input validation and offset paging.
 │   │   ├── languages/              # Pluggable Tree-sitter and AST language provider contracts.
 │   │   │   ├── __init__.py         # Create central Tier 2 language analysis package unifying AST symbol indexing, source slice extraction, and interface slicing.
 │   │   │   │   ├── def get_language_provider(filepath) # Resolves the appropriate language provider for a file path based on its extension.
@@ -2195,22 +2195,6 @@ insetu/
         │   ├── class TestTheTransactionObject(unittest.TestCase) # Validates that BridgeTransaction correctly initializes surface metadata and enforces pinned repository limits.
         │   ├── class TestTheResolvers(unittest.TestCase) # Verifies the ordered registration of all required block resolvers used in transaction processing.
         │   └── class TestCacheCounters(BridgeCase) # Monitors and validates bridge cache performance metrics across different lookup tiers.
-        ├── test_caller_search.py   # 1b tests for gather.caller_search (Item 7) and passing fs.search guard (importing fs_bp).
-        │   ├── def test_caller_search_separators_repos_and_vendored_ordering(tmp_path) # Guard: separator normalization, repo scoping, non-vendored-before-vendored ordering, 0-hit term, and read-only safety.
-        │   ├── def test_caller_search_token_budget_trimming_and_offset_paging(agent_workspace) # Guard: over-budget calls trim largest terms while keeping small terms whole, and offset paging returns the rest.
-        │   ├── def test_caller_search_default_budget_uses_catalog_and_200k_fallback(agent_workspace, seed_api_llm_profile) # Guard (I-23 / I-20): default token_budget uses 5% of context_length returned by llm.resolve_target (backed by model_catalog.json), falling b...
-        │   ├── def test_fs_search_unchanged(agent_workspace) # Guard: Existing fs.search (fuzzy, .md only) continues to work unchanged.
-        │   ├── def test_caller_search_reads_vendored_through_vfs_and_no_raw_fallback(tmp_path) # I-11: Vendored files are read through ctx.vfs.read (seeing VFS overlay content), and when ctx.vfs.read returns None there is no raw disk fal...
-        │   ├── def test_caller_search_caps_tracked_vendored_file_size_before_vfs_read(agent_workspace) # I-11: Oversized vendored files tracked in topology_ledger are skipped by stat size check before calling ctx.vfs.read.
-        │   ├── def test_caller_search_vendor_walk_respects_gitignore_while_keeping_non_ignored_vendored(tmp_path) # I-10: Vendor walk applies .gitignore rules (skipping gitignored files inside vendor/) while still finding non-gitignored vendored files excl...
-        │   ├── def test_caller_search_applies_git_info_exclude_for_machine_callers_too(tmp_path) # #145 (Opus, check 1): the vendor walk read .git/info/exclude through the VFS as the caller, so once machines can't read .git/ the exclude ru...
-        │   ├── def test_caller_search_marks_mixed_case_vendor_dir_consistently(agent_workspace) # I-13: Vendored detection is case-consistent across walk and tracked files (e.g.
-        │   ├── def test_caller_search_scrubs_secret_crossing_preview_boundary(agent_workspace) # I-9: Secrets crossing column 240 are scrubbed from the full line before preview truncation so no prefix leaks.
-        │   ├── def test_caller_search_preview_window_includes_match_past_col_240(agent_workspace) # I-34: On a long/minified line where the match is past column 240, the 240-char preview window centers on the match.
-        │   ├── def test_caller_search_input_validation_returns_400(agent_workspace, bad_payload) # I-12: Invalid terms, repos, offset, offsets, token_budget, or over-cap term count return HTTP 400 (never 500 or silent fallback).
-        │   ├── def test_caller_search_budget_below_one_hit_still_advances_paging(agent_workspace) # I-12: A token_budget smaller than a single hit still returns 1 hit so offset paging always advances.
-        │   ├── def test_caller_search_has_no_llm_module_imports() # I-20 dependency fix: gather does not declare llm in __depends__, so caller_search.py must not import insetu.core.llm.*.
-        │   └── def test_caller_search_does_not_act_as_secret_oracle(agent_workspace) # Item 4: A line counts only if it still matches after secret scrubbing so searching for a secret confirms nothing.
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.
         │   └── class TestCanonicalURIs(unittest.TestCase) # Tests canonical URI enforcement, InSetuURI normalization, and legacy database ledger migration.
         ├── test_cartographer_and_bridge_ast.py # Unit tests for Cartographer AST symbol extraction, 3-tier waterfall indexing, and Yomama RELOCATE/RENAME.
@@ -2494,7 +2478,7 @@ insetu/
         │   ├── def test_a_vendored_hit_brings_its_line_and_nothing_to_ask_for(shop) # Vendored files aren't in the topology, so a name in one couldn't be asked back.
         │   ├── def test_functions_go_in_smallest_first_and_are_never_cut(shop) # 200,000 tokens is the assumed window, so sources may take 20,000 tokens, about 80 KB.
         │   ├── def test_a_search_covers_the_pinned_repositories_or_all_of_them(shop, pinned, far)
-        │   ├── def test_a_pasted_search_leaves_out_the_code_index_and_the_capability_does_not(shop) # gather.caller_search itself keeps the index and its answer's shape.
+        │   ├── def test_a_pasted_search_leaves_out_the_code_index_and_the_capability_does_not(shop) # gather.text_search itself keeps the index and its answer's shape.
         │   ├── def test_both_blocks_in_one_reply_make_one_pack(shop)
         │   └── def test_an_expired_pack_comes_back_as_it_was(shop, text) # It is made again from what was asked, not from the list of files, which would bring whole files.
         ├── test_readonly_gate_exact_headers.py # Round 1: the read-only gate and the bridge agree on the file a patch writes.
@@ -2820,6 +2804,22 @@ insetu/
         │   ├── def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace) # #4 (Condition 2): 21 finished runs where 20th and 21st share finished_at are sent exactly once across two handoffs.
         │   ├── def test_requested_run_preserves_session_coalesce_pin_and_validation(testing_workspace, testing_client) # #1, #6, #7, #8, #10, #11, #12: session preservation, session-scoped coalescing, strict pin, empty/missing artifact, repos/empty patch, valid...
         │   └── def test_request_atomic_group_rollback_on_second_repo_failure(testing_workspace_two_repos) # #9 (Condition 4): if inserting the 2nd repo in a grouped testing.request fails, the 1st row and scratch dir are rolled back.
+        ├── test_text_search.py     # The search finds exact text, not calls, so it is called that.
+        │   ├── def test_text_search_separators_repos_and_vendored_ordering(tmp_path) # Guard: separator normalization, repo scoping, non-vendored-before-vendored ordering, 0-hit term, and read-only safety.
+        │   ├── def test_text_search_token_budget_trimming_and_offset_paging(agent_workspace) # Guard: over-budget calls trim largest terms while keeping small terms whole, and offset paging returns the rest.
+        │   ├── def test_text_search_default_budget_uses_catalog_and_200k_fallback(agent_workspace, seed_api_llm_profile) # Guard (I-23 / I-20): default token_budget uses 5% of context_length returned by llm.resolve_target (backed by model_catalog.json), falling b...
+        │   ├── def test_fs_search_unchanged(agent_workspace) # Guard: Existing fs.search (fuzzy, .md only) continues to work unchanged.
+        │   ├── def test_text_search_reads_vendored_through_vfs_and_no_raw_fallback(tmp_path) # I-11: Vendored files are read through ctx.vfs.read (seeing VFS overlay content), and when ctx.vfs.read returns None there is no raw disk fal...
+        │   ├── def test_text_search_caps_tracked_vendored_file_size_before_vfs_read(agent_workspace) # I-11: Oversized vendored files tracked in topology_ledger are skipped by stat size check before calling ctx.vfs.read.
+        │   ├── def test_text_search_vendor_walk_respects_gitignore_while_keeping_non_ignored_vendored(tmp_path) # I-10: Vendor walk applies .gitignore rules (skipping gitignored files inside vendor/) while still finding non-gitignored vendored files excl...
+        │   ├── def test_text_search_applies_git_info_exclude_for_machine_callers_too(tmp_path) # #145 (Opus, check 1): the vendor walk read .git/info/exclude through the VFS as the caller, so once machines can't read .git/ the exclude ru...
+        │   ├── def test_text_search_marks_mixed_case_vendor_dir_consistently(agent_workspace) # I-13: Vendored detection is case-consistent across walk and tracked files (e.g.
+        │   ├── def test_text_search_scrubs_secret_crossing_preview_boundary(agent_workspace) # I-9: Secrets crossing column 240 are scrubbed from the full line before preview truncation so no prefix leaks.
+        │   ├── def test_text_search_preview_window_includes_match_past_col_240(agent_workspace) # I-34: On a long/minified line where the match is past column 240, the 240-char preview window centers on the match.
+        │   ├── def test_text_search_input_validation_returns_400(agent_workspace, bad_payload) # I-12: Invalid terms, repos, offset, offsets, token_budget, or over-cap term count return HTTP 400 (never 500 or silent fallback).
+        │   ├── def test_text_search_budget_below_one_hit_still_advances_paging(agent_workspace) # I-12: A token_budget smaller than a single hit still returns 1 hit so offset paging always advances.
+        │   ├── def test_text_search_has_no_llm_module_imports() # I-20 dependency fix: gather does not declare llm in __depends__, so text_search.py must not import insetu.core.llm.* or read llm's model_cat...
+        │   └── def test_text_search_does_not_act_as_secret_oracle(agent_workspace) # Item 4: A line counts only if it still matches after secret scrubbing so searching for a secret confirms nothing.
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.

@@ -33,7 +33,7 @@ from insetu.core.utils_core import (
 )
 from insetu.core.topology.engine_topology import is_conflict_artifact_path, resolve_file_bucket
 from .blueprint import GATHER_SETTINGS_SCHEMA, VFS_INDEX_SCHEMA, gather_bp
-from . import caller_search  # registers gather.caller_search route on gather_bp
+from . import text_search  # registers gather.text_search route on gather_bp
 from .context_assemble import (
     ContextAssemblePayload,
     ContextAssembleResponse,

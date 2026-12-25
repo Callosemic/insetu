@@ -1,4 +1,4 @@
-"""Deterministic, read-only exact caller search capability (`gather.caller_search`)."""
+"""Deterministic, read-only exact text search capability (`gather.text_search`)."""
 
 from pathlib import Path
 import re
@@ -11,14 +11,14 @@ from insetu.core.topology.engine_topology import get_topology_files_for_repo, ma
 from insetu.core.utils_core import InSetuURI, get_repo_path, get_sister_repos, is_subpath
 
 _SKIP_DIR_NAMES = frozenset({".git", "node_modules", "__pycache__", "venv", ".venv", ".mypy_cache", ".pytest_cache"})
-_CALLER_SEARCH_BUDGET_SHARE = 0.05
+_TEXT_SEARCH_BUDGET_SHARE = 0.05
 _DEFAULT_MODEL_CONTEXT_LENGTH = 200000
 _MAX_LINE_PREVIEW_CHARS = 240
 _MAX_VENDOR_FILE_BYTES = 2 * 1024 * 1024
 _MAX_TERMS_PER_CALL = 50
 
 
-class CallerSearchPayload(TypedDict, total=False):
+class TextSearchPayload(TypedDict, total=False):
     terms: List[str]
     repos: Optional[List[str]]
     token_budget: Optional[int]
@@ -26,14 +26,14 @@ class CallerSearchPayload(TypedDict, total=False):
     offsets: Optional[Dict[str, int]]
 
 
-class CallerSearchResponse(TypedDict):
+class TextSearchResponse(TypedDict):
     status: str
     token_budget: int
     repos: List[str]
     results: List[Dict[str, Any]]
 
 
-def compile_caller_term_regex(term: str) -> re.Pattern:
+def compile_term_regex(term: str) -> re.Pattern:
     """Compiles a search term so `.`, `/`, and `_` separators match interchangeably across code, strings, and YAML."""
     parts = re.split(r"([./_])", term)
     pattern = "".join("[./_]" if p in (".", "/", "_") else re.escape(p) for p in parts if p)
@@ -194,14 +194,14 @@ def _resolve_default_token_budget(ctx) -> int:
             ctx_len = int(target["context_length"])
     except Exception:
         ctx_len = _DEFAULT_MODEL_CONTEXT_LENGTH
-    return max(1000, int(ctx_len * _CALLER_SEARCH_BUDGET_SHARE))
+    return max(1000, int(ctx_len * _TEXT_SEARCH_BUDGET_SHARE))
 
 
 def _estimate_hit_tokens(hit: Dict[str, Any]) -> int:
     return max(1, (len(hit["path"]) + len(hit["text"]) + 24) // 4)
 
 
-def execute_caller_search(
+def execute_text_search(
     ctx,
     terms: List[str],
     *,
@@ -211,7 +211,7 @@ def execute_caller_search(
     offsets: Optional[Dict[str, int]] = None,
     exclude_basenames: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    """Deterministic exact caller search across pinned repositories with token-budget trimming and offset paging.
+    """Deterministic exact text search across pinned repositories with token-budget trimming and offset paging.
 
     Trimming stops at one hit per matching term so paging always advances; a call can therefore exceed
     `token_budget` by up to one hit per term (at most 50 hits).
@@ -228,7 +228,7 @@ def execute_caller_search(
     if not clean_terms or not target_repos:
         return {"status": "success", "token_budget": budget, "repos": target_repos, "results": []}
 
-    compiled = [(term, compile_caller_term_regex(term)) for term in clean_terms]
+    compiled = [(term, compile_term_regex(term)) for term in clean_terms]
     hits_by_term: Dict[str, List[Dict[str, Any]]] = {term: [] for term in clean_terms}
     secrets_list = security_io.collect_workspace_secrets(ctx)
 
@@ -301,14 +301,14 @@ def _parse_strict_int(raw: Any, name: str, *, min_val: int = 0) -> Tuple[Optiona
 
 
 @gather_bp.route(
-    'caller_search',
+    'text_search',
     methods=['POST'],
-    request_schema=CallerSearchPayload,
-    response_schema=CallerSearchResponse,
+    request_schema=TextSearchPayload,
+    response_schema=TextSearchResponse,
     risk='read',
-    docstring="[sync] Deterministic exact caller search across pinned repositories with separator normalization, vendored hit marking, token-budget trimming (retaining at least one hit per matching term so paging advances, up to 50 terms), and offset paging.",
+    docstring="[sync] Deterministic exact text search across pinned repositories with separator normalization, vendored hit marking, token-budget trimming (retaining at least one hit per matching term so paging advances, up to 50 terms), and offset paging.",
 )
-def api_gather_caller_search(ctx):
+def api_gather_text_search(ctx):
     d = ctx.payload or {}
     raw_terms = d.get("terms")
     if not isinstance(raw_terms, list) or not all(isinstance(t, str) and t.strip() for t in raw_terms):
@@ -349,7 +349,7 @@ def api_gather_caller_search(ctx):
                 return {"error": err}, 400
             offsets_val[str(k)] = iv  # type: ignore[assignment]
 
-    return execute_caller_search(
+    return execute_text_search(
         ctx,
         terms=raw_terms,
         repos=raw_repos,

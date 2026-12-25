@@ -4,6 +4,7 @@
 * **Date:** 2026-12-16
 * **Extends:** ADR 0106, ADR 0107
 * **Sprint:** A2.8 Part 2a
+* **Renamed:** `gather.caller_search` is `gather.text_search` since 2026-12-25, because it finds exact text and not calls.
 
 ## Context
 

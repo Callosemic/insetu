@@ -396,7 +396,7 @@ The model is `docs/models/agent_orchestrator_and_rag.md` §9 and §9.1, updated 
 
 Standing rules from Part 1: new tests go in files named for the domain they test, with shared fakes as fixtures, never copied; until the session ledger (Roadmap P30) lands, a new working-set rule goes in a shared helper that both assembly paths (turn-start seeding and the scout expansion) call, with a test on each.
 
-7. **The exact caller search.** A deterministic, read-only capability (name settled in 1a): for each term, every hit as path, line and text across the pinned repositories; `bridge.test`, `bridge/test` and `bridge_test` match one term; vendored copies included and marked; a hit count per term and a cap per term, with the rest on request. Today's `fs.search` (fuzzy, `.md` only, top 50) is not changed.
+7. **The exact caller search** (called text search, `gather.text_search`, since 2026-12-25). A deterministic, read-only capability (name settled in 1a): for each term, every hit as path, line and text across the pinned repositories; `bridge.test`, `bridge/test` and `bridge_test` match one term; vendored copies included and marked; a hit count per term and a cap per term, with the rest on request. Today's `fs.search` (fuzzy, `.md` only, top 50) is not changed.
 **Where the old items went:** 7 is built (Part 2a). 8, 9, 10, 13 and 16 are in piece 2. 11, 12, 15 and 17 are in piece 3. 21, 22, 23, 24 and 25 are in piece 4. 14 is split between pieces 2 and 3, 18 across pieces 2 to 4, and 19 and 20 between piece 2 (the plan's review) and piece 4 (the diff's).
 
 #### Piece 1: Plans as files
@@ -450,7 +450,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 **Boundaries**
 - **May change:** `insetu/core/agent/` (with `schemas/`, `routines/`, `prompts/` and its browser files), `insetu/core/llm/`, `insetu/core/gather/rag_proximity.py`, `insetu/core/gather/msg_lens.py`, `insetu/core/testing/` (`run_ledger.py`, `engine_testing.py`), `insetu/core/bridge/prompts/yomama_patch_protocol.md` (its `TASK_MANAGE` section only), the tests and fitness rules, `CODE_INDEX.md`, one new ADR, and `docs/adrs/`' index.
 - **Only read:** `docs/models/`, `docs/plans/` (this brief included), the plan spec, the rest of `insetu/core/bridge/`, akasa.
-- **1a completes this** with a caller search of every name the piece changes or removes, and gives a reason for any hit it leaves alone.
+- **1a completes this** with a text search of every name the piece changes or removes, and gives a reason for any hit it leaves alone.
 
 **Steps.** Each one starts with its tests, seen failing on today's code for the reason given. "Fails" is that prediction. A *guard* passes today and must keep passing. A test of something that doesn't exist yet fails because it is missing, unless another reason is given. A wrong prediction is reported before any code is written.
 
@@ -618,7 +618,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 
 **Done when**
 - **Every message is sorted first** *(user)*: talk, answer, plan change or work. `/auto`'s existing small call does it, returns up to two parts in order, and records the frame, which nothing acts on yet. When two parts bear on the same thing, the open side goes first. When it can't tell, it answers before it acts. A question asked while a plan is open is answered as a question. Today it runs the open step's routine whatever it says. A reply to talk or to a question changes nothing: when it holds a patch, inSetu offers that as a plan *(user)*.
-- **Work gets one step or full planning** *(user)*. The person's command, an attached plan or the open plan settles it without a model. Otherwise the reach check does: a small call names the handles, and the exact caller search measures how far they reach. Any bug fix, any reaching change, several distinct changes or more than one repository gets full planning, and so does doubt. The reason is shown, and a pill flips it.
+- **Work gets one step or full planning** *(user)*. The person's command, an attached plan or the open plan settles it without a model. Otherwise the reach check does: a small call names the handles, and the exact text search measures how far they reach. Any bug fix, any reaching change, several distinct changes or more than one repository gets full planning, and so does doubt. The reason is shown, and a pill flips it.
 - **A scope comes from the prompt** *(user)*: inSetu's signals, then the words, then a search. A named place is where the search starts, and only words like "only" or "don't touch" make a fence. When the repositories can't be worked out, it asks, and anything else still unclear is asked right after the ask. The plan may narrow or widen its scope freely until it is approved, and says why; approval settles what may change. Another repository always asks first.
 - **Work that needs a second repository gets a plan of its own there** *(user)*. inSetu asks first, as for any widening. On a yes it starts that plan, and adds a "waits for" line to the first with the steps or the later piece that need it. They stay open until what the line asks for is true. The overall goal stays in the plan the person asked for, and the person approves each plan by itself.
   - **The steps that wait go into a later piece** *(user)*. The first piece can be approved and built meanwhile. The later one is planned and approved once the wait is over.
@@ -650,7 +650,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 - **A repository without a test command** gets a plan with a list of what to check by hand in place of the test plan.
 - **In web chat, a trip ends only when a person chooses, something runs, or fresh eyes are needed** *(user)*.
 
-**Needs.** Piece 1. The before runs, which may change any line here. The caller search (built). A first version of the approval card: the plan, its findings and any questions, answered whole or sent back with a note.
+**Needs.** Piece 1. The before runs, which may change any line here. The text search (built). A first version of the approval card: the plan, its findings and any questions, answered whole or sent back with a note.
 
 **Guessed**
 - That the small call can sort messages well enough. Nobody has tested one on this.
@@ -716,7 +716,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 - **A seam found while working or reviewing is a logged issue** for the person to decide on, never an addition to the plan. The logged issues are shown together at landing. They are a list at the end of the plan file, and no step works from it *(user)*. Each one has the same short form, so that a later feature can collect them *(Claude)*: putting them to work, by showing them later or sending them into a roadmap or a planning session, is on the roadmap and not in A2.8.
 - **Landing shows the diff, the findings and the logged issues,** then closes the plan. It is then that the plan counts as landed for a plan that waits for it. Until this piece is built, the person marks such a line done. "No" offers the bridge's Undo for the plan's changes. The person commits by hand until Git is in core *(user)*.
 - **The card also holds** the two-round choice and protected files with their diffs. Protected files, another repository and the final commit are always the person's *(user)*.
-- **A plan's review covers the plan's changes and nothing else.** With no recorded transactions it is refused and the turn's files are offered. Today `bridge.turn_diff` falls back to the latest transaction from any session. A file that differs from its last transaction is flagged. Every step's reads and the caller search are mounted read-only.
+- **A plan's review covers the plan's changes and nothing else.** With no recorded transactions it is refused and the turn's files are offered. Today `bridge.turn_diff` falls back to the latest transaction from any session. A file that differs from its last transaction is flagged. Every step's reads and the text search are mounted read-only.
 - **`/audit` is one core routine** (the plan's changes, or the turn's files; `dirty` is refused until Git is in core). `routines/diff_audit.md` in the git extension and core's `map_reduce_audit.md` go; `git.compile_diffs` and `git.list_dirty_diff_buckets` stay for `close_session.md`. `docs/03_extension_inventory_topology.md` and the ADR index follow.
 - **Close notes are kept as the run goes:** decisions, plan changes, docs to refresh, known gaps, each with where it came from and why it waits, so they can grow into deferral records (the greenfield plan, after S6.T3) and feed the in-house close (P21).
 - **A finished plan offers** Review, Explain and What's next.

@@ -274,7 +274,7 @@ def test_functions_go_in_smallest_first_and_are_never_cut(shop):
         "sizes.py": "\n\n".join([body("huge", 90), body("wide", 60), body("large", 45), body("medium", 30), body("small", 1)]),
         "flood.yaml": "flood_word: 1\n" * 3000,
     })
-    with patch("insetu.core.gather.caller_search._resolve_default_token_budget", return_value=100000):  # insetu's own model, not the web chat's
+    with patch("insetu.core.gather.text_search._resolve_default_token_budget", return_value=100000):  # insetu's own model, not the web chat's
         _, text = pack(search("needle_word"), pinned_repos=["alpha"])
         lines = hits(pack(search("flood_word"), pinned_repos=["alpha"])[1])["vfs://alpha/flood.yaml"]
     assert 500 < len(lines) < 1500, "the lines keep to 10,000 tokens"
@@ -293,9 +293,9 @@ def test_a_search_covers_the_pinned_repositories_or_all_of_them(shop, pinned, fa
 
 
 def test_a_pasted_search_leaves_out_the_code_index_and_the_capability_does_not(shop):
-    """gather.caller_search itself keeps the index and its answer's shape."""
+    """gather.text_search itself keeps the index and its answer's shape."""
     assert "INDEX_LINE" not in pack(search("shared_key"))[1]
-    res = gather_bp.get_context("default").call("gather.caller_search", terms=["shared_key"], repos=["alpha"])
+    res = gather_bp.get_context("default").call("gather.text_search", terms=["shared_key"], repos=["alpha"])
     assert set(res) == {"status", "token_budget", "repos", "results"}
     assert set(res["results"][0]) == {"term", "total_count", "returned_count", "remaining_count", "offset", "truncated", "hits"}
     assert {tuple(sorted(h)) for h in res["results"][0]["hits"]} == {("line", "path", "text", "vendored")}

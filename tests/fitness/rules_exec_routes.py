@@ -87,7 +87,7 @@ EXEC_ROUTE_REVIEWED: Dict[str, str] = {
     "insetu/core/cartographer/cartographer.py::verify_symbols": "Read only: looks symbols up in the repository.",
     "insetu/core/fs/engine_fs.py::git_diff": "Read only: git diff.",
     "insetu/core/gather/engine_gather.py::context/assemble": _GIT_INIT_20 + " Through the topology clamp.",
-    "insetu/core/gather/caller_search.py::caller_search": _GIT_INIT_20 + " Through the topology file list it searches.",
+    "insetu/core/gather/text_search.py::text_search": _GIT_INIT_20 + " Through the topology file list it searches.",
     "insetu/core/gather/engine_gather.py::context/query": _GIT_INIT_20 + " Through the code index filename tree.",
     "insetu/core/mcp/engine_mcp.py::/api/<workspace_id>/mcp": _GIT_INIT_20 + " The MCP endpoint itself, a plain Flask route: every call runs as origin mcp and reaches only machine-callable capabilities and MCP-exposed routines, each labelled on its own (test_machine_authority.py).",
     "insetu/core/prompts/engine_prompts.py::resolve": _GIT_INIT_20 + " Resolves {{ sys.* }} landmarks; the caller picks the prompt, not the command.",
