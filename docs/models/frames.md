@@ -25,7 +25,7 @@ A frame is a way of standing towards the work. Every step works in a frame, and 
 
 ## 2. The frames come in pairs
 
-Every frame is one side of a pair. Both sides share a kind of thinking; they differ on one switch: whether the goal or standard is **open** (the frame works on it) or **fixed** (the frame works within it).
+Every frame is one side of a pair. Both sides share a kind of thinking; they differ on one switch: whether the goal or standard is **open** (the frame works on it) or **fixed** (the frame works within it). The one exception is ping / acknowledge, whose switch is the connection itself: in question, or taken as holding.
 
 | Open: works on the goal or standard | Fixed: works within it |
 |---|---|
@@ -37,11 +37,12 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 | experiment: tries, outcome unknown | edit: makes a known change (commit is the concept that settled it) |
 | reframe: reshapes the request | plan: orders work for a fixed request *(tentative)* |
 | reflect: mirrors the user's thinking | improve: sharpens or operationalizes the user's thinking, keeping its meaning *(name open)* |
-| the phatic pair, open: checks for or probes the connection *(name open)* | the phatic pair, fixed: confirms the connection, with little meaning beyond that *(name open)* |
+| ping: checks for or probes the connection ("you there?") | acknowledge: confirms the connection, with little meaning beyond that ("got it") |
 
 - Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism under every frame, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
 - The frame that reshapes the request is named **reframe**, so it doesn't clash with "frame" itself.
 - Verify is a method of check, not a frame of its own.
+- A ping always gets an answer; an acknowledgement can end the exchange.
 - **The nine pairs are nine kinds, each open or fixed.** A step or a message carries its kind (the pair) and its side.
 - Each frame still has its three orientations. Drafting them frame by frame is open; the switch shows mostly in the orientation to the object (the goal or standard itself, or work inside it) and to knowledge.
 
@@ -108,7 +109,7 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 ## 8. Open
 
 - Orientations for each of the eighteen frames.
-- Reframe and plan as a pair; the name improve; names for the phatic pair.
+- Reframe and plan as a pair; the name improve.
 - Whether tolerance can differ by grain level within one step.
 - Whether the moving cut picks the side for every pair, not only review and propose.
 - **Gaps as vectors:** a gap between a model and the code means different things depending on which side leads and whether it is closing. If the model is the north star the code reaches towards, a gap is work not yet done and says nothing against the model; if the model describes the code and the code has moved on, the gap means the model is stale. Trend matters too: closing, widening or static. How inSetu knows which side leads is open (a model declaring its stance, perhaps per section; a plan naming the model as its basis; the trend itself).
