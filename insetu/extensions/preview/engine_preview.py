@@ -130,6 +130,7 @@ _REGISTRY_LOCK = threading.Lock()
 LOOPBACK_HOST = "127.0.0.1"
 LAN_HOST = "0.0.0.0"
 ALLOWED_BIND_HOSTS = (LOOPBACK_HOST, LAN_HOST)
+AUTO_PORTS = range(5100, 5200)  # tried in order on a first start; with none free, the system picks one
 ALLOWED_SERVER_MODES = tuple(
     opt["value"] for field in PREVIEW_SETTINGS_SCHEMA if field["id"] == "server_mode" for opt in field["options"]
 )
@@ -252,10 +253,8 @@ def _allocate_free_port(ctx, target_repo: str, bind_host: str = LOOPBACK_HOST) -
             if (ws_id, r_dir) != (ctx.workspace_id, target_repo) and entry.get("port"):
                 reserved_ports.add(int(entry["port"]))
 
-    for candidate in range(5100, 5200):
-        if candidate in reserved_ports:
-            continue
-        if not _is_port_listening(candidate) and _can_bind_port(candidate, bind_host):
+    for candidate in AUTO_PORTS:
+        if candidate not in reserved_ports and not _is_port_listening(candidate) and _can_bind_port(candidate, bind_host):
             return candidate
 
     return _allocate_ephemeral_port(bind_host)

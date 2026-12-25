@@ -417,7 +417,8 @@ class TestTurnSettlement(unittest.TestCase):
         }
         self._seed_session(agent_ctx, sid, active_plan_path=plan_uri, active_plan_json=json.dumps(init_plan))
 
-        with patch.object(agent_ctx.vfs, "save", side_effect=OSError("simulated disk error")):
+        person = {"workspace_id": "default", "origin": "cli"}  # a person ticks the plan's steps
+        with execution_frame(**person), patch.object(agent_ctx.vfs, "save", side_effect=OSError("simulated disk error")):
             settle_plan_task_action(
                 agent_ctx,
                 session_id=sid,
@@ -433,13 +434,8 @@ class TestTurnSettlement(unittest.TestCase):
         self.assertEqual(saved_plan["active_task_id"], "T2")
 
         # Next settlement reconciles/re-applies the tick for completed tasks onto disk
-        settle_plan_task_action(
-            agent_ctx,
-            session_id=sid,
-            action="complete_and_advance",
-            task_id="T2",
-            transaction_id="tx_t2",
-        )
+        with execution_frame(**person):
+            settle_plan_task_action(agent_ctx, session_id=sid, action="complete_and_advance", task_id="T2", transaction_id="tx_t2")
         sync_vfs_barrier("default")
         disk_md = agent_ctx.vfs.read(plan_uri)
         self.assertIn("- [x] [T1] First step (tx_t1)", disk_md)
@@ -797,7 +793,8 @@ class TestTurnSettlement(unittest.TestCase):
 
         # Concurrent mid-turn mutations: budget ratchet + promote_to_file
         settle_budget_ratchet(agent_ctx, sid, {"budget_limit_usd": 5.0, "budget_step_usd": 2.0, "prompt_tokens": 100})
-        prom = settle_plan_task_action(agent_ctx, session_id=sid, action="promote_to_file", repo="alpha")
+        with execution_frame(workspace_id="default", origin="cli"):  # a person promotes the plan
+            prom = settle_plan_task_action(agent_ctx, session_id=sid, action="promote_to_file", repo="alpha")
         self.assertEqual(prom["status"], "success")
         promoted_uri = prom["plan_filepath"]
 

@@ -75,6 +75,9 @@ Built and released ahead of Sprint 1, for insetu's background test runner, whose
 - [ ] Package skeleton, the plugin, settings, tiers, timeouts, the report. **Gemini** builds from this brief; **Claude** reviews.
 - [ ] The fitness engine; port akasa's rules (`KERNEL_RING_DAG_MANDATE`, `KERNEL_TRANSPORT_ISOLATION`, `STRICT_TOP_LEVEL_IMPORTS_MANDATE`, `FORWARDED_HEADER_MEMBRANE`, `CREDENTIALS_STDLIB_ONLY` and the rest) with their examples. Expand `SINGLE_TEST_RUNNER_MANDATE` (variables, f-strings, subprocess, JS template literals) and `PYTEST_DISCOVERY_MANDATE` (methods, `argvalues=`, subfolders, indirect `TestCase` bases).
 - [ ] akasa's `conftest.py` with an autouse `reset_state()` fixture.
+- [ ] **`paths` always gives the declared order** (decided 2026-12-25), also when a folder is on `sys.path` already, and applies before the first `conftest.py` loads. In 0.1.0 a folder already there stays where it is and the others go in front of it: with inSetu on the path, `../akasa` hid inSetu's `tests` package. insetu's runner puts both in order itself until then.
+- [ ] **Full runs in parallel** (decided 2026-12-25): from insetu's `tests/run_unit_tests.py`, the check that a run is a full one, one worker per core, and one process where `pytest-xdist` isn't installed.
+- [ ] **One runner for every repository** (decided 2026-12-25). Each keeps `tests/run_unit_tests.py` as the command a person types, and it only calls the kit's. insetu's fixtures for its own parts (topology's wait, preview ports, the write gate, file events) stay in insetu.
 - [ ] akasa's existing `TestCase` files move to pytest functions, fixtures and `parametrize` (the user's decision, 2026-12-04: one test pattern in every repository on kiemma; until then a file converts when it is substantially rewritten).
 - Done when: akasa's full suite passes under pytest with the kit, the test count matches the old runner, every fitness rule has passing examples, and the report is written.
 

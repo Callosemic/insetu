@@ -76,6 +76,7 @@ test = [
     "kiemma==0.1.0",
     "pytest>=7.0",
     "pytest-timeout>=2.0",
+    "pytest-xdist>=3.6",      # tests/run_unit_tests.py: a full run spreads over the cores
 ]
 # Full suite target: `pip install insetu[all]`
 all = [

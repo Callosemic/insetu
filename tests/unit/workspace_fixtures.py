@@ -1,9 +1,11 @@
 """Shared workspace, LLM profile, and chat session builders for unit tests."""
 
+import contextlib
 import json
 import os
 import time
 from typing import Any, Dict, List, Optional
+from unittest.mock import patch
 
 import akasa.utils as akasa_utils
 from akasa.db import apply_declarative_schema, provision_workspace_schemas
@@ -15,6 +17,7 @@ from insetu.core.cartographer.cartographer import CARTOGRAPHER_SCHEMA
 from insetu.core.gather.engine_gather import VFS_INDEX_SCHEMA
 from insetu.core.llm.engine_llm import LLM_SCHEMA, llm_bp
 from insetu.core.sdk import reset_kernel_state
+from insetu.core.topology import engine_topology
 from insetu.core.topology.engine_topology import TOPOLOGY_SCHEMA, mount_topology_volumes_dynamically
 
 
@@ -60,6 +63,21 @@ def build_test_workspace(tmp_path, target_repos: Optional[List[Dict[str, Any]]] 
         reset_kernel_state(cwd=orig_cwd, control_dir=orig_ctrl or ".insetu")
 
     return {"root": root_path, "repo": repo_dirs.get("alpha"), "repos": repo_dirs, "control": control_dir}, _teardown
+
+
+@contextlib.contextmanager
+def own_topology_events():
+    """Empties the file changes made inside it when it ends. Topology gathers changes for half a second before it starts
+    a job, so the last ones of a test would otherwise start it in the next test's workspace."""
+    queued, events = engine_topology._TOPOLOGY_RAM_QUEUE, []
+
+    def _put(item):
+        events.append(item[-1])
+        queued.put(item)
+    with patch.object(queued, "put_nowait", _put):
+        yield
+    for event in events:
+        event.clear()
 
 
 def seed_api_llm_profile_for_workspace(workspace_id: str = "default"):

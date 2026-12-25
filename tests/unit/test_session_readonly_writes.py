@@ -10,6 +10,9 @@ import json
 import unittest
 from unittest.mock import patch
 
+import pytest
+
+from akasa import vfs_guard
 from akasa.context import execution_frame
 from akasa.vfs import authorize_vfs_write, sync_vfs_barrier
 from insetu.core import session_writes
@@ -274,6 +277,13 @@ class TestSessionReadonlyWrites(unittest.TestCase):
         self.assertIn("needs a person", str(refused.exception))
         with execution_frame(workspace_id="default", origin="ui"):
             authorize_vfs_write(config)
+
+
+@pytest.mark.parametrize("take", ["once", "again"])
+def test_session_write_gate_is_in_place_for_every_test_whichever_ran_before(take):
+    assert vfs_guard._WRITE_AUTHORIZER is session_writes.authorize_session_write
+    session_writes.uninstall()  # left out on purpose: the next test has to find it in place
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,14 +6,17 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+
 import akasa
 import akasa.utils as akasa_utils
 from akasa.hooks import hooks
 from akasa.vfs import mount_volume
 from insetu.core.sdk import execution_frame
 from insetu.core.system.security_io import approve_command
+from insetu.extensions.preview import engine_preview
 from insetu.extensions.preview.engine_preview import (
     preview_bp,
+    _allocate_free_port,
     _detect_repo_mode,
     _get_repo_status_snapshot,
     start_repo_server,
@@ -103,7 +106,6 @@ class TestExtPreviewUnit(unittest.TestCase):
         (self.repo_path / "index.html").write_text("<!DOCTYPE html><title>InSetu Test</title>", encoding="utf-8")
         snapshot = start_repo_server(self.ctx, "demo_app", overrides={"bind_host": "127.0.0.1"})
         self.assertEqual(snapshot["status"], "running")
-        self.assertGreaterEqual(snapshot["port"], 5100)
         self.assertFalse(snapshot["auto_start"])
 
         persisted_port = self.ctx.settings.get("port", repo="demo_app")
@@ -172,9 +174,8 @@ def test_every_static_server_launch_runs_isolated():
     so a module a machine wrote into the repository can't shadow its standard library. Every launch of the script
     carries the flag, the fall-through at the end of _build_launch_command included."""
     import ast as _ast
-    import insetu.extensions.preview.engine_preview as _preview
 
-    tree = _ast.parse(Path(_preview.__file__).read_text(encoding="utf-8"))
+    tree = _ast.parse(Path(engine_preview.__file__).read_text(encoding="utf-8"))
     launches = [node for node in _ast.walk(tree) if isinstance(node, _ast.List)
                 and any(isinstance(el, _ast.Name) and el.id == "_STATIC_SERVER_SCRIPT" for el in node.elts)]
     assert len(launches) >= 2
@@ -182,3 +183,18 @@ def test_every_static_server_launch_runs_isolated():
         flags = [el.value for el in node.elts if isinstance(el, _ast.Constant)]
         assert "-I" in flags, f"line {node.lineno}: the static server launches without -I"
 
+
+
+def test_preview_first_start_takes_the_first_free_port_of_the_apps_range(agent_workspace, monkeypatch, app_auto_ports):
+    assert engine_preview.AUTO_PORTS == (), "The suite leaves the app's range alone."
+    monkeypatch.setattr(engine_preview, "AUTO_PORTS", app_auto_ports)
+    taken = set()
+    monkeypatch.setattr(engine_preview, "_is_port_listening", lambda port: port in taken)
+    monkeypatch.setattr(engine_preview, "_can_bind_port", lambda port, _host: port != 5101)
+    ctx = preview_bp.get_context("default")
+    assert _allocate_free_port(ctx, "alpha") == 5100
+    taken.update((5100, 5102))
+    assert _allocate_free_port(ctx, "alpha") == 5103
+    taken.update(range(5100, 5200))
+    monkeypatch.setattr(engine_preview, "_allocate_ephemeral_port", lambda _host: 40000)
+    assert _allocate_free_port(ctx, "alpha") == 40000, "With none free, the system picks one."

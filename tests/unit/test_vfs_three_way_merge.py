@@ -20,6 +20,7 @@ from insetu.core.utils_core import (
     compute_vfs_sha256 as _compute_sha256,
 )
 from insetu.core.topology.engine_topology import mount_topology_volumes_dynamically
+from tests.unit.person_entry import as_person
 
 
 class TestVfsThreeWayMerge(unittest.TestCase):
@@ -62,7 +63,7 @@ class TestVfsThreeWayMerge(unittest.TestCase):
 
         self.app = Flask(__name__)
         self.app.register_blueprint(fs_bp.bp)
-        self.client = self.app.test_client()
+        self.client = as_person(self.app).test_client()
 
     def tearDown(self):
         akasa.reset_state(cwd=self.orig_cwd, control_dir=self.orig_env_ctrl or ".insetu")

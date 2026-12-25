@@ -421,7 +421,8 @@ For any internet-reachable tunnel, also turn on the tunnel's own authentication 
 inSetu holds itself to the rules it enforces on extensions. From the repository root, with `akasa` and `sutram` cloned as siblings (see above):
 
 ```bash
-python tests/run_unit_tests.py      # unit suite (some tests run real JavaScript in Node when it is installed)
+pip install -e ".[test]"            # pytest and its plugins
+python tests/run_unit_tests.py      # unit suite, one worker per core (some tests run real JavaScript in Node when it is installed)
 python tests/fitness_functions.py   # AST fitness rules
 ```
 

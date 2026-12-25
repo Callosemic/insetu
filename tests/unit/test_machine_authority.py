@@ -4,6 +4,7 @@ Each app-level test boots insetu in a throwaway HOME and workspace in its own pr
 boot ever reaches the checkout (#58). Each test names, in its docstring, why it fails before the plan's Phase 1.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -23,10 +24,10 @@ LOADER_PATH = (UNIT_DIR / "js_loader.mjs").resolve()
 SECRET_FIELD_REVIEWED = {}
 
 
-def run_scenario(name, timeout=600):
+def run_scenario(name, timeout=600, env=None):
     proc = subprocess.run(
         [sys.executable, "-I", HARNESS.as_posix(), name],
-        capture_output=True, text=True, timeout=timeout, cwd=UNIT_DIR.as_posix(),
+        capture_output=True, text=True, timeout=timeout, cwd=UNIT_DIR.as_posix(), env={**os.environ, **(env or {})},
     )
     for line in proc.stdout.splitlines():
         if line.startswith("RESULT: "):
@@ -144,10 +145,9 @@ class TestMachineAuthority(unittest.TestCase):
 
     def test_scenarios_leave_no_temporary_directories(self):
         """Carbon: the harness exits with os._exit and leaves its HOME and workspace in /tmp every run."""
-        tmp = Path(tempfile.gettempdir())
-        before = set(tmp.glob("authority_*"))
-        run_scenario("fields")
-        self.assertEqual(set(tmp.glob("authority_*")) - before, set())
+        with tempfile.TemporaryDirectory() as tmp:  # its own: other runs put theirs in the machine's
+            run_scenario("fields", env={"TMPDIR": tmp})
+            self.assertEqual(list(Path(tmp).glob("authority_*")), [])
 
     def test_outside_edits_arrive_as_external(self):
         """Fails today: the watchdog emits outside edits with no origin, so reactions run as 'worker' and may

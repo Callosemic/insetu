@@ -3,14 +3,20 @@ import ast
 import contextlib
 import io
 import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
+from insetu.core.agent.schemas.diagnostics import parse_junit_xml
 from insetu.core.utils_core import execute_binary
 from tests.fitness.core import FitnessState
 from tests.fitness.rules_python import BackendFitnessVisitor
+from tests.run_unit_tests import _parallel_args
 
 INSETU_ROOT = Path(__file__).resolve().parent.parent.parent
 RUNNER = (INSETU_ROOT / "tests" / "run_unit_tests.py").as_posix()
@@ -142,6 +148,78 @@ class TestWrapperCliParityGuards(unittest.TestCase):
                 self.assertTrue((Path(tmp) / "out_eq.xml").is_file(), "--junitxml=out_eq.xml must write relative to caller cwd")
         finally:
             stray.unlink(missing_ok=True)
+
+
+class TestWrapperRunsTheFullSuiteInParallel(unittest.TestCase):
+    """A full run spreads over the cores with pytest-xdist; a chosen few run in one process, where workers cost more than they save."""
+
+    def _run_copy(self, *args):
+        """Runs the wrapper in a small repository of its own and returns (output, parsed JUnit report)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Beside an akasa with a tests folder of its own, as on a developer's machine. Both are in kiemma's paths.
+            root = Path(tmp).resolve() / "insetu"
+            (root.parent / "akasa" / "akasa").mkdir(parents=True)
+            for repo in (root, root.parent / "akasa"):
+                (repo / "tests" / "unit").mkdir(parents=True)
+                (repo / "tests" / "unit" / "__init__.py").touch()
+            (root / "tests" / "unit" / "helper.py").touch()
+            shutil.copy(RUNNER, root / "tests" / "run_unit_tests.py")
+            (root / "pyproject.toml").write_text(
+                '[tool.pytest.ini_options]\ntestpaths = ["tests/unit"]\n[tool.kiemma]\npaths = [".", "../akasa"]\n', encoding="utf-8")
+            for name in ("one", "two"):
+                (root / "tests" / "unit" / f"test_{name}.py").write_text(
+                    "import unittest\nimport pytest\nimport tests.unit.helper\n"
+                    "class TestGroup(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+                    "    def test_breaks(self):\n        self.fail('broken on purpose')\n"
+                    "@pytest.mark.parametrize('word', ['a b', 'c'])\ndef test_word(word):\n    pass\n",
+                    encoding="utf-8",
+                )
+            # Its own insetu.core.sdk, which its conftest reads: another insetu is installed or on the path as well.
+            (root / "insetu" / "core").mkdir(parents=True)
+            (root / "insetu" / "core" / "__init__.py").touch()
+            (root / "insetu" / "core" / "sdk.py").write_text("ONLY_IN_THIS_CHECKOUT = True\n", encoding="utf-8")
+            (root / "tests" / "unit" / "conftest.py").write_text("from insetu.core.sdk import ONLY_IN_THIS_CHECKOUT\n", encoding="utf-8")
+            res = execute_binary([sys.executable, (root / "tests" / "run_unit_tests.py").as_posix(), "--junitxml=r.xml", *args], cwd=root.as_posix(), timeout=30,
+                                 env={**os.environ, "PYTEST_ADDOPTS": "", "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"})
+            self.assertTrue((root / "r.xml").is_file(), res.stdout + res.stderr)
+            ok, report, err = parse_junit_xml((root / "r.xml").read_text(encoding="utf-8"), exit_code=res.returncode, repo_root=root)
+            self.assertTrue(ok, err)
+            return res.stdout + res.stderr, report
+
+    def test_wrapper_full_run_uses_workers_on_its_own_checkout_and_reports_the_same_test_ids(self):
+        spread, in_parallel = self._run_copy()
+        alone, one_process = self._run_copy("-n0")
+        self.assertIn("2 workers [8 items]" if find_spec("xdist") else "pytest-xdist isn't installed", spread)
+        self.assertNotIn("workers", alone)
+        self.assertEqual(in_parallel.failed_count, 2)
+        for field in ("status", "passed_count", "failed_count", "total_count"):
+            self.assertEqual(getattr(in_parallel, field), getattr(one_process, field), field)
+        self.assertEqual(sorted(in_parallel.passed_ids), sorted(one_process.passed_ids))
+        self.assertEqual(sorted(in_parallel.failed_ids), sorted(one_process.failed_ids))
+
+    def test_wrapper_adds_workers_only_to_a_full_run(self):
+        full = ([], ["--no-fitness"], ["--junitxml=r.xml"], ["--junitxml", "r.xml"], ["-q", "--tb", "short", "-rs", "--durations=20"], ["-xvv"], ["--timeout", "90"], ["--color", "yes"])
+        chosen = (["tests/unit/test_step_timer.py"], ["-k", "TestStepTimer"], ["-kTestStepTimer"], ["-m", "slow"], ["--lf"], ["--ignore=tests/unit/test_step_timer.py"])
+        own_way = (["-n0"], ["-qn0"], ["-n", "2"], ["--numprocesses=2"], ["--pdb"], ["-s"], ["-xs"], ["-p", "no:xdist"])
+        with patch("tests.run_unit_tests.find_spec"), patch.dict(os.environ, {"PYTEST_ADDOPTS": ""}):
+            for args in full:
+                with self.subTest(args=args):
+                    self.assertEqual(_parallel_args(args)[:len(args)], args)
+                    self.assertIn("-n", _parallel_args(args)[len(args):])
+            for args in chosen + own_way:
+                with self.subTest(args=args):
+                    self.assertEqual(_parallel_args(args), args)
+            os.environ["PYTEST_ADDOPTS"] = "-p no:xdist"
+            self.assertEqual(_parallel_args([]), [])
+
+    def test_wrapper_without_xdist_runs_in_one_process_and_says_how_to_get_it(self):
+        said = io.StringIO()
+        with patch("tests.run_unit_tests.find_spec", return_value=None), contextlib.redirect_stderr(said), \
+                patch.dict(os.environ, {"PYTEST_ADDOPTS": ""}):
+            self.assertEqual(_parallel_args(["-q", "-n0"]), ["-q"])
+            self.assertEqual(said.getvalue(), "")
+            self.assertEqual(_parallel_args(["--no-fitness"]), ["--no-fitness"])
+        self.assertIn("pytest-xdist", said.getvalue())
 
 
 class TestFitnessPytestItem(unittest.TestCase):

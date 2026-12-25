@@ -15,6 +15,7 @@ from akasa.db import apply_declarative_schema
 from akasa.utils import load_config
 from akasa.workers import _init_worker_schema
 import insetu.core.protected_changes as protected_changes
+from insetu.core import session_writes
 from insetu.core.bridge import bridge_check
 from insetu.core.bridge.bridge_vfs import PROTECTED_CONFIRMATION_FLAG, execute_bridge_sync
 from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
@@ -161,7 +162,9 @@ class TestProposals(_ProtectedCase):
         self.assertFalse(shadow.exists())
 
     def test_moves_and_insetus_own_records_are_refused(self):
-        with execution_frame(origin="mcp"):
+        # An agent inside its session, which may write other workspace files: only the protection refuses these.
+        session_writes.register_session_readonly("default", "ses_agent", [])
+        with execution_frame(workspace_id="default", origin="agent", baggage={session_writes.WRITE_SESSION_KEY: "ses_agent"}):
             _body, status = execute_vfs_move("default", CLI_URI, "vfs://insetu/insetu/cli_old.py")
             self.assertEqual(status, 403)
             for target in (

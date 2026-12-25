@@ -51,6 +51,7 @@ from insetu.core.utils_core import (
 
 _TARGET_REPOS_KEY = "target_repos"
 _CONFLICT_ARTIFACT_RE = re.compile(r'\.conflict(?:ed)?_\d+(?:\.[^./]+)?$')
+SETTLE_SECONDS = 2.0  # Absolute settlement barrier: outlasts watchdog bursts (e.g. git checkout) before the buffer is read
 
 
 def is_conflict_artifact_path(path_or_uri: str) -> bool:
@@ -1037,9 +1038,8 @@ def _background_resolve_topology(ctx, job_id: Optional[str] = None):
     ledger, and emits `topology_resolved` to awaken downstream compilers.
     """
     if os.environ.get("INSETU_DEBUG") == "1":
-        print(f"🌍 [TOPOLOGY TELEMETRY] Worker starting. Sleeping for 2s debounce...")
-    # Absolute Settlement Barrier: 2.0 second debounce to outlast watchdog bursts (e.g. git checkout)
-    time.sleep(2.0)
+        print(f"🌍 [TOPOLOGY TELEMETRY] Worker starting. Sleeping for {SETTLE_SECONDS}s debounce...")
+    time.sleep(SETTLE_SECONDS)
 
     total_resolved = 0
     while True:

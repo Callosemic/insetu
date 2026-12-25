@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -33,6 +34,7 @@ from insetu.core.topology.engine_topology import (
     resolve_topology_buffer,
     topology_bp,
 )
+from tests.unit.workspace_fixtures import own_topology_events
 
 
 class _WorkspaceCase(unittest.TestCase):
@@ -329,6 +331,35 @@ class TestManifestCachesSeeCommittedState(_WorkspaceCase):
             resolve_topology_buffer("default")
         files = hook_request_vfs_manifest(workspace_id="default").get("alpha::main", {}).get("files", [])
         self.assertIn("vfs://alpha/pkg/late.py", files)
+
+
+def _settle_order(monkeypatch):
+    """Runs the resolve worker with its sleep and its first read of the buffer recorded, in the order they happen."""
+    order, worker = [], threading.get_ident()  # other threads of the app sleep too
+    monkeypatch.setattr(_engine_topology.time, "sleep", lambda seconds: order.append(seconds) if threading.get_ident() == worker else None)
+    monkeypatch.setattr(_engine_topology, "resolve_topology_buffer", lambda *_args, **_kwargs: order.append("read") or [])
+    _engine_topology._background_resolve_topology("default")
+    return order
+
+
+def test_topology_worker_in_the_app_waits_two_seconds_before_reading_the_changes(agent_workspace, monkeypatch, app_settle_seconds):
+    monkeypatch.setattr(_engine_topology, "SETTLE_SECONDS", app_settle_seconds)
+    assert _settle_order(monkeypatch) == [2.0, "read"]
+
+
+def test_topology_changes_left_by_a_test_start_no_job_in_the_next(agent_workspace, monkeypatch):
+    resolved, done = [], threading.Event()
+    monkeypatch.setattr(_engine_topology, "_resolve_folded_events",
+                        lambda _ws, _origin, events: (resolved.extend(e["filepath"] for e in events), done.set()))
+    with own_topology_events():
+        _engine_topology.buffer_topology_events([{"filepath": "vfs://alpha/left.py"}], workspace_id="default")
+    _engine_topology.buffer_topology_events([{"filepath": "vfs://alpha/next.py"}], workspace_id="default")
+    assert done.wait(10)
+    assert "vfs://alpha/next.py" in resolved and "vfs://alpha/left.py" not in resolved
+
+
+def test_topology_worker_under_the_suite_does_not_wait(agent_workspace, monkeypatch):
+    assert _settle_order(monkeypatch) == [0, "read"]
 
 
 if __name__ == "__main__":

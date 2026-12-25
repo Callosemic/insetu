@@ -13,7 +13,7 @@ Paths below are in this repository unless they name akasa. `CODE_INDEX.md` maps 
 ## Before you start
 
 ```bash
-pip install -e ".[all]"          # with akasa and sutram checked out beside this repository
+pip install -e ".[all,test]"     # with akasa and sutram checked out beside this repository
 python3 tests/run_unit_tests.py  # unit suites
 python3 tests/fitness_functions.py  # architecture rules (AST and regex checks)
 ```

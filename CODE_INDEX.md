@@ -2049,6 +2049,8 @@ insetu/
         │   ├── def bridge_cache(name) # A bridge cache by its registered name ('bridge_file_eval' is tier 1, 'bridge_patch_eval' tier 2).
         │   └── class BridgeCase(unittest.TestCase) # Repositories 'alpha' and 'beta' mounted under a temporary workspace; files written with `put`.
         ├── conftest.py             # Pytest fixtures exposed from tests.unit.workspace_fixtures.
+        │   ├── def app_settle_seconds() # Takes away topology's wait after a file change for the whole run; yields the app's own value.
+        │   ├── def app_auto_ports() # Lets the system pick each preview server's port, since the app's range is one for the whole machine and two workers would race for it; yield...
         │   ├── def agent_workspace(tmp_path) # Isolated single-repo ('alpha') workspace running under human 'cli' origin.
         │   ├── def seed_api_llm_profile() # Returns a callable that seeds the API-backed multi-tier LLM profile.
         │   └── def shop(tmp_path)  # Two small repositories for pasted blocks to ask about; see pasted_blocks.py.
@@ -2247,7 +2249,8 @@ insetu/
         │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.
         ├── test_ext_preview_unit.py # Unittest suite for passive framework detection and preview server lifecycle.
         │   ├── class TestExtPreviewUnit(unittest.TestCase) # Tests passive framework detection and the lifecycle of the extension preview server.
-        │   └── def test_every_static_server_launch_runs_isolated() # #145 (Fable, check 2; Gemini's session close found the second launch): the static server runs with python -I, so a module a machine wrote in...
+        │   ├── def test_every_static_server_launch_runs_isolated() # #145 (Fable, check 2; Gemini's session close found the second launch): the static server runs with python -I, so a module a machine wrote in...
+        │   └── def test_preview_first_start_takes_the_first_free_port_of_the_apps_range(agent_workspace, monkeypatch, app_auto_ports)
         ├── test_fallback_bridge.py # Unit tests for the Lifeboat recovery bridge block parser, genesis patches, and recovery endpoints.
         │   └── class TestFallbackBridge(unittest.TestCase) # Tests the recovery bridge block parser, genesis patches, and lifeboat-specific endpoints.
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
@@ -2309,7 +2312,7 @@ insetu/
         ├── test_llm_pool_precedence.py # Tests LLM routing precedence: saved pool, then explicit legacy settings, then the default pool.
         │   └── class TestLlmPoolPrecedence(unittest.TestCase) # Routing precedence: saved pool/profiles, then explicitly saved legacy settings, then the schema's default pool.
         ├── test_machine_authority.py # What machines may do, against the real app: no route returns a secret, MCP exposure and the routine ban agree, hidden capabilities aren't ca...
-        │   ├── def run_scenario(name, timeout) # Executes a named authority scenario in a subprocess and parses the returned JSON result.
+        │   ├── def run_scenario(name, timeout, env)
         │   ├── class TestMachineAuthority(unittest.TestCase) # Tests security boundaries, MCP exposure, origin constraints, and repository access protections for machines.
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
@@ -2452,6 +2455,7 @@ insetu/
         │   └── class TestPublishExtension(unittest.TestCase) # Tests document publishing, ephemeral artifact resolution, and wordcount macro stripping.
         ├── test_pytest_adoption.py # Row 1.8 wrapper-parity guards, Row 1.9 fitness pytest item, and Row 1.10 KIEMMA_IMPORT_ISOLATION.
         │   ├── class TestWrapperCliParityGuards(unittest.TestCase) # Row 1.8: verifies pytest wrapper CLI flags (--lf/--failed/--last-failed, -q, -k, positional, --no-fitness, unit-only).
+        │   ├── class TestWrapperRunsTheFullSuiteInParallel(unittest.TestCase) # A full run spreads over the cores with pytest-xdist; a chosen few run in one process, where workers cost more than they save.
         │   ├── class TestFitnessPytestItem(unittest.TestCase) # Row 1.9: insetu's fitness suite runs as one pytest item scoped to pytest's rootdir and reports RULE-ID path:line message.
         │   └── class TestKiemmaImportIsolation(unittest.TestCase) # Row 1.10: production code in insetu must never import kiemma (any import form).
         ├── test_python_version_floor_rule.py # Checks the Python version floor rule: the f-string forms only Python 3.12 accepts, newer-only statements and standard-library names, guarded...
@@ -2536,7 +2540,8 @@ insetu/
         │   ├── class TestASubmitThatFails(_TurnCase) # The owner's pick (12-21): a prompt whose submit fails never ran, so it ends nothing the session holds: a paused turn's held files stay held...
         │   └── class TestTheLateTurnEndRace(_TurnCase) # Bridge-cut find bc-r3r-O-01 (round 4): a turn's end decided "mine" under the lock but released the lease outside it, so a step registered in...
         ├── test_session_readonly_writes.py # Round 3: read-only is the session's, every machine write checks it where it writes, and MCP is read-only.
-        │   └── class TestSessionReadonlyWrites(unittest.TestCase) # Tests read-only constraints for machine writes, session registration, and MCP/routine-based write refusals.
+        │   ├── class TestSessionReadonlyWrites(unittest.TestCase) # Tests read-only constraints for machine writes, session registration, and MCP/routine-based write refusals.
+        │   └── def test_session_write_gate_is_in_place_for_every_test_whichever_ran_before(take)
         ├── test_session_rule_identities.py # Phase 4: the session rule on identities in the write-rules order.
         │   ├── class TestReadOnlyComesFirst(_SessionCase) # Ensures that read-only session restrictions take precedence over file write attempts for specific targets.
         │   └── class TestNoSession(_SessionCase) # Confirms that operations without an active session are refused unless they fall into exempt categories.
@@ -2804,7 +2809,7 @@ insetu/
         │   ├── def test_handoff_21_runs_with_tied_timestamp_sent_once_each(testing_workspace) # #4 (Condition 2): 21 finished runs where 20th and 21st share finished_at are sent exactly once across two handoffs.
         │   ├── def test_requested_run_preserves_session_coalesce_pin_and_validation(testing_workspace, testing_client) # #1, #6, #7, #8, #10, #11, #12: session preservation, session-scoped coalescing, strict pin, empty/missing artifact, repos/empty patch, valid...
         │   └── def test_request_atomic_group_rollback_on_second_repo_failure(testing_workspace_two_repos) # #9 (Condition 4): if inserting the 2nd repo in a grouped testing.request fails, the 1st row and scratch dir are rolled back.
-        ├── test_text_search.py     # The search finds exact text, not calls, so it is called that.
+        ├── test_text_search.py     # Tests for gather.text_search, the deterministic, read-only search for exact text.
         │   ├── def test_text_search_separators_repos_and_vendored_ordering(tmp_path) # Guard: separator normalization, repo scoping, non-vendored-before-vendored ordering, 0-hit term, and read-only safety.
         │   ├── def test_text_search_token_budget_trimming_and_offset_paging(agent_workspace) # Guard: over-budget calls trim largest terms while keeping small terms whole, and offset paging returns the rest.
         │   ├── def test_text_search_default_budget_uses_catalog_and_200k_fallback(agent_workspace, seed_api_llm_profile) # Guard (I-23 / I-20): default token_budget uses 5% of context_length returned by llm.resolve_target (backed by model_catalog.json), falling b...
@@ -2822,7 +2827,10 @@ insetu/
         │   └── def test_text_search_does_not_act_as_secret_oracle(agent_workspace) # Item 4: A line counts only if it still matches after secret scrubbing so searching for a secret confirms nothing.
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
-        │   └── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
+        │   ├── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
+        │   ├── def test_topology_worker_in_the_app_waits_two_seconds_before_reading_the_changes(agent_workspace, monkeypatch, app_settle_seconds)
+        │   ├── def test_topology_changes_left_by_a_test_start_no_job_in_the_next(agent_workspace, monkeypatch)
+        │   └── def test_topology_worker_under_the_suite_does_not_wait(agent_workspace, monkeypatch)
         ├── test_turn_settlement.py # Unit and fitness tests for Sprint A2.9 atomic turn settlement, single SQL writer per session table, concurrent seq allocation, cross-DB comm...
         │   └── class TestTurnSettlement(unittest.TestCase) # Verifies atomic turn settlement, concurrent sequence allocation, cross-DB recovery, and session state integrity.
         ├── test_upkeep_stale.py    # A held upkeep write leaves a stale record, is never reported done while stale, and is redone once the hold is released or its lease lapses;...
@@ -2850,6 +2858,7 @@ insetu/
         │   └── def vfs_resolution_on_failure(uri, expected_path, workspace_id, expected_text) # Run the block; if it fails, re-raise as an AssertionError carrying the resolution before and at failure.
         └── workspace_fixtures.py   # Single shared workspace builder, LLM profile seeder, and chat session seeder for agent, gather, and settlement unit tests.
             ├── def build_test_workspace(tmp_path, target_repos) # Creates an isolated workspace with the given target_repos and returns (workspace_dict, teardown_fn).
+            ├── def own_topology_events() # Empties the file changes made inside it when it ends.
             ├── def seed_api_llm_profile_for_workspace(workspace_id) # Configures an API-backed compute pool with distinct models per canonical tier.
             └── def seed_chat_session(agent_ctx, sid, **extra) # Inserts a chat_sessions row for settlement tests and commits.
 ```
