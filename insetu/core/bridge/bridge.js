@@ -1,7 +1,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore } from '/static/extensions/bridge/bridge_store.js';
+import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore, isRepairable, needsNewText, touchedFiles } from '/static/extensions/bridge/bridge_store.js';
 import { InSetuBridgeDiffProjection, InSetuBridgeEditProjection } from '/static/extensions/bridge/bridge_projections.js';
 import { InSetuExtBridgeHistory } from '/static/extensions/bridge/bridge_history.js';
 
@@ -559,7 +559,7 @@ export class InSetuExtBridge extends InSetuElement {
         const batchHasAnyErrors = safePatches.some(p => p.status !== 'resolved' && p.status !== 'auto_skipped');
         const unresolvedCount = safePatches.filter(p => p.status !== 'resolved' && p.status !== 'auto_skipped').length;
         const snapableCount = safePatches.filter(p => p.available_actions?.includes('heal_anchor') && p.actual_anchor).length;
-        const aiRepairableCount = safePatches.filter(p => (p.status === 'needs_confirmation' || p.status === 'failed' || p.status === 'syntax_error') && !p.gate).length;
+        const aiRepairableCount = safePatches.filter(p => isRepairable(p) && !p.gate).length;
         const cleanFileCount = fileEntries.filter(([, list]) => list.some(p => p.status === 'resolved') && list.every(p => p.status === 'resolved' || p.status === 'auto_skipped')).length;
         const cellsById = new Map((this.cells || []).map(c => [c.id, c]));
 
@@ -597,7 +597,7 @@ export class InSetuExtBridge extends InSetuElement {
                                         label="AI Repair All Failed (${aiRepairableCount})">
                                     </sutram-btn>
                                 ` : ''}
-                                <sutram-btn ?compact=${true} data-action="copy-repair-prompt" icon="clipboard" intent="primary" label="Copy Repair Prompt"></sutram-btn>
+                                <sutram-btn ?compact=${true} ?disabled=${!safePatches.some(needsNewText)} data-action="copy-repair-prompt" icon="clipboard" intent="primary" label="Copy Repair Prompt"></sutram-btn>
                                 <sutram-btn ?compact=${true} data-action="skip-all-failed" icon="skip-forward" intent="neutral" label="Skip All Failed (${unresolvedCount})"></sutram-btn>
                                 ${cleanFileCount > 0 ? html`
                                     <sutram-btn ?compact=${true} data-action="commit-clean-files" icon="zap" intent="success" label="Apply ${cleanFileCount} Clean File${cleanFileCount !== 1 ? 's' : ''} Now"></sutram-btn>
@@ -647,7 +647,7 @@ export class InSetuExtBridge extends InSetuElement {
                                         .entityData=${{ id: file, filepath: file, titleText: file, isFS: true, suppress: ['file-browse'] }}>
                                         ${failedInFile > 0 ? html`
                                             <sutram-stack direction="row" align="center" gap="xs" ?wrap=${true}>
-                                                <sutram-btn ?compact=${true} data-action="copy-repair-prompt" data-file="${file}" icon="clipboard" intent="primary" label="Copy Repair Prompt"></sutram-btn>
+                                                <sutram-btn ?compact=${true} ?disabled=${!filePatches.some(needsNewText)} data-action="copy-repair-prompt" data-file="${file}" icon="clipboard" intent="primary" label="Copy Repair Prompt"></sutram-btn>
                                                 <sutram-btn ?compact=${true} data-action="deselect-all-file-patches" data-old="${filePatches[0]?.original_file || file}" data-resolved="${file}" icon="skip-forward" intent="neutral" label="Skip File"></sutram-btn>
                                             </sutram-stack>
                                         ` : ''}
@@ -753,7 +753,7 @@ export class InSetuExtBridge extends InSetuElement {
                                                         ${p.available_actions?.includes('heal_anchor') ? html`
                                                             <sutram-btn ?compact=${true} data-action="heal-anchor" data-old="${p.original_file}" data-cell-id="${p.cell_id || ''}" data-anchor="${p.actual_anchor}" intent="success" icon="check" label="Snap Anchor to Disk"></sutram-btn>
                                                         ` : ''}
-                                                        ${(p.status === 'needs_confirmation' || p.status === 'failed' || p.status === 'syntax_error') && !p.gate ? html`
+                                                        ${isRepairable(p) && !p.gate ? html`
                                                             <sutram-btn
                                                                 ?compact=${true}
                                                                 ?disabled=${!this.fastTierStatus?.canAutoHeal}
@@ -1001,7 +1001,7 @@ export class InSetuExtBridge extends InSetuElement {
                             <sutram-async-btn icon="zap" label="Apply Patches" data-testid="bridge-apply" intent="success" ?grow=${true} .onClick=${this._getSyncAction(false)}></sutram-async-btn>
                         ` : html`
                             <sutram-btn intent="neutral" icon="arrow-left" label="Back to Staging" ?grow=${true} @click=${() => { BridgeStore.setState({ viewMode: 'input' }); }}></sutram-btn>
-                            ${this.telemetry?.can_commit && this.telemetry?.mode === 'live' ? html`<sutram-async-btn icon="flask-conical" label="Run tests" data-testid="bridge-run-tests" intent="primary" ?grow=${true} .onClick=${() => window.inSetu?.stores?.Testing?.getState()?.startPostApplyRunFromBridge((this.telemetry?.patches || []).map(p => p.resolved_file || p.original_file).filter(Boolean))}></sutram-async-btn>` : ''}
+                            ${this.telemetry?.can_commit && this.telemetry?.mode === 'live' ? html`<sutram-async-btn icon="flask-conical" label="Run tests" data-testid="bridge-run-tests" intent="primary" ?grow=${true} .onClick=${() => window.inSetu?.stores?.Testing?.getState()?.startPostApplyRunFromBridge(touchedFiles(this.telemetry))}></sutram-async-btn>` : ''}
                             ${this.telemetry && !this.telemetry.can_commit && this.telemetry.mode !== 'live' ? html`
                                 <sutram-async-btn icon="refresh-cw" label="Re-Verify" intent="warning" ?grow=${true} .onClick=${this._getSyncAction(true)}></sutram-async-btn>
                             ` : ''}

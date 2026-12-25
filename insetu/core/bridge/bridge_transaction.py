@@ -14,6 +14,15 @@ from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
 from .parser import LEDGER_CHUNK_TYPES
 
 REPAIR_MODES = ("off", "algorithmic", "ai_assisted")
+# On a patch that applied but whose change wasn't written (refused or failed): nothing in its text to repair.
+NOT_WRITTEN_FLAG = "not_written"
+# The summary's bucket for each patch status; any other status counts as failed.
+_STATUS_BUCKETS = {"resolved": "resolved", "auto_skipped": "auto_skipped", "needs_confirmation": "action_required",
+                   "offer_deep_search": "action_required", "syntax_error": "action_required"}
+
+
+def status_bucket(status: Optional[str]) -> str:
+    return _STATUS_BUCKETS.get(status or "", "failed")
 CROSS_FILE_TYPES = ("relocate", "rename", "move_file", "archive_file", "delete_file")
 
 
@@ -192,6 +201,15 @@ class BridgeWorkingTree:
         )
         return tl
 
+    def files_by_patch(self) -> Dict[int, List[str]]:
+        """The files each patch changed, sorted, by its telemetry's id(): those its steps are on, leaving out a file
+        that ends as it was on disk (edits that cancel out change nothing)."""
+        files: Dict[int, Set[str]] = {}
+        for fp, tl in self.timelines.items():
+            for step in tl.transitions if tl.is_modified else []:
+                files.setdefault(id(step["patch_tel"]), set()).add(fp)
+        return {patch_id: sorted(uris) for patch_id, uris in files.items()}
+
     def to_buffer_dict(self) -> Dict[str, str]:
         """Projects touched timelines to {uri: str} (with "" for deleted files) for backward-compatible callers."""
         return {fp: (tl.current if tl.current is not None else "") for fp, tl in self.timelines.items()}
@@ -203,7 +221,7 @@ class BridgeTransaction:
     timelines in `tree` (apply), the ledger and the writes (commit)."""
 
     def __init__(self, vfs, workspace_id: str, data: Dict[str, Any], sister_repos, ws_root, ctx,
-                 surface: str = "bridge", author: Optional[str] = None):
+                 surface: str = "bridge", author: Optional[str] = None, scratch: bool = False):
         self.vfs, self.workspace_id, self.data, self.ctx, self.ws_root = vfs, workspace_id, data, ctx, ws_root
         self.surface = surface
         # Who wrote the content (authorship model, round 4): as the caller says, else the caller's class. Blocks the
@@ -213,6 +231,9 @@ class BridgeTransaction:
         self.sister_repos = sister_repos
         self.active_files = data.get("active_files", [])
         self.dry_run = data.get("dry_run", False)
+        # The result goes to a scratch copy, never the real tree, so no protected change waits for a person (write rules
+        # §3a). Only a dry run can be one, and only the caller in code says so, never the request.
+        self.scratch = bool(scratch and self.dry_run)
         pinned_repos_raw = data.get("pinned_repos", ["ALL"])
         self.allowed_repos = sister_repos if "ALL" in pinned_repos_raw else [r for r in sister_repos if r in pinned_repos_raw]
         self.resolutions: Dict[str, Any] = data.get("resolutions") or {}
@@ -246,6 +267,8 @@ class BridgeTransaction:
         # Filled in by the resolve stage: each canonical URI's (identity, refusal), asked of akasa once.
         self.identities: Dict[str, Tuple[Any, str]] = {}
         self.active_identities: Optional[Set[str]] = None
+        # akasa's answer per file (bridge_check.is_protected), for this batch only: a file can change before the next.
+        self.protected_answers: Dict[str, bool] = {}
         # Filled in by the apply stage.
         self.all_touched: Set[str] = set()
         self.patch_index = 0
@@ -281,6 +304,12 @@ class BridgeTransaction:
         self.patch_index += 1
         return index
 
+    def patch_index_of(self, block: Dict[str, Any]) -> int:
+        """A block's patch number: its place in the batch, else the next free one (always drawn, so numbers don't
+        depend on which results were cached)."""
+        assigned = block["_orig_patch_index"] if "_orig_patch_index" in block else self.next_patch_index()
+        return block["order"] if isinstance(block.get("order"), int) else assigned
+
     def count(self, bucket: str) -> None:
         self.telemetry["summary"][bucket] += 1
 
@@ -295,7 +324,57 @@ class BridgeTransaction:
                 self.block_commit()
         self.telemetry["patches"].append(patch_tel)
 
+    def fail_unwritten(self, written: Set[str], errors: Dict[str, str]) -> None:
+        """Marks failed each resolved patch that changed a file outside `written`, with that file's reason from
+        `errors`, and counts the patches again. A patch that changed nothing had nothing to write."""
+        for patch in self.telemetry["patches"]:
+            missing = [fp for fp in patch.get("changed_files") or [] if fp not in written]
+            if patch.get("status") == "resolved" and missing:
+                patch["status"] = "failed"
+                patch["error_message"] = next((errors[fp] for fp in missing if errors.get(fp)), None) or "The write did not land."
+                patch["flags"] = list(patch.get("flags") or []) + [NOT_WRITTEN_FLAG]
+        summary = self.telemetry["summary"]
+        summary.update({bucket: 0 for bucket in ("resolved", "auto_skipped", "action_required", "failed")})
+        for patch in self.telemetry["patches"]:
+            summary[status_bucket(patch.get("status"))] += 1
+
     def touched(self, *uris: str, group: Optional[Set[str]] = None) -> None:
         if group is not None:
             group.update(uris)
         self.all_touched.update(uris)
+
+
+def _content(tl) -> str:
+    """A file's new content, keeping its CRLF line ends (CRLF drift prevention)."""
+    final_content = tl.current or ""
+    if '\r\n' in (tl.baseline or "") and '\r\n' not in final_content:
+        final_content = final_content.replace('\n', '\r\n')
+    return final_content
+
+
+def compile_operations(tx: BridgeTransaction) -> List[Dict[str, Any]]:
+    """The working tree as akasa's plain operations, one per changed file: a file moved (MOVE, ARCHIVE) and left as it
+    was is a move; one moved and then changed is a save that removes its old name; the rest are saves and deletes."""
+    changed = {fp: tl for fp, tl in tx.tree.timelines.items() if tl.is_modified}
+    ops: List[Dict[str, Any]] = []
+    done = set()
+    for src in tx.tree.redirects:
+        dst = tx.tree.resolve_pointer(src)
+        src_tl, dst_tl = changed.get(src), changed.get(dst)
+        if src in done or dst in done or src_tl is None or dst_tl is None or not src_tl.is_deleted or src_tl.baseline is None or dst_tl.is_deleted:
+            continue
+        if not dst_tl.existed_on_disk and dst_tl.current == src_tl.baseline:
+            ops.append({"action": "move", "filepath": src, "dest_path": dst})
+        else:
+            ops.append({"action": "save", "filepath": dst, "content": _content(dst_tl), "delete_source": src})
+        done.update((src, dst))
+    for fp, tl in changed.items():
+        if fp in done:
+            continue
+        ops.append({"action": "delete", "filepath": fp} if tl.is_deleted else {"action": "save", "filepath": fp, "content": _content(tl)})
+    return ops
+
+
+def op_files(op: Dict[str, Any]) -> List[str]:
+    """The files an operation changes: its file, a move's destination, a save's old name."""
+    return [p for p in (op.get("filepath"), op.get("dest_path"), op.get("delete_source")) if p]

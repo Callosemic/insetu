@@ -5,9 +5,10 @@ from typing import Any, Dict
 
 from .bridge_ast import apply_ast_relocate_in_memory, apply_ast_rename_to_content, resolve_scope_files
 from insetu.core.utils_core import InSetuURI
+from .bridge_check import is_protected, refused_delete
 from .bridge_fuzzy import apply_json_patch_in_memory
 from .bridge_resolve import FileGroup, end_spelling_refusal, moved_away, moved_path_offer, resolve_target
-from .bridge_transaction import BridgeTransaction
+from .bridge_transaction import NOT_WRITTEN_FLAG, BridgeTransaction
 from .parser import scope_matcher
 
 DIRECTIVE_TYPES = ("relocate", "rename", "move_file", "archive_file", "delete_file", "json_patch")
@@ -102,6 +103,11 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
         })
         tx.report(patch_tel, "auto_skipped")
         return
+    split = _split_by_protection(tx, src_uri, dst_uri, sym_name)
+    if split:
+        _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", error_message=split,
+              flags=["banned_target"], available_actions=["deselect_patch"])
+        return
     tx.tree.apply_step(src_uri, new_src, b, patch_tel, group.raw_target_file, b_idx)
     tx.tree.apply_step(dst_uri, new_dst, b, patch_tel, group.raw_target_file, b_idx)
     tx.touched(src_uri, dst_uri, group=touched)
@@ -114,6 +120,16 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
         "flags": ["ast_relocate"],
     })
     tx.report(patch_tel, "resolved")
+
+
+def _split_by_protection(tx, src_uri: str, dst_uri: str, symbol: str) -> str:
+    """Why a RELOCATE with a protected end is refused, else "" (ADR 0116). The protected half would wait for a person's
+    answer on its own, so until then the symbol is in neither file, or in both. A scratch copy waits for no one."""
+    if tx.scratch or not any(is_protected(tx, uri) for uri in (src_uri, dst_uri)):
+        return ""
+    protected = dst_uri if is_protected(tx, dst_uri) else src_uri
+    return (f"'{protected}' is protected, so its half of this RELOCATE would wait for your confirmation on its own. "
+            f"Send it as two patches: add '{symbol}' to '{dst_uri}', and once it is there, remove it from '{src_uri}'.")
 
 
 def _rename(tx, group, b, b_idx, patch_tel, touched):
@@ -263,6 +279,11 @@ def _move_archive_delete(tx, group, b, b_idx, patch_tel, touched):
 
 
 def _delete(tx, group, b, b_idx, patch_tel, src_uri, src_content):
+    never = refused_delete(tx, src_uri)
+    if never:
+        _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="delete_file", error_message=never,
+              flags=["delete_file", NOT_WRITTEN_FLAG], available_actions=["deselect_patch"])
+        return
     # Interactive UI commits (unattended=False) where the operator explicitly staged and clicked Patch
     # are pre-authorized; unattended agent turns or dry-run previews surface the DESTRUCTIVE_DELETE gate.
     is_confirmed_del = (not tx.unattended and not tx.dry_run and not tx.data.get("require_delete_confirmation", False)) or tx.gate_approved(

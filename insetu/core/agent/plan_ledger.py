@@ -647,11 +647,12 @@ def execute_bridge_sync_and_test_gate(
                     "cell_id": p.get("cell_id"), "resolved_file": p.get("resolved_file") or orig_fp,
                     "error_message": p.get("error_message") or p.get("status"), "raw_block": raw_blk_str,
                 })
-        err_details = "\n".join(
-            f"- {p.get('resolved_file') or p.get('original_file')}: {p.get('error_message', '')}"
-            for p in (bridge_res.get("patches", []) if isinstance(bridge_res, dict) else [])
-            if p.get("error_message")
-        ) or (bridge_res.get("message", "Patch failed verification.") if isinstance(bridge_res, dict) else "Patch failed.")
+        told = bridge_res if isinstance(bridge_res, dict) else {"message": "Patch failed."}
+        reasons = [f"- {p.get('resolved_file') or p.get('original_file')}: {p['error_message']}"
+                   for p in told.get("patches") or [] if p.get("error_message")]
+        if told.get("message"):  # it alone says what was and wasn't written
+            reasons.insert(0, str(told["message"]))
+        err_details = "\n".join(reasons) or "Patch failed verification."
         if not is_validate_only:
             final_response_text = (final_response_text or patch_text) + f"\n\n⚠️ **Patch Verification Failed After {max_self_heal} Attempts:**\n```\n{err_details}\n```"
         with context_lock:

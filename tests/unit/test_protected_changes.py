@@ -286,15 +286,16 @@ class TestWritersSeeTheHold(_ProtectedCase):
         self.assertEqual(flagged(CLI_URI, plain_uri), [CLI_URI] * 2)
         self.assertEqual(flagged(CLI_URI, plain_uri, answer=lambda uri, _workspace: uri == plain_uri), [plain_uri] * 2)
 
-    def test_a_symbol_moved_into_a_protected_file_is_flagged(self):
-        """The patch is reported on the ordinary file it takes from; the protected one is only its target."""
+    def test_a_symbol_moved_into_a_protected_file_is_refused(self):
+        """Its two halves would be answered apart (ADR 0116), so it is refused before anything is written."""
         plain = self.cli.parent / "plain.py"
         plain.write_text("def helper():\n    return 1\n\n\ndef stays():\n    return 2\n", encoding="utf-8")
         plain_uri = "vfs://insetu/insetu/plain.py"
         text = "\n".join(["<" * 7 + " RELOCATE", "SYMBOL: helper", f"FROM: {plain_uri}", f"TO: {CLI_URI}", ">" * 7 + " EXECUTE"])
         [moved] = json.loads(execute_bridge_sync("default", {"text": text, "dry_run": True, "pinned_repos": ["ALL"]}))["patches"]
-        self.assertEqual((moved["status"], moved["resolved_file"], moved["target_uri"]), ("resolved", plain_uri, CLI_URI), moved)
-        self.assertIn(PROTECTED_CONFIRMATION_FLAG, moved["flags"])
+        self.assertEqual((moved["status"], moved["resolved_file"]), ("failed", plain_uri), moved)
+        self.assertIn("two patches", moved["error_message"])
+        self.assertNotIn(PROTECTED_CONFIRMATION_FLAG, moved["flags"])
 
 
 class TestProtectedWriteChokepoint(unittest.TestCase):

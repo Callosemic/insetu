@@ -751,6 +751,77 @@ console.log('SKIPPED_TAG_OK');
         self.assertEqual(res.returncode, 0, f"Node skipped-tag test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn("SKIPPED_TAG_OK", res.stdout)
 
+    def _node(self, script, done):
+        if not shutil.which("node"):
+            self.skipTest("Node.js binary is not installed in PATH")
+        res = execute_binary(["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", script],
+                             capture_output=True, text=True, timeout=15.0)
+        self.assertEqual(res.returncode, 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        self.assertIn(done, res.stdout)
+
+    def test_run_tests_goes_by_the_files_a_transaction_changed(self):
+        """A RENAME over every repository is reported on its scope ('*'), which was taken for a repository's name."""
+        self._node("""
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/system/store.js');
+const { touchedFiles } = await import('/static/extensions/bridge/bridge_store.js');
+const files = (...patches) => touchedFiles({ patches });
+assert.deepEqual(files({ resolved_file: '*', changed_files: ['vfs://alpha/a.py', 'vfs://beta/b.py'] }), ['vfs://alpha/a.py', 'vfs://beta/b.py']);
+assert.deepEqual(files({ resolved_file: '*', changed_files: [] }, { resolved_file: 'vfs://alpha/a.py', changed_files: ['vfs://alpha/a.py'] }), ['vfs://alpha/a.py']);
+// nothing changed (every block already applied): the repositories the patches name can still be tested
+assert.deepEqual(files({ resolved_file: 'vfs://alpha/a.py', changed_files: [] }), ['vfs://alpha/a.py']);
+assert.deepEqual(files({ original_file: 'vfs://alpha/', changed_files: [] }), ['vfs://alpha/']);
+for (const scope of ['*', 'vfs://', 'vfs://*', 'vfs://*/a.py']) assert.deepEqual(files({ resolved_file: scope, changed_files: [] }), [], scope);
+assert.deepEqual(touchedFiles(null), []);
+console.log('TOUCHED_OK');
+""", "TOUCHED_OK")
+
+    def test_a_refused_change_is_never_sent_to_ai_repair(self):
+        """The patch matched and its write was refused: the agent chat's Apply shows that, and repairs nothing. A patch
+        that didn't match is still repaired."""
+        self._node("""
+import assert from 'node:assert/strict';
+await import('/static/extensions/system/insetu_sdk.js');
+await import('/static/extensions/fs/fs.js');
+const { BridgeStore, isRepairable, needsNewText, BRIDGE_FLAG_UI_MAP } = await import('/static/extensions/bridge/bridge_store.js');
+const { InSetuAgentStagedStacks } = await import('/static/extensions/agent/agent_staged_stacks.js');
+assert.ok(BRIDGE_FLAG_UI_MAP.not_written, 'the flag has a tag');
+assert.equal(isRepairable({ status: 'failed', flags: ['not_written'] }), false);
+assert.equal(isRepairable({ status: 'failed' }), true);
+assert.equal(isRepairable({ status: 'failed', flags: ['banned_target'] }), false);
+assert.deepEqual([{ status: 'failed' }, { status: 'gate' }, { status: 'resolved' }, { status: 'failed', flags: ['not_written'] }].map(needsNewText), [true, true, false, false]);
+window.inSetu.stores.Bridge = BridgeStore;
+const applyWith = async (telemetry) => {
+    BridgeStore.setState({ repairMode: 'algorithmic', telemetry: null, cells: [{ id: 'c1', file: 'vfs://alpha/a.py', content: '<<<<<<< SEARCH\\na\\n=======\\nb\\n>>>>>>> REPLACE', active: true }] });
+    const sent = [];
+    const el = new InSetuAgentStagedStacks();
+    Object.defineProperty(el, 'api', { value: { bindJobAction: (_path, payload, cbs) => async () => { sent.push(payload); if (sent.length === 1) await cbs.onComplete({ artifact: telemetry }); } } });
+    el.setStatus = () => {};
+    const bState = BridgeStore.getState();
+    for (const [k, v] of Object.entries({ cells: bState.cells, telemetry: null })) { try { el[k] = v; } catch (_) {} }
+    let click = null;
+    const walk = (node) => {
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (!node || !Array.isArray(node.strings)) return;
+        const at = node.strings.findIndex(s => s.includes('label="Apply ('));
+        if (at >= 0) click = node.values.slice(at).find(v => typeof v === 'function');
+        node.values.forEach(walk);
+    };
+    walk(el.render());
+    assert.ok(click, 'the Apply button is there');
+    await click();
+    return { sent, shown: BridgeStore.getState().telemetry };
+};
+const refused = await applyWith({ mode: 'live', status: 'failed', can_commit: false, patches: [{ cell_id: 'c1', status: 'failed', flags: ['not_written'] }] });
+assert.equal(refused.sent.length, 1, 'no repair is started');
+assert.equal(refused.shown?.status, 'failed', 'the refusal is shown');
+const missed = await applyWith({ mode: 'live', status: 'action_required', can_commit: false, patches: [{ cell_id: 'c1', status: 'needs_confirmation', flags: [] }] });
+assert.equal(missed.sent.length, 2);
+assert.equal(missed.sent[1].auto_heal, true);
+console.log('NO_REPAIR_OK');
+""", "NO_REPAIR_OK")
+
     def test_dropdown_entity_actions_expand_variant_sets(self):
         """The handoff card's context menu filters by action id; grouped Send actions must still reach it."""
         if not shutil.which("node"):

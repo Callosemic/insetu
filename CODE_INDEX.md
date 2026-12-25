@@ -75,6 +75,7 @@ insetu/
 │   │   ├── 0113-bridge-stages-identities-and-one-batch-door.md # ADR 0113: the bridge's five stages over one transaction object, every path resolved once to akasa's file identity, one batch through akasa's write door; amends ADR 0112.
 │   │   ├── 0114-gate-fix-round-4-authorship-protected-configuration-and-writers.md # Round 4's ADR: authorship per block, protected prompts and routines, every writer declared, MCP runs no routine, the session lock, the lefto...
 │   │   ├── 0115-one-agent-turn-at-a-time-per-session.md # ADR 0115: one agent turn at a time per session, with stops that belong to a turn and prompts that wait.
+│   │   ├── 0116-the-bridge-asks-first-about-protected-files.md # ADR 0116: the bridge asks whether every protected change in a patch would be taken before it writes any of it.
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -572,11 +573,12 @@ insetu/
 │   │   │   │   ├── def compute_file_eval_signature(workspace_id, target_file, disk_hash, blocks, ...) # Tier 1 Per-File Bundle Signature (FileEvalSig).
 │   │   │   │   ├── def compute_patch_eval_signature(resolved_path, input_buffer_hash, orig_disk_hash, block, ...) # Tier 2 Intra-File Sequential Chunk Signature (PatchEvalSig).
 │   │   │   │   ├── def file_signature(tx, group) # The group's FileEvalSig, or None when it may not be cached (the batch or the group moves content between files).
-│   │   │   │   ├── def replay_file_result(tx, file_eval_sig) # Replays a tier-1 hit into the transaction (its patches, deferred failures and final buffer); True on a hit.
+│   │   │   │   ├── def replay_file_result(tx, group, file_eval_sig) # Replays a tier-1 hit into the transaction (its patches, deferred failures and final buffer); True on a hit.
 │   │   │   │   ├── def store_file_result(tx, group, file_eval_sig, patch_start, ...) # Stores a group's evaluated result under its FileEvalSig; `started` is when its evaluation began.
 │   │   │   │   ├── def cached_chunk(patch_eval_sig) # A tier-2 hit (a block that applied before on this buffer), or None.
 │   │   │   │   └── def store_chunk(patch_eval_sig, new_content, apply_stat, flags, ...) # Stores a patch result in the tier 2 cache and records the operation time.
 │   │   │   ├── bridge_check.py     # The bridge's check stage: its write rules on the files the resolve stage settled (read-only mounts, banned targets, pinned repositories, overwrite, protected notice, the session rule).
+│   │   │   │   ├── def is_protected(tx, uri) # akasa's answer for a file, asked once per file and batch, with the workspace: some files are protected from machines only (prompts, routines...
 │   │   │   │   ├── def identity_refusal(tx, identity_uri, allow_protected) # The banned-target rule on a resolved file, judged by what a link names.
 │   │   │   │   ├── def identity_checks(tx, identity_uri, ident, allow_protected) # (message, flag) when a resolved file may not be written by this batch, else None: the banned-target rule on its identity, then the pinned-re...
 │   │   │   │   ├── def header_refusal(tx, group) # (message, flag) when a group's header is refused before anything is applied; bans and pins compare identities.
@@ -584,11 +586,13 @@ insetu/
 │   │   │   │   ├── def genesis_overwrite_gate(tx, cell_id, target_file, patch_tel, ...) # A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits.
 │   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
 │   │   │   │   ├── def close_checks(tx) # Orders the patches, flags the protected ones, and fails an empty batch.
-│   │   │   │   └── def session_rule(tx) # The session's read-only files, before the commit (the same rule as akasa's write gate).
+│   │   │   │   ├── def session_rule(tx) # The session's read-only files, before the commit (the same rule as akasa's write gate).
+│   │   │   │   ├── def only_waiting(tx, waiting) # A protected change that wasn't handed to the handler, or that it didn't take, waits for no one: a patch with no file in `waiting` loses the...
+│   │   │   │   ├── def refused_delete(tx, uri) # Why a protected file's delete would be refused, asked before a person is asked to confirm it, else None.
+│   │   │   │   └── def ask_protected(tx) # Asks first (ADR 0116): a batch with a protected change the handler would refuse is refused whole, before anything is written, in a dry run a...
 │   │   │   ├── bridge_commit.py    # The bridge's commit stage: the working tree compiled to plain operations, written through akasa's one door as one batch, then the ledger.
 │   │   │   │   ├── def recheck_disk(tx) # Fails the transaction when a file it changes was modified on disk while it was evaluated.
 │   │   │   │   ├── def settle(tx)  # Writes and records every changed file, or marks a dry run evaluated; then sets the final status.
-│   │   │   │   ├── def compile_operations(tx) # The working tree as akasa's plain operations: save, delete, move, or a save that removes the old name.
 │   │   │   │   ├── class WritesNotConfirmed(Exception) # akasa didn't confirm the plain writes within LANDING_TIMEOUT_SECONDS: each may have landed, may still land, or may fail; nothing says which...
 │   │   │   │   └── def write_batch(tx, ops) # Sends the batch through akasa's door (checked and refused whole), waits for it to land, then hands protected changes to their handler; returns what landed, the failures and the handler's answers.
 │   │   │   ├── bridge_directives.py # The apply stage's directive effects in memory: RELOCATE, RENAME, MOVE, ARCHIVE (a move), DELETE, JSON_PATCH.
@@ -642,7 +646,10 @@ insetu/
 │   │   │   │   ├── def machine_written(original, healed, filepath) # The ids of the healed blocks the healer wrote (empty when the heal keeps the sandwich).
 │   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was evaluated, not written, whole.
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
-│   │   │   │   └── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
+│   │   │   │   ├── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
+│   │   │   │   ├── function needsNewText(patch) # Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help.
+│   │   │   │   ├── function isRepairable(patch) # Whether an AI repair can help: never on a target the patch may not touch.
+│   │   │   │   └── function touchedFiles(telemetry) # The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none).
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
 │   │   │   │   ├── def validate_buffer_syntax(ctx, resolved_path, new_content) # Validates full-buffer syntax for .json, .py, and .js/.ts/.mjs files.
 │   │   │   │   └── def isolate_syntax_errors(tx, target_uris) # Rolls back the block that broke a file's syntax, keeping its valid siblings.
@@ -655,9 +662,12 @@ insetu/
 │   │   │   │   ├── def build_session_telemetry_zip_payload(ctx, data) # Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip.
 │   │   │   │   └── def compile_ai_telemetry_context(ctx, limit, session_id, turn_msg_id, ...) # Compiles session telemetry and bridge heal case studies into a manifest for the context compiler.
 │   │   │   ├── bridge_transaction.py # The one transaction object the stages pass along (request, groups, identities, timelines, results, surface, author).
+│   │   │   │   ├── def status_bucket(status)
 │   │   │   │   ├── class FileTimeline # Single Source of Truth for one file's state progression B_0 -> B_1 -> ... across a Bridge transaction.
 │   │   │   │   ├── class BridgeWorkingTree # Speculative VFS overlay for a single Bridge transaction (the apply stage's).
-│   │   │   │   └── class BridgeTransaction # One batch of patch text on its way through the stages.
+│   │   │   │   ├── class BridgeTransaction # One batch of patch text on its way through the stages.
+│   │   │   │   ├── def compile_operations(tx) # The working tree as akasa's plain operations: save, delete, move, or a save that removes the old name.
+│   │   │   │   └── def op_files(op) # The files an operation changes: its file, a move's destination, a save's old name.
 │   │   │   ├── bridge_vfs.py       # The bridge's entry point: parse -> resolve -> check -> apply -> commit over one transaction object.
 │   │   │   │   ├── def process_sync_transaction(vfs, workspace_id, data, sister_repos, ...) # Runs the five stages for one batch (surface and author named by the caller).
 │   │   │   │   └── def execute_bridge_sync(workspace_id, data, ctx) # Executes a full Yomama Bridge dry-run or live commit transaction.
@@ -1082,6 +1092,7 @@ insetu/
 │   │   │   ├── def smoke_test(kind, workspace_id, filepath, content, ...) # Checks a version of a recovery file in a subprocess, in an empty temporary directory.
 │   │   │   ├── def content_hash(content) # The hash a person confirms: SHA-256 of the UTF-8 text, or DELETE for a delete.
 │   │   │   ├── def count_pending() # Number of pending protected changes, read from disk without waiting for queued writes.
+│   │   │   ├── def would_refuse(workspace_id, operations) # Which of these protected changes (akasa's plain operations) the handler would refuse now, as {file: reason}, by the handler's own rules; {}...
 │   │   │   ├── def handle_protected_write(request) # The kernel's protected-write handler: stage the change, or refuse it.
 │   │   │   ├── def save_from_ui_tool(workspace_id, filepath, content, source, ...) # UI-originated write from a trusted extension; audits the extension as the source.
 │   │   │   ├── def save_from_ui_tool_or_raise(workspace_id, filepath, content, source, ...) # Writes a protected file on UI origin via save_from_ui_tool, raising RuntimeError if held or refused.
@@ -2115,6 +2126,14 @@ insetu/
         │   ├── class TestRoundF1d(MovedCase) # The f1c check's finds: a file moved onto the start name (or a new-file block over the moved file) ends the offer; a moved path is rewritten,...
         │   ├── class TestRoundF1e(MovedCase) # The f1d check's finds: the offer's "same file" test (no removal, no replacement) stays in the offer's walk, so a patch with no moves still r...
         │   └── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
+        ├── test_bridge_protected_outcomes.py # Tests that what a patch says is what happened: refused protected changes, patches over several files, and cached results.
+        │   ├── def full(room)      # The store of waiting protected changes takes `room` more: the handler refuses the rest.
+        │   ├── def disk_full(name)
+        │   ├── def waiting(answer)
+        │   ├── def cell(uri, cid, search, replace)
+        │   ├── class TestARefusedProtectedChange(BridgeCase)
+        │   ├── class TestTheFlagGoesByTheFilesAPatchChanged(BridgeCase)
+        │   └── class TestACachedResultIsTheSameResult(BridgeCase) # Tier 1 keeps a whole file's result.
         ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
         │   ├── class TestNotConfirmed(BridgeCase) # Verifies that protected changes are marked not_confirmed when sync fails or is incomplete.
         │   ├── class TestAuthorshipIsRecordedPerBlock(BridgeCase) # Authorship §1 (round 4): who wrote each block's content, and whether a person okayed it, is on the transaction and on its ledger entry, so a...
@@ -2691,6 +2710,7 @@ insetu/
         │   ├── def test_patch_single_repo_resolves_sibling_akasa(testing_workspace) # Verifies that patch application correctly resolves relative imports or dependencies in sibling directories.
         │   ├── def test_patch_two_repos_sees_both_patched_copies(testing_workspace_two_repos) # Tests that multi-repo patches correctly apply changes to both target repositories simultaneously.
         │   ├── def test_patch_touching_protected_file_applies_in_scratch_without_live_hold(testing_workspace) # Verifies that patching a protected file succeeds in a scratch directory without modifying the repo.
+        │   ├── def test_a_scratch_run_waits_for_no_one(testing_workspace) # What a commit would refuse for the person's sake (a full store, a RELOCATE with a protected end) runs in a scratch copy: nothing there waits...
         │   ├── def test_patch_ignores_task_manage_and_query_context(testing_workspace) # Ensures patches containing task management or query context blocks process successfully.
         │   ├── def test_ref_target_refused(testing_workspace, testing_client) # Confirms that requests to execute against forbidden 'ref' targets are rejected with a 400 error.
         │   ├── def test_single_test_runner_rule_catches_form(rel_path, source) # Validates that the single test runner mandate correctly flags prohibited testing execution patterns.

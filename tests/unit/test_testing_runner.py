@@ -806,6 +806,30 @@ def test_patch_touching_protected_file_applies_in_scratch_without_live_hold(test
     assert protected_changes.list_pending() == []
 
 
+def test_a_scratch_run_waits_for_no_one(testing_workspace):
+    """What a commit would refuse for the person's sake (a full store, a RELOCATE with a protected end) runs in a scratch
+    copy: nothing there waits, and the real tree is left alone."""
+    root, repo = testing_workspace
+    protected_changes.install()
+    (repo / "conftest.py").write_text("K = 1\n", encoding="utf-8")
+    (repo / "insetu").mkdir()
+    (repo / "insetu" / "cli.py").write_text("z = 1\n", encoding="utf-8")
+    (repo / "lib.py").write_text("def mv():\n    return 1\n\n\ndef stay():\n    return 2\n", encoding="utf-8")
+    force_topology_scan("default")
+    patch_text = (
+        "<<<<<<< FILE: vfs://alpha/conftest.py\n<<<<<<< SEARCH\nK = 1\n=======\nK = 2\n>>>>>>> REPLACE\n"
+        "<<<<<<< RELOCATE\nSYMBOL: mv\nFROM: vfs://alpha/lib.py\nTO: vfs://alpha/conftest.py\n>>>>>>> EXECUTE\n"
+        "<<<<<<< DELETE_FILE\nFILE: vfs://alpha/insetu/cli.py\n>>>>>>> EXECUTE"
+    )
+    scratch_root = (root / ".insetu" / "cache" / "scratch_waits").as_posix()
+    with patch.object(protected_changes, "MAX_PENDING", 0):
+        ok, err, _ = apply_patch_to_scratch(testing_bp.get_context("default"), patch_text, ["alpha"], scratch_root)
+    assert ok, err
+    patched = (Path(scratch_root) / "alpha" / "conftest.py").read_text(encoding="utf-8")
+    assert "K = 2" in patched and "def mv" in patched
+    assert (repo / "conftest.py").read_text(encoding="utf-8") == "K = 1\n"
+
+
 def test_patch_ignores_task_manage_and_query_context(testing_workspace):
     root, repo = testing_workspace
     patch_text = (

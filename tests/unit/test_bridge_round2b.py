@@ -6,7 +6,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 
-from insetu.core.bridge import bridge_check, bridge_commit
+from insetu.core.bridge import bridge_check, bridge_transaction
 from insetu.core.bridge.bridge_transaction import FileTimeline
 from insetu.core.topology.engine_topology import force_topology_scan
 from tests.unit.bridge_harness import MARK, BridgeCase, directive, file_patch
@@ -87,7 +87,7 @@ class TestRulesWithTeeth(BridgeCase):
         with universal newlines, so the bridge never sees a CR; an akasa earmark, in notes.md.)"""
         tl = FileTimeline("vfs://alpha/w.py", "a = 1\r\nb = 2\r\n")
         tl.current = "a = 3\nb = 2\n"
-        self.assertEqual(bridge_commit._content(tl), "a = 3\r\nb = 2\r\n")
+        self.assertEqual(bridge_transaction._content(tl), "a = 3\r\nb = 2\r\n")
 
     def test_a_file_changed_on_disk_during_the_transaction_stops_the_commit(self):
         self.put("alpha/g.py", "g = 1\n")

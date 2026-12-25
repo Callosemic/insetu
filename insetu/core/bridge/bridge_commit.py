@@ -2,13 +2,13 @@
 
 Before anything is written, every file the batch changes is read again: one that changed on disk since the
 transaction read it stops the commit (the concurrency guard). Then the working tree compiles to plain operations
-(`compile_operations`: a save, a delete, a move, or a save that removes the file's old name) and goes to akasa as one
+(`bridge_transaction.compile_operations`: a save, a delete, a move, or a save that removes the file's old name) and goes to akasa as one
 batch: the door resolves every path to its identity and checks the whole batch (the configuration gate, the session
 rule, protected files) and refuses it whole. akasa's worker then writes it operation by operation and may stop part
 way, so the commit waits for the batch's tickets; a change to a protected file is handed to the protected-change
-handler once every plain write has landed, and its answer is read here, before anything is recorded. Only then is
-the ledger recorded, per changed file that landed (a batch that didn't land whole is reported failed): a snapshot of the file
-before the change when a person edited it since the last entry, when it is new or deleted, when a new file's block
+handler once every plain write has landed, and its answer is read here, before anything is recorded: a change it
+refuses is one that didn't land. Only then is the ledger recorded, per changed file that landed (a batch that didn't
+land whole is reported failed): a snapshot of the file before the change when a person edited it since the last entry, when it is new or deleted, when a new file's block
 lands on content, and every fifth entry (the keyframe). A protected file's change enters no ledger. New files'
 COMMENTs go to the Cartographer.
 """
@@ -20,10 +20,10 @@ from typing import Any, Dict, List, Tuple
 
 from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id
 from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_KEY, SOURCE_KEY as _PROTECTED_SOURCE_KEY
-from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, is_protected_vfs_target, sync_vfs_barrier
+from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, sync_vfs_barrier
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
-from .bridge_check import PROTECTED_CONFIRMATION_FLAG
-from .bridge_transaction import BridgeTransaction
+from .bridge_check import is_protected, only_waiting
+from .bridge_transaction import BridgeTransaction, compile_operations, op_files
 
 LEDGER_TTL_SECONDS = 172800.0  # 48 hours, for metronome housekeeping
 LANDING_TIMEOUT_SECONDS = 30.0  # how long the commit waits for akasa's worker to write the batch
@@ -49,48 +49,14 @@ def recheck_disk(tx: BridgeTransaction) -> None:
 def settle(tx: BridgeTransaction) -> None:
     """Records and writes every changed file, or marks a dry run evaluated; then sets the final status."""
     telemetry = tx.telemetry
-    if not tx.dry_run and telemetry["can_commit"]:
-        _commit(tx)
-    elif tx.dry_run:
+    if tx.dry_run:
         telemetry["status"] = "dry_run_evaluated"
+    elif telemetry["can_commit"]:
+        _commit(tx)
+    else:  # stopped before the commit, so nothing was handed over to wait
+        only_waiting(tx)
     if not telemetry["can_commit"] and telemetry.get("status") != "not_confirmed":  # _commit's own status stands
         telemetry["status"] = "action_required" if telemetry["summary"]["action_required"] > 0 else "failed"
-
-
-def _content(tl) -> str:
-    """A file's new content, keeping its CRLF line ends (CRLF drift prevention)."""
-    final_content = tl.current or ""
-    if '\r\n' in (tl.baseline or "") and '\r\n' not in final_content:
-        final_content = final_content.replace('\n', '\r\n')
-    return final_content
-
-
-def compile_operations(tx: BridgeTransaction) -> List[Dict[str, Any]]:
-    """The working tree as akasa's plain operations, one per changed file: a file moved (MOVE, ARCHIVE) and left as it
-    was is a move; one moved and then changed is a save that removes its old name; the rest are saves and deletes."""
-    changed = {fp: tl for fp, tl in tx.tree.timelines.items() if tl.is_modified}
-    ops: List[Dict[str, Any]] = []
-    done = set()
-    for src in tx.tree.redirects:
-        dst = tx.tree.resolve_pointer(src)
-        src_tl, dst_tl = changed.get(src), changed.get(dst)
-        if src in done or dst in done or src_tl is None or dst_tl is None or not src_tl.is_deleted or src_tl.baseline is None or dst_tl.is_deleted:
-            continue
-        if not dst_tl.existed_on_disk and dst_tl.current == src_tl.baseline:
-            ops.append({"action": "move", "filepath": src, "dest_path": dst})
-        else:
-            ops.append({"action": "save", "filepath": dst, "content": _content(dst_tl), "delete_source": src})
-        done.update((src, dst))
-    for fp, tl in changed.items():
-        if fp in done:
-            continue
-        ops.append({"action": "delete", "filepath": fp} if tl.is_deleted else {"action": "save", "filepath": fp, "content": _content(tl)})
-    return ops
-
-
-def _op_files(op: Dict[str, Any]) -> List[str]:
-    """The files an operation changes: its file, a move's destination, a save's old name."""
-    return [p for p in (op.get("filepath"), op.get("dest_path"), op.get("delete_source")) if p]
 
 
 class WritesNotConfirmed(Exception):
@@ -107,10 +73,11 @@ def write_batch(tx: BridgeTransaction, ops: List[Dict[str, Any]]) -> Tuple[List[
     the door checks it whole (a refusal raises PermissionError and nothing is written); its tickets are then waited on
     (`sync_vfs_barrier(seqs=)`), since akasa's commit worker runs a batch operation by operation and stops at a failure.
     Only once every plain write has landed are the protected changes handed to the handler (one akasa transaction that
-    holds them until it commits). Returns (files that landed, write failures, the handler's answers). Raises
+    holds them until it commits). A change the handler doesn't take is a failure like a write that didn't land, one per
+    file. Returns (files that landed, failures, the handler's answers for the changes that wait for a person). Raises
     WritesNotConfirmed when akasa doesn't confirm the plain writes in time; the protected changes are then not sent."""
     origin_data = {_PROTECTED_SOURCE_KEY: "bridge", _PROTECTED_REFERENCE_KEY: tx.pid}
-    protected = [op for op in ops if any(is_protected_vfs_target(fp, tx.workspace_id) for fp in _op_files(op))]
+    protected = [op for op in ops if any(is_protected(tx, fp) for fp in op_files(op))]
     plain = [op for op in ops if op not in protected]
     failures: List[Dict[str, Any]] = []
     tickets: List[Any] = []
@@ -122,18 +89,27 @@ def write_batch(tx: BridgeTransaction, ops: List[Dict[str, Any]]) -> Tuple[List[
         except VFSWriteError as err:
             failures = list(err.failures)
         except TimeoutError:
-            raise WritesNotConfirmed(sorted({fp for op in plain for fp in _op_files(op)}))
+            raise WritesNotConfirmed(sorted({fp for op in plain for fp in op_files(op)}))
     failed = {f.get("ticket") for f in failures}
-    landed = [fp for op, ticket in zip(plain, tickets) if ticket not in failed for fp in _op_files(op)]
-    answers: List[Dict[str, Any]] = []
+    landed = [fp for op, ticket in zip(plain, tickets) if ticket not in failed for fp in op_files(op)]
+    waiting: List[Dict[str, Any]] = []
     if protected and not failures:
         try:
             with VFSTransaction(tx.workspace_id) as batch:
                 batch.bulk([{**op, **origin_data} for op in protected])
-            answers = list(batch.protected)
         except PermissionError as refused:  # refused after the plain writes landed: they are recorded, these are not
-            failures = [{"filepath": fp, "error": f"Refused: {refused}"} for op in protected for fp in _op_files(op)]
-    return landed, failures, answers
+            failures = [{"filepath": fp, "error": f"Refused: {refused}"} for op in protected for fp in op_files(op)]
+        else:
+            files_of = {op["filepath"]: op_files(op) for op in protected}
+            for answer in batch.protected:
+                files = files_of.get(answer.get("filepath")) or [answer.get("filepath")]
+                if answer.get("status") == "pending_confirmation":
+                    waiting.append(answer)
+                elif answer.get("status") == "accepted":  # written, or the file already reads so
+                    landed += files
+                else:
+                    failures += [{"filepath": fp, "error": answer.get("message") or "The protected change was refused."} for fp in files]
+    return landed, failures, waiting
 
 
 def _ledger_chunks(tl) -> List[Dict[str, Any]]:
@@ -188,23 +164,18 @@ def _ledger_row(tx: BridgeTransaction, db_conn, filepath: str, tl, now_ts: float
     return row, genesis_comment
 
 
-def _protected_results(answers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [{"filepath": a.get("filepath"), "status": a.get("status"), "change_id": a.get("change_id"), "message": a.get("message")}
-            for a in answers]
-
-
 def _commit(tx: BridgeTransaction) -> None:
-    telemetry, workspace_id = tx.telemetry, tx.workspace_id
+    telemetry = tx.telemetry
     db_conn = tx.ctx.db
     now_ts = time.time()
     changed = [(fp, tl) for fp, tl in tx.tree.timelines.items() if tl.is_modified]
-    recorded = [(fp, tl) for fp, tl in changed if not is_protected_vfs_target(fp, workspace_id)]
+    recorded = [(fp, tl) for fp, tl in changed if not is_protected(tx, fp)]
     rows = [_ledger_row(tx, db_conn, fp, tl, now_ts) for fp, tl in recorded]  # worked out before the write, recorded after
     try:
-        landed, failures, answers = write_batch(tx, compile_operations(tx)) if changed else ([], [], [])
+        landed, failures, waiting = write_batch(tx, compile_operations(tx)) if changed else ([], [], [])
     except PermissionError as exc:  # the door refused the batch: nothing is written and nothing is recorded
         telemetry.update({"can_commit": False, "status": "failed", "message": f"Refused: {exc}", "error": f"Refused: {exc}"})
-        _unflag_unsent_protected(tx)
+        only_waiting(tx)
         return
     except WritesNotConfirmed as unconfirmed:
         _report_not_confirmed(tx, unconfirmed.files)
@@ -217,25 +188,20 @@ def _commit(tx: BridgeTransaction) -> None:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', row)
     db_conn.commit()
-    if failures:  # akasa stopped the batch part way: what landed is recorded; the transaction is not committed
+    waiting_files = {a.get("filepath") for a in waiting}
+    only_waiting(tx, waiting_files)
+    if waiting:
+        telemetry["pending_protected_changes"] = [{k: a.get(k) for k in ("filepath", "status", "change_id", "message")} for a in waiting]
+    if failures:  # stopped part way, or a protected change refused: what landed is recorded; the transaction is not committed
         names = ", ".join(str(f.get("filepath") or f"ticket {f.get('ticket')}") + (f": {f['error']}" if f.get("error") else "")
                           for f in failures)
-        message = f"Partly written: {len(failures)} write(s) did not land ({names}); the ledger records only what did."
+        message = (f"Partly written: {len(failures)} write(s) did not land ({names}); the ledger records only what did."
+                   if landed else f"Not written: {names}")
         telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message})
-        _fail_unlanded_patches(tx, landed_set, failures)
-        _unflag_unsent_protected(tx, answers)
+        tx.fail_unwritten(landed_set | waiting_files, {f["filepath"]: f.get("error") for f in failures if f.get("filepath")})
         _publish_created(tx, recorded, rows)  # the new files that landed are described all the same
         return
     telemetry["status"] = "committed"
-    protected_results = _protected_results(answers)
-    if protected_results:
-        telemetry["pending_protected_changes"] = protected_results
-        for patch in telemetry["patches"]:
-            result = next((r for r in protected_results if r["filepath"] == patch.get("resolved_file")), None)
-            if result and result["status"] not in ("pending_confirmation", "accepted"):
-                patch["status"] = "failed"
-                patch["error_message"] = result.get("message") or "The protected change was refused."
-                patch["flags"] = [f for f in patch.get("flags") or [] if f != PROTECTED_CONFIRMATION_FLAG]
     _publish_created(tx, recorded, rows)
 
 
@@ -248,40 +214,11 @@ def _report_not_confirmed(tx: BridgeTransaction, files: List[str]) -> None:
                f"again. Nothing was recorded, so Undo won't cover this batch.")
     tx.telemetry.update({"can_commit": False, "status": "not_confirmed", "message": message, "error": message,
                          "unconfirmed_files": files})
-    _unflag_unsent_protected(tx)
+    only_waiting(tx)
     sent = set(files)
-    for fp, tl in tx.tree.timelines.items():
-        for step in (tl.transitions if tl.is_modified and fp in sent else []):
-            patch = step["patch_tel"]
-            if patch.get("status") == "resolved" and "not_confirmed" not in patch.setdefault("flags", []):
-                patch["flags"].append("not_confirmed")
-
-
-def _unflag_unsent_protected(tx: BridgeTransaction, answers: List[Dict[str, Any]] = ()) -> None:
-    """A protected change that was never handed to the handler doesn't wait for anyone: its patch loses the flag that
-    says it waits for the person's confirmation (the g3 check)."""
-    sent = {a.get("filepath") for a in answers or []}
     for patch in tx.telemetry["patches"]:
-        if PROTECTED_CONFIRMATION_FLAG in (patch.get("flags") or []) and patch.get("resolved_file") not in sent:
-            patch["flags"] = [f for f in patch["flags"] if f != PROTECTED_CONFIRMATION_FLAG]
-
-
-def _fail_unlanded_patches(tx: BridgeTransaction, landed: set, failures: List[Dict[str, Any]]) -> None:
-    """Marks failed each resolved patch with a file that didn't land (a patch's files are those its steps changed; a
-    RENAME over several files is judged by all of them), naming the file's error where akasa gave one."""
-    files: Dict[int, set] = {}
-    for fp, tl in tx.tree.timelines.items():
-        for step in (tl.transitions if tl.is_modified else []):  # a file left as it was is not written
-            files.setdefault(id(step["patch_tel"]), set()).add(fp)
-    errors = {f.get("filepath"): f.get("error") for f in failures if f.get("filepath")}
-    for patch in tx.telemetry["patches"]:
-        if patch.get("status") != "resolved":
-            continue
-        mine = files.get(id(patch), set())  # no file changed (edits that cancel out): nothing was to land
-        missing = sorted(fp for fp in mine if fp not in landed)
-        if missing:
-            patch["status"] = "failed"
-            patch["error_message"] = next((errors[fp] for fp in missing if errors.get(fp)), None) or "The write did not land."
+        if patch.get("status") == "resolved" and sent.intersection(patch["changed_files"]):
+            patch["flags"] = list(patch.get("flags") or []) + ["not_confirmed"]
 
 
 def _publish_created(tx: BridgeTransaction, recorded, rows) -> None:

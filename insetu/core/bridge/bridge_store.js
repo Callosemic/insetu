@@ -77,6 +77,11 @@ export const BRIDGE_FLAG_UI_MAP = {
         tooltip: () => "Sent, but akasa didn't confirm the write in time: it may have landed or may still land. Not in the ledger, so Undo won't cover it.",
         intent: 'warning'
     },
+    not_written: {
+        label: () => 'not written',
+        tooltip: () => 'The patch matched, but its change was refused or failed. Its text has nothing to repair.',
+        intent: 'danger'
+    },
     move_file: {
         label: (p) => {
             const rawDst = p.target_uri && window.inSetu?.utils?.InSetuURI ? new window.inSetu.utils.InSetuURI(p.target_uri).basename : (p.target_uri || '');
@@ -105,6 +110,19 @@ export const BRIDGE_FLAG_UI_MAP = {
     read_only_mount: { label: () => 'Read-Only Mount', intent: 'danger' },
     banned_target: { label: () => 'Banned Target', intent: 'danger' },
     execution_locked: { label: () => 'Execution Locked', intent: 'danger' }
+};
+
+/** Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help. */
+export const needsNewText = (patch) => !['resolved', 'auto_skipped'].includes(patch?.status) && !(patch?.flags || []).includes('not_written');
+
+/** Whether an AI repair can help: never on a target the patch may not touch. */
+export const isRepairable = (patch) => ['needs_confirmation', 'failed', 'syntax_error'].includes(patch?.status) && needsNewText(patch) && !(patch.flags || []).includes('banned_target');
+
+/** The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none). */
+export const touchedFiles = (telemetry) => {
+    const patches = telemetry?.patches || [];
+    const changed = patches.flatMap(p => p.changed_files || []);
+    return changed.length > 0 ? changed : patches.map(p => p.resolved_file || p.original_file).filter(f => /^vfs:\/\/[^/*?[]+(\/|$)/.test(f || ''));
 };
 
 export const BridgeStore = createExtensionStore('Bridge', {
@@ -335,6 +353,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         }
         return newCells.length;
     },
+    hasRepairable: (telemetry) => (telemetry?.patches || []).some(isRepairable),
     recomputeOptimisticTelemetry: () => {
         const state = BridgeStore.getState();
         const tel = state.telemetry;
@@ -599,7 +618,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         const bState = BridgeStore.getState();
         const tel = bState.telemetry;
         if (!tel || !Array.isArray(tel.patches)) return;
-        const failedPatches = tel.patches.filter(p => (p.status !== 'resolved' && p.status !== 'auto_skipped') && (!targetFileFilter || p.resolved_file === targetFileFilter || p.original_file === targetFileFilter));
+        const failedPatches = tel.patches.filter(p => needsNewText(p) && (!targetFileFilter || p.resolved_file === targetFileFilter || p.original_file === targetFileFilter));
         if (failedPatches.length === 0) return;
         const cellsById = new Map((bState.cells || []).map(c => [c.id, c]));
         const postBuffers = tel.post_valid_buffers || {};

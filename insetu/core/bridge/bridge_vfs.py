@@ -25,11 +25,11 @@ from .confirmations import machine_confirmation_refusal
 
 
 def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, return_buffers=False, ctx=None,
-                             surface: str = "bridge", author: Optional[str] = None):
+                             surface: str = "bridge", author: Optional[str] = None, scratch: bool = False):
     if ctx is None:
         from insetu.core.bridge.engine_bridge import bridge_bp as _bridge_bp
         ctx = _bridge_bp.get_context(workspace_id)
-    tx = BridgeTransaction(vfs, workspace_id, data, sister_repos, ws_root, ctx, surface=surface, author=author)
+    tx = BridgeTransaction(vfs, workspace_id, data, sister_repos, ws_root, ctx, surface=surface, author=author, scratch=scratch)
     bridge_parse.parse_transaction(tx)
     refusal = machine_confirmation_refusal(data)  # only a person chooses which file a header means
     if refusal:
@@ -62,6 +62,7 @@ def _run_stages(tx: BridgeTransaction) -> None:
     bridge_check.close_checks(tx)
     bridge_commit.recheck_disk(tx)
     bridge_check.session_rule(tx)
+    bridge_check.ask_protected(tx)
     bridge_commit.settle(tx)
 
 

@@ -1,7 +1,8 @@
 """The apply stage's two content-addressed caches, with counters.
 
 Tier 1 (FileEvalSig) keeps a whole file group's result, keyed by the file's resolved pointer, its disk hash, its blocks
-and the person's answers for them, and the batch's flags; a batch that moves content between files skips it. Tier 2
+and the person's answers for them, and the batch's flags; a batch that moves content between files skips it, and so
+does a file that two groups of a batch change. Tier 2
 (PatchEvalSig) keeps one block's result on one buffer. Both are measured (`bridge_cache_stats`): lookups, hits, and
 the time spent on hits and on the evaluations a miss had to run, so whether each earns its keep can be judged.
 """
@@ -13,7 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.utils_core import BoundedCache, InSetuURI
-from .bridge_transaction import CROSS_FILE_TYPES, BridgeTransaction
+from .bridge_transaction import CROSS_FILE_TYPES, BridgeTransaction, status_bucket
 from .parser import compute_block_signature
 
 MAX_FILE_EVAL_CACHE_SIZE = 256
@@ -142,68 +143,73 @@ def file_signature(tx: BridgeTransaction, group) -> Optional[str]:
     )
 
 
-def replay_file_result(tx: BridgeTransaction, file_eval_sig: Optional[str]) -> bool:
-    """Replays a tier-1 hit into the transaction (its patches, deferred failures and final buffer); True on a hit."""
+def _alone_on(tx: BridgeTransaction, uri: Optional[str], patches: List[Dict[str, Any]]) -> bool:
+    """Whether every step so far on the file is one of `patches`' (no other group of the batch changed it)."""
+    tl = tx.tree.timelines.get(uri or "")
+    own = {id(p) for p in patches}
+    return tl is None or all(id(step["patch_tel"]) in own for step in tl.transitions)
+
+
+def replay_file_result(tx: BridgeTransaction, group, file_eval_sig: Optional[str]) -> bool:
+    """Replays a tier-1 hit into the transaction (its patches, deferred failures and final buffer); True on a hit.
+
+    The cache hands out its own copy of the whole result, so its steps and deferred failures still point at its patches;
+    they go in as they are. What isn't in the signature (each block's place in the batch and its COMMENT) is taken from
+    the blocks sent now. A file another group of this batch already changed is evaluated, never replayed over."""
     if file_eval_sig is None:
         return False
     started = time.perf_counter()
-    cached_file_bundle = _FILE_EVAL_CACHE.get(file_eval_sig)
+    bundle = _FILE_EVAL_CACHE.get(file_eval_sig)
     stale = 0
-    if cached_file_bundle is not None:
-        c_res_path = cached_file_bundle.get("resolved_path")
-        if c_res_path and tx.tree.disk_hash(c_res_path) != cached_file_bundle.get("resolved_disk_hash"):
-            cached_file_bundle, stale = None, 1
-    if cached_file_bundle is None:
+    if bundle is not None and tx.tree.disk_hash(bundle["resolved_path"]) != bundle["resolved_disk_hash"]:
+        bundle, stale = None, 1
+    if bundle is None or not _alone_on(tx, bundle["resolved_path"], []):
         _note("tier1", lookups=1, stale=stale)
         return False
-    telemetry = tx.telemetry
-    for cp in cached_file_bundle["patches"]:
-        cp_copy = dict(cp)
-        cp_copy["patch_index"] = tx.next_patch_index()
-        if "flags" in cp_copy:
-            cp_copy["flags"] = list(cp_copy["flags"])
-        telemetry["patches"].append(cp_copy)
-        telemetry["summary"]["total_patches"] += 1
-        st_val = cp_copy.get("status")
-        if st_val == "resolved":
-            telemetry["summary"]["resolved"] += 1
-        elif st_val == "auto_skipped":
-            telemetry["summary"]["auto_skipped"] += 1
-        elif st_val in ("needs_confirmation", "offer_deep_search", "syntax_error"):
-            telemetry["summary"]["action_required"] += 1
-            telemetry["can_commit"] = False
-        else:
-            telemetry["summary"]["failed"] += 1
-            telemetry["can_commit"] = False
-    for df_item in cached_file_bundle["deferred_failures"]:
-        tx.deferred_failures.append(copy.deepcopy(df_item))
-    c_res_path = cached_file_bundle.get("resolved_path")
-    if c_res_path and cached_file_bundle.get("final_buffer") is not None:
-        tl_cached = tx.tree.timeline(c_res_path)
-        tl_cached.current = cached_file_bundle["final_buffer"]
-        if cached_file_bundle.get("transitions"):
-            tl_cached.transitions = copy.deepcopy(cached_file_bundle["transitions"])
+    for patch, block in zip(bundle["patches"], group.blocks):  # one patch per block, in order
+        patch["patch_index"] = tx.patch_index_of(block)
+        tx.telemetry["summary"]["total_patches"] += 1
+        tx.report(patch, status_bucket(patch.get("status")))
+    for failure in bundle["deferred_failures"]:
+        failure["block"].update(_place(group.blocks[failure["block_index"]]))
+        tx.deferred_failures.append(failure)
+    if bundle["final_buffer"] is not None:
+        timeline = tx.tree.timeline(bundle["resolved_path"])
+        timeline.current = bundle["final_buffer"]
+        for step in bundle["transitions"]:
+            block = group.blocks[step["block_index"]]
+            step["block"].update(_place(block))
+            step["order"] = block.get("order", step["patch_tel"]["patch_index"])
+            step["ledger_chunk"]["comment"] = block.get("comment", "")
+        timeline.transitions = bundle["transitions"]
     _note("tier1", lookups=1, hits=1, hit_seconds=time.perf_counter() - started)
     return True
 
 
+def _place(block: Dict[str, Any]) -> Dict[str, Any]:
+    """What a block carries beside its content: its place in the batch and its COMMENT."""
+    return {"comment": block.get("comment", ""), **({"order": block["order"]} if "order" in block else {})}
+
+
 def store_file_result(tx: BridgeTransaction, group, file_eval_sig: str, patch_start: int, deferred_start: int,
                       started: float) -> None:
-    """Stores a group's evaluated result under its FileEvalSig; `started` is when its evaluation began."""
-    file_patches_slice = tx.telemetry["patches"][patch_start:]
-    file_def_slice = tx.deferred_failures[deferred_start:]
-    resolved_fp_for_cache = next(
-        (p.get("resolved_file") for p in file_patches_slice if p.get("resolved_file")),
-        group.target_file,
-    )
-    tl_resolved = tx.tree.timelines.get(resolved_fp_for_cache) if resolved_fp_for_cache else None
+    """Stores a group's evaluated result under its FileEvalSig; `started` is when its evaluation began. Only a result
+    about one file, which no other group of the batch changed, is the same whatever else a batch holds: blocks a person
+    pointed at different files, two headers for one file (a link), or a block still looking for its file among the others
+    are evaluated every time."""
+    patches = tx.telemetry["patches"][patch_start:]
+    judged = {p.get("resolved_file") for p in patches}
+    resolved_path = next(iter(judged), None)
+    if len(judged) != 1 or not resolved_path or len(patches) != len(group.blocks) or not _alone_on(tx, resolved_path, patches):
+        return
+    timeline = tx.tree.timelines.get(resolved_path)
     _FILE_EVAL_CACHE.put(file_eval_sig, {
-        "resolved_path": resolved_fp_for_cache,
-        "resolved_disk_hash": tx.tree.disk_hash(resolved_fp_for_cache) if resolved_fp_for_cache else None,
-        "patches": file_patches_slice,
-        "deferred_failures": file_def_slice,
-        "transitions": tl_resolved.transitions if tl_resolved else [],
-        "final_buffer": tl_resolved.current if tl_resolved else None,
+        "resolved_path": resolved_path,
+        "resolved_disk_hash": tx.tree.disk_hash(resolved_path),
+        "patches": patches,
+        "deferred_failures": tx.deferred_failures[deferred_start:],
+        "transitions": timeline.transitions if timeline else [],
+        "final_buffer": timeline.current if timeline else None,
     })
     _note("tier1", stores=1, miss_seconds=time.perf_counter() - started)
 

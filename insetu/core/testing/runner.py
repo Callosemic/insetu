@@ -460,6 +460,7 @@ def apply_patch_to_scratch(
             ws_root,
             return_buffers=True,
             ctx=ctx,
+            scratch=True,
         )
     auto_skipped = [
         p for p in (tel.get("patches") or [])

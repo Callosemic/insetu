@@ -330,6 +330,52 @@ def count_pending() -> int:
     return len(list(folder.glob("pc_*.json"))) if folder.is_dir() else 0
 
 
+def _refused_outright(action: str, filepath: str, dest_path: Optional[str] = None) -> Optional[str]:
+    """Why the handler never takes this change, whatever is waiting, else None."""
+    if _names_control_store(filepath, dest_path):
+        return "insetu's own records (approvals, pending changes, the audit log, last-good copies) are written only by insetu itself."
+    if action == "move":
+        return "Protected files cannot be moved or renamed. Change them in place; the change waits for your confirmation."
+    if action == "delete" and recovery_kind(filepath):
+        return f"'{filepath}' is on the recovery path and cannot be deleted."
+    return None
+
+
+def _nothing_to_delete(workspace_id: str, filepath: str, is_absolute: bool) -> Tuple[str, int]:
+    if _is_folder(workspace_id, filepath, is_absolute):  # it holds configuration (the r4 recheck)
+        return f"'{filepath}' is a folder that holds prompts, routines or extension code: only a person deletes or moves it.", 403
+    return f"'{filepath}' does not exist.", 404
+
+
+def _no_room() -> str:
+    return f"{MAX_PENDING} protected changes are already waiting. Review or discard them first."
+
+
+def would_refuse(workspace_id: str, operations: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Which of these protected changes (akasa's plain operations) the handler would refuse now, as {file: reason}, by
+    the handler's own rules; {} when it would take them all. Room is counted for all of them together, and nothing is
+    staged. It is an answer for now: another change can take the last place before these are handed over."""
+    refused: Dict[str, str] = {}
+    new: List[Tuple[str, str, str]] = []
+    for op in operations:
+        action, filepath = op.get("action") or "save", str(op.get("filepath") or "")
+        reason = _refused_outright(action, filepath, op.get("dest_path"))
+        content = None if action == "delete" else str(op.get("content") or "")
+        current = None if reason else _read_text(workspace_id, filepath, False)
+        if not reason and content is None and current is None:
+            reason = _nothing_to_delete(workspace_id, filepath, False)[0]
+        if reason:
+            refused[filepath] = reason
+        elif content != current:
+            new.append((filepath, ABSENT if current is None else content_hash(current), content_hash(content)))
+    if new:
+        records = _all_records()
+        waiting = {(r["filepath"], r["base_hash"], r["result_hash"]) for r in records}
+        for filepath, _base, _result in [c for c in new if c not in waiting][max(0, MAX_PENDING - len(records)):]:
+            refused[filepath] = _no_room()
+    return refused
+
+
 def handle_protected_write(request: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
     """
     The kernel's protected-write handler. A person's editor save is written after its checks; anything else is staged
@@ -340,12 +386,9 @@ def handle_protected_write(request: Dict[str, Any]) -> Tuple[Dict[str, Any], int
     data = dict(request.get("data") or {})
     origin = request.get("origin")
     source = data.get(SOURCE_KEY)
-    if _names_control_store(filepath, request.get("dest_path")):
-        return _refusal("insetu's own records (approvals, pending changes, the audit log, last-good copies) are written only by insetu itself.")
-    if action == "move":
-        return _refusal("Protected files cannot be moved or renamed. Change them in place; the change waits for your confirmation.")
-    if action == "delete" and recovery_kind(filepath):
-        return _refusal(f"'{filepath}' is on the recovery path and cannot be deleted.")
+    refused = _refused_outright(action, filepath, request.get("dest_path"))
+    if refused:
+        return _refusal(refused)
     content = None if action == "delete" else str(request.get("content") or "")
     if origin == "ui" and source == EDITOR_SOURCE:
         return save_from_editor(request.get("workspace_id") or "default", filepath, content, bool(data.get("is_absolute_artifact")))
@@ -421,9 +464,7 @@ def propose(
     """Stages a change to a protected file (content None deletes it) and returns the answer the writer gets."""
     current = _read_text(workspace_id, filepath, is_absolute)
     if content is None and current is None:
-        if _is_folder(workspace_id, filepath, is_absolute):  # it holds configuration (the r4 recheck)
-            return _refusal(f"'{filepath}' is a folder that holds prompts, routines or extension code: only a person deletes or moves it.", 403)
-        return _refusal(f"'{filepath}' does not exist.", 404)
+        return _refusal(*_nothing_to_delete(workspace_id, filepath, is_absolute))
     if content is not None and content == current:
         return {"status": "accepted", "protected": True, "message": f"'{filepath}' is unchanged."}, 202
     base_hash = ABSENT if current is None else content_hash(current)
@@ -434,7 +475,7 @@ def propose(
             if (existing["filepath"], existing["base_hash"], existing["result_hash"]) == (filepath, base_hash, result_hash):
                 return _pending_answer(existing), 202
         if len(records) >= MAX_PENDING:
-            return _refusal(f"{MAX_PENDING} protected changes are already waiting. Review or discard them first.", 429)
+            return _refusal(_no_room(), 429)
         record = {
             "id": f"pc_{uuid.uuid4().hex[:12]}",
             "workspace_id": workspace_id,

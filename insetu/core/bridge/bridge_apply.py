@@ -29,13 +29,9 @@ _WAITING = ("auto_skipped", "needs_confirmation", "offer_deep_search", "failed")
 
 
 def _new_patch_tel(tx: BridgeTransaction, group: FileGroup, block: Dict[str, Any]) -> Dict[str, Any]:
-    if "_orig_patch_index" in block:
-        assigned_patch_index = block["_orig_patch_index"]
-    else:
-        assigned_patch_index = tx.next_patch_index()
     return {
         "cell_id": block.get("id"),
-        "patch_index": block.get("order") if isinstance(block.get("order"), int) else assigned_patch_index,
+        "patch_index": tx.patch_index_of(block),
         "original_file": group.target_file,
         "resolved_file": None,
         "disk_hash": None,
@@ -53,7 +49,7 @@ def _new_patch_tel(tx: BridgeTransaction, group: FileGroup, block: Dict[str, Any
 def apply_group(tx: BridgeTransaction, group: FileGroup) -> None:
     """Applies a group's blocks (or replays its tier-1 result) and runs its syntax gate."""
     file_eval_sig = bridge_cache.file_signature(tx, group)
-    if bridge_cache.replay_file_result(tx, file_eval_sig):
+    if bridge_cache.replay_file_result(tx, group, file_eval_sig):
         return
     started = time.perf_counter()
     file_patch_start_idx = len(tx.telemetry["patches"])

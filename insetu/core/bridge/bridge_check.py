@@ -4,14 +4,16 @@
   control-plane and credential files, and paths an extension protects are banned; a repository that isn't pinned
   is locked.
 - A new file over an existing one waits for a person (OVERWRITE_EXISTING).
-- Before the commit: which resolved files are protected (the change will wait for a person, S8), an empty batch, and
-  the session rule (a machine writes only inside a person's session, never its read-only files).
+- Before the commit: which changed files are protected (the change will wait for a person, S8), an empty batch, the
+  session rule (a machine writes only inside a person's session, never its read-only files), and whether the
+  protected-change handler would take every protected change: if it refuses one, nothing of the batch is written.
 """
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
+from insetu.core.protected_changes import would_refuse
 from insetu.core.sdk import is_protected_vfs_target
 from insetu.core.utils_core import InSetuURI
-from .bridge_transaction import BridgeTransaction
+from .bridge_transaction import BridgeTransaction, compile_operations, op_files
 from .confirmations import refuse_session_writes
 from .parser import group_folder_form_reason
 
@@ -26,12 +28,18 @@ _BANNED_CONTROL_PLANE_FILENAMES = frozenset({
 PROTECTED_CONFIRMATION_FLAG = "protected_needs_confirmation"
 
 
-def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_Substrings: Optional[list] = None, allow_protected: bool = True) -> Optional[str]:
+def is_protected(tx: BridgeTransaction, uri: str) -> bool:
+    """akasa's answer for a file, asked once per file and batch, with the workspace: some files are protected from
+    machines only (prompts, routines, extension code), and akasa finds those by it."""
+    if uri not in tx.protected_answers:
+        tx.protected_answers[uri] = is_protected_vfs_target(uri, tx.workspace_id)
+    return tx.protected_answers[uri]
+
+
+def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_Substrings: Optional[list] = None) -> Optional[str]:
     base_lower = (uri.basename or "").lower()
     norm_lower = norm_target.replace("\\", "/").lower()
     parts_lower = [p.lower() for p in norm_lower.split("/") if p]
-    if not allow_protected and is_protected_vfs_target(str(uri)):
-        return "Kernel Guardrail (S8): Protected files cannot be moved, renamed or archived. Change them in place; the change waits for your confirmation."
     # Workspace extensions (.insetu/extensions/) may be written here: a machine's write waits for a person (12-22), and
     # insetu only runs files a person approved (S8).
     if base_lower in _BANNED_CONTROL_PLANE_FILENAMES or ".git" in parts_lower or base_lower == ".env" or base_lower.startswith(".env."):
@@ -46,9 +54,10 @@ def identity_refusal(tx: BridgeTransaction, identity_uri: str, allow_protected: 
     """The banned-target rule on a resolved file (its identity's canonical URI, so a link is judged by what it
     names): control-plane and credential files, paths an extension protects, and (for a move, rename or archive)
     protected files. A header with no identity is judged by its canonical URI: it is refused either way."""
+    if not allow_protected and is_protected(tx, identity_uri):
+        return "Kernel Guardrail (S8): Protected files cannot be moved, renamed or archived. Change them in place; the change waits for your confirmation."
     uri = InSetuURI(identity_uri)
-    return _is_banned_bridge_target(uri, f"{uri.repo}/{uri.path}".strip("/") if uri.repo else uri.path,
-                                    tx.protected_substrings, allow_protected=allow_protected)
+    return _is_banned_bridge_target(uri, f"{uri.repo}/{uri.path}".strip("/") if uri.repo else uri.path, tx.protected_substrings)
 
 
 def identity_checks(tx: BridgeTransaction, identity_uri: str, ident, allow_protected: bool = True) -> Optional[Tuple[str, str]]:
@@ -132,24 +141,18 @@ def record_authorship(tx: BridgeTransaction, patch: Dict[str, Any]) -> None:
 
 
 def close_checks(tx: BridgeTransaction) -> None:
-    """Orders the patches, flags the protected ones (S8: a person learns before the commit which files will wait for
-    their confirmation instead of being written), and fails an empty batch."""
+    """Orders the patches, records the files each one changed (`changed_files`: what a patch is judged by from here on,
+    never the one file it is reported on), flags those with a protected file (S8: a person learns before the commit
+    which files will wait for their confirmation instead of being written), and fails an empty batch."""
     telemetry = tx.telemetry
-    answers: Dict[str, bool] = {}  # akasa's answer per resolved file, for this batch only: a file can change before the next
-
-    def protected(uri: Optional[str]) -> bool:
-        if uri and uri not in answers:
-            answers[uri] = is_protected_vfs_target(uri, tx.workspace_id)
-        return bool(uri) and answers[uri]
-
     telemetry["patches"].sort(key=lambda p: p.get("patch_index", 0))
     telemetry["author"] = tx.author
+    changed = tx.tree.files_by_patch()
     for patch in telemetry["patches"]:
         record_authorship(tx, patch)
-        flags = list(patch.get("flags") or [])
-        if patch.get("status") == "resolved" and PROTECTED_CONFIRMATION_FLAG not in flags:
-            if protected(patch.get("resolved_file")) or protected(patch.get("target_uri")):
-                patch["flags"] = flags + [PROTECTED_CONFIRMATION_FLAG]
+        patch["changed_files"] = changed.get(id(patch), [])
+        if patch.get("status") == "resolved" and any(is_protected(tx, fp) for fp in patch["changed_files"]):
+            patch["flags"] = list(patch.get("flags") or []) + [PROTECTED_CONFIRMATION_FLAG]
     if telemetry["summary"]["total_patches"] == 0:
         telemetry["can_commit"] = False
         telemetry["status"] = "failed"
@@ -160,3 +163,37 @@ def session_rule(tx: BridgeTransaction) -> None:
     """The session's read-only files, before the ledger."""
     written = [fp for fp, tl in tx.tree.timelines.items() if tl.is_modified]
     refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)
+
+
+def only_waiting(tx: BridgeTransaction, waiting: Iterable[str] = ()) -> None:
+    """A protected change that wasn't handed to the handler, or that it didn't take, waits for no one: a patch with no
+    file in `waiting` loses the flag that says it waits for the person's confirmation (the g3 check)."""
+    for patch in tx.telemetry["patches"]:
+        if PROTECTED_CONFIRMATION_FLAG in (patch.get("flags") or []) and not set(waiting).intersection(patch["changed_files"]):
+            patch["flags"] = [f for f in patch["flags"] if f != PROTECTED_CONFIRMATION_FLAG]
+
+
+def refused_delete(tx: BridgeTransaction, uri: str) -> Optional[str]:
+    """Why a protected file's delete would be refused, asked before a person is asked to confirm it, else None. A file
+    only this batch made isn't there for the handler to delete: made and deleted again, it is no change."""
+    if tx.scratch or not is_protected(tx, uri) or not tx.tree.timeline(uri).existed_on_disk:
+        return None
+    return would_refuse(tx.workspace_id, [{"action": "delete", "filepath": uri}]).get(uri)
+
+
+def ask_protected(tx: BridgeTransaction) -> None:
+    """Asks first (ADR 0116): a batch with a protected change the handler would refuse is refused whole, before anything
+    is written, in a dry run and live. It comes after the session rule: read-only is decided before protected."""
+    telemetry = tx.telemetry
+    if tx.scratch or telemetry.get("message"):  # nothing lands on the real tree, or an earlier rule already refused the batch
+        return
+    protected = [op for op in compile_operations(tx) if any(is_protected(tx, fp) for fp in op_files(op))]
+    reasons = would_refuse(tx.workspace_id, protected) if protected else {}
+    if not reasons:
+        return
+    refused = {fp: reasons[op["filepath"]] for op in protected if op["filepath"] in reasons for fp in op_files(op)}
+    changed = {fp for fp, tl in tx.tree.timelines.items() if tl.is_modified}
+    only_waiting(tx)
+    tx.fail_unwritten(changed - set(refused), refused)
+    message = f"Refused, so nothing in this patch is written: {'; '.join(f'{fp}: {why}' for fp, why in sorted(refused.items()))}"
+    telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message})
