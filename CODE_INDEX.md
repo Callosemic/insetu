@@ -2311,6 +2311,8 @@ insetu/
         │   └── def test_preview_first_start_takes_the_first_free_port_of_the_apps_range(agent_workspace, monkeypatch, app_auto_ports) # Verifies that the preview server allocates the first available port within the allowed range.
         ├── test_fallback_bridge.py # Unit tests for the Lifeboat recovery bridge block parser, genesis patches, and recovery endpoints.
         │   └── class TestFallbackBridge(unittest.TestCase) # Tests the recovery bridge block parser, genesis patches, and lifeboat-specific endpoints.
+        ├── test_filesystem_observer.py # Which file changes made outside inSetu its filesystem observer passes on.
+        │   └── def test_a_test_run_is_not_an_edit(tmp_path) # pytest rewrites its cache in the repository on every run; the edit beside it is still seen.
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
         │   └── class TestForwardedHeaderMembraneRule(unittest.TestCase) # S1: inSetu never reads client-identity forwarding headers; akasa's classify_peer() is the single source of truth.
         ├── test_fs_refused_writes.py # What the file routes answer when a write is refused (403 with the reason, nothing changed) and when it fails (500).

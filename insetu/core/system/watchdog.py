@@ -184,7 +184,7 @@ def start_filesystem_observer(**kwargs):
                 norm_rel_lower = rel_to_target.lower()
 
                 # Hardcoded OS Guardrails to prevent Watchdog infinite I/O loops on cache/db while allowing .insetu/data/
-                if parts.intersection({'.git', 'node_modules', '__pycache__', 'venv'}): return
+                if parts.intersection({'.git', 'node_modules', '__pycache__', '.pytest_cache', 'venv'}): return
                 if '.insetu' in parts and not (norm_rel_lower.startswith('.insetu/data/') or '/.insetu/data/' in norm_rel_lower):
                     return
                 from insetu.core.topology.engine_topology import matches_gitignore_patterns as _matches_gitignore_patterns
