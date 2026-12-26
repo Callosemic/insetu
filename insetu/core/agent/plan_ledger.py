@@ -30,7 +30,7 @@ from insetu.core.bridge.parser import (
     scope_matcher,
     serialize_block_chunk,
 )
-from insetu.core.bridge.pasted_text import strip_blocks_from_text, strip_yomama_blocks_keep_prose
+from insetu.core.bridge.pasted_text import CUT_MARK, close_cuts, strip_yomama_blocks_keep_prose
 from insetu.core.sdk import slugify
 from insetu.core.session_writes import register_session_readonly
 from insetu.core.utils_core import (
@@ -360,9 +360,7 @@ def evaluate_ingested_reply_directives(
     )
     prose_src = cleaned_patch_text
     if "QUERY_CONTEXT" in prose_src or "TEXT_SEARCH" in prose_src:
-        prose_src = strip_blocks_from_text(
-            prose_src, lambda s: strip_text_search_directives(strip_query_context_directives(s))
-        )
+        prose_src = close_cuts(strip_text_search_directives(strip_query_context_directives(prose_src, CUT_MARK), CUT_MARK))
     clean_prose = strip_yomama_blocks_keep_prose(prose_src)
     act_t = first_open_plan_task(plan_arg)
     act_targets = set(normalize_plan_uris((act_t or {}).get("targets"), strict=False))

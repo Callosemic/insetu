@@ -389,8 +389,8 @@ insetu/
 │   │   │   │   │   ├── def list_registered_schemas() # Returns a sorted list of registered schema contract identifiers.
 │   │   │   │   │   ├── def get_schema_directive(schema_name) # Returns the prompt instruction directive for the requested schema.
 │   │   │   │   │   ├── def validate_schema_response(schema_spec, raw_text) # Validates LLM output against a named registered contract or a JSON Schema dictionary.
-│   │   │   │   │   ├── def strip_query_context_directives(raw_text) # Removes bounded <<<<<<< QUERY_CONTEXT ...
-│   │   │   │   │   ├── def strip_text_search_directives(raw_text) # Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks).
+│   │   │   │   │   ├── def strip_query_context_directives(raw_text, mark) # Removes bounded QUERY_CONTEXT blocks from raw_text (including mangled, escaped, or CRLF blocks), leaving `mark` in each one's place.
+│   │   │   │   │   ├── def strip_text_search_directives(raw_text, mark) # Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks), leaving `mark` in each one's place.
 │   │   │   │   │   ├── def extract_query_context_blocks(raw_text) # Returns the normalized body of each bounded QUERY_CONTEXT block without stripping leading dashes.
 │   │   │   │   │   ├── def extract_text_search_terms(raw_text) # Extracts search terms (one per line) from bounded TEXT_SEARCH blocks, stripping bullets and paired backticks while preserving leading '--' o...
 │   │   │   │   │   └── def extract_query_context_directives(raw_text) # Extracts bounded QUERY_CONTEXT read directives from an LLM response, tolerating web-chat chevron meltdown.
@@ -716,7 +716,9 @@ insetu/
 │   │   │   │   ├── def serialize_block_chunk(block, filepath, include_file_header, include_id) # Single Source of Truth serializer for a single Yomama block dict.
 │   │   │   │   └── def serialize_blocks_to_yomama(file_to_blocks) # Serializes a mapping of filepath -> block dicts into canonical Yomama patch text.
 │   │   │   ├── pasted_text.py      # The clean-up of chat text, moved from parser.py as it was, and one new function: it cuts given blocks out of a text, with the fence that hel...
-│   │   │   │   ├── def strip_blocks_from_text(text, strip_fn) # Cuts blocks matched by `strip_fn` out of `text`, dropping any code fence that held nothing else and preserving all other characters.
+│   │   │   │   ├── def find_blocks(text) # Every closed block in the text, in order.
+│   │   │   │   ├── def mark_blocks(text, blocks, cut) # `text` with a CUT_MARK in place of each `cut` one of its `blocks`.
+│   │   │   │   ├── def close_cuts(text) # Takes the marks out of `text`, each with the code fence that held nothing else.
 │   │   │   │   └── def strip_yomama_blocks_keep_prose(raw_text) # Strips raw Yomama patch blocks and empty code fences while preserving surrounding conversational prose.
 │   │   │   └── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │       ├── patch_healer.md # Built-in module prompt template for the Fast-Tier Yomama Bridge n-1 Patch & Syntax Auto-Healer (projected at ctx://prompts/.templates/bridge...
@@ -2380,6 +2382,7 @@ insetu/
         │   └── def test_a_pasted_block_is_sent_with_the_pinned_repositories(where, url, opened) # Verifies via Node.js that the browser correctly transmits pasted blocks to the specified endpoints.
         ├── test_patch_text_cleanup.py # Stray fences after lifting patches out of a message, and the protocol's examples.
         │   ├── class TestStripPatchesKeepProse(unittest.TestCase) # A chat message keeps its prose and loses every fence that held only patches, with no stray backticks.
+        │   ├── class TestTaskBlocksAreLiftedOutOfPatchText(unittest.TestCase) # What is left after the task blocks are taken out is the patch that gets applied, so no other character may change.
         │   └── class TestProtocolExamplesAreNotStaged(unittest.TestCase) # Pasting a context pack that carries the patch protocol stages none of the protocol's own examples.
         ├── test_perf_check.py      # Checks the performance check's logic: medians per part, budget comparison, a budgeted part that is no longer reported, warm-ups not counted,...
         │   └── class TestPerfCheck(unittest.TestCase) # perf_check compares the median of each reported part to its budget.

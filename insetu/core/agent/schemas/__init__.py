@@ -201,18 +201,18 @@ def _normalize_directive_body(body: str) -> str:
     )
 
 
-def strip_query_context_directives(raw_text: str) -> str:
-    """Removes bounded QUERY_CONTEXT blocks from raw_text (including mangled, escaped, or CRLF blocks)."""
+def strip_query_context_directives(raw_text: str, mark: str = "") -> str:
+    """Removes bounded QUERY_CONTEXT blocks from raw_text (including mangled, escaped, or CRLF blocks), leaving `mark` in each one's place."""
     if not raw_text or "QUERY_CONTEXT" not in raw_text:
         return raw_text or ""
-    return _QUERY_CONTEXT_RE.sub("", raw_text)
+    return _QUERY_CONTEXT_RE.sub(mark, raw_text)
 
 
-def strip_text_search_directives(raw_text: str) -> str:
-    """Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks)."""
+def strip_text_search_directives(raw_text: str, mark: str = "") -> str:
+    """Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks), leaving `mark` in each one's place."""
     if not raw_text or "TEXT_SEARCH" not in raw_text:
         return raw_text or ""
-    return _TEXT_SEARCH_RE.sub("", raw_text)
+    return _TEXT_SEARCH_RE.sub(mark, raw_text)
 
 
 def extract_query_context_blocks(raw_text: str) -> List[str]:

@@ -9,35 +9,13 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from insetu.core.agent.step_state import EPISTEMIC_MODES
+from insetu.core.bridge.parser import blank_example_regions
+from insetu.core.bridge.pasted_text import close_cuts, find_blocks, mark_blocks
 from .plan import (
     _TASK_LINE_RE,
     _parse_task_metadata,
     normalize_plan_uri,
     normalize_plan_uris,
-)
-
-_TASK_MANAGE_BLOCK_RE = re.compile(
-    r'(?:```(?:text|markdown|md)?[ \t]*\r?\n)?'
-    r'(?:<<<<<<<[ \t]*FILE:[ \t]*(?P<file>[^\r\n]+)\r?\n)?'
-    r'(?:<<<<<<<[ \t]*ID:[ \t]*[^\r\n]+\r?\n)?'
-    r'(?:<<<<<<<[ \t]*COMMENT\r?\n[\s\S]*?\r?\n)?'
-    r'<<<<<<<[ \t]*TASK_?MANAGE[ \t]*\r?\n'
-    r'(?P<body>[\s\S]*?)\r?\n'
-    r'>>>>>>>[ \t]*(?:EXECUTE|REPLACE)[ \t]*'
-    r'(?:\r?\n```)?',
-    re.IGNORECASE,
-)
-
-_CHECKBOX_ONLY_SEARCH_REPLACE_RE = re.compile(
-    r'<<<<<<<[ \t]*FILE:[ \t]*(?P<file>[^\r\n]+\.md)\r?\n'
-    r'(?:<<<<<<<[ \t]*ID:[ \t]*[^\r\n]+\r?\n)?'
-    r'(?:<<<<<<<[ \t]*COMMENT\r?\n[\s\S]*?\r?\n)?'
-    r'<<<<<<<[ \t]*SEARCH\r?\n'
-    r'(?P<search>[\s\S]*?)\r?\n'
-    r'=======\r?\n'
-    r'(?P<replace>[\s\S]*?)\r?\n'
-    r'>>>>>>>[ \t]*REPLACE',
-    re.IGNORECASE,
 )
 
 
@@ -50,11 +28,10 @@ def extract_task_manage_directives(
     Extracts explicit `<<<<<<< TASK_MANAGE` / `<<<<<<< TASKMANAGE` blocks AND (when
     `allow_checkbox_search_replace=True`) auto-detects `SEARCH/REPLACE` blocks on `.md` files
     whose sole change is flipping `- [ ] [ID]` to `- [x] [ID]`.
-    Returns `(actions_list, remaining_text_without_task_blocks)`.
+    Returns `(actions_list, remaining_text_without_task_blocks)`. The remaining text is the patch that gets applied: a
+    task block goes with the code fence that held only it, and no other block is changed.
     """
-    if not raw_text or "<<<<<<<" not in raw_text:
-        return [], raw_text or ""
-
+    raw_text = raw_text or ""
     actions: List[Dict[str, Any]] = []
 
     def _parse_task_manage_body(body_str: str, target_file: str = "") -> None:
@@ -190,27 +167,25 @@ def extract_task_manage_directives(
                             chk_entry["invalid_kind"] = parsed_kind
                         _append_act(chk_entry)
 
-    cleaned = _TASK_MANAGE_BLOCK_RE.sub(
-        lambda m: (_parse_task_manage_body(m.group("body"), (m.group("file") or "").strip()) or ""),
-        raw_text,
-    )
-
-    def _check_if_pure_checkbox_flip(m: re.Match) -> str:
-        s_txt = (m.group("search") or "").strip()
-        r_txt = (m.group("replace") or "").strip()
+    def _read_checkbox_flip(body: List[str], raw_f: str) -> bool:
+        """Records a SEARCH/REPLACE block's flips; False, and nothing recorded, when it changes anything else."""
+        seps = [i for i, ln in enumerate(body) if ln.strip() == "======="]
+        if len(seps) != 1:
+            return False
+        s_txt = "".join(body[:seps[0]]).strip()
+        r_txt = "".join(body[seps[0] + 1:]).strip()
         s_norm = re.sub(r'^\s*-\s+\[[ xX]\]\s+', '- [ ] ', s_txt, flags=re.MULTILINE)
         r_norm = re.sub(r'^\s*-\s+\[[ xX]\]\s+', '- [ ] ', r_txt, flags=re.MULTILINE)
         r_norm_no_tx = re.sub(r'\s*\(tx_[a-zA-Z0-9_,]+\)', '', r_norm)
         if s_norm != r_norm_no_tx or s_txt == r_txt:
-            return m.group(0)
+            return False
         s_tasks = {tm.group("id"): (tm.group("checked").lower() == "x") for tm in _TASK_LINE_RE.finditer(s_txt)}
         r_tasks = {tm.group("id"): (tm.group("checked").lower() == "x") for tm in _TASK_LINE_RE.finditer(r_txt)}
         if not r_tasks:
-            return m.group(0)
+            return False
         flips = [(tid, r_done) for tid, r_done in r_tasks.items() if tid in s_tasks and s_tasks[tid] != r_done]
         if not flips:
-            return m.group(0)
-        raw_f = (m.group("file") or "").strip()
+            return False
         f_uri, flip_uri_err = "", None
         if raw_f:
             try:
@@ -222,9 +197,16 @@ def extract_task_manage_directives(
             if flip_uri_err:
                 entry["invalid_uri"] = flip_uri_err
             actions.append(entry)
-        return ""
+        return True
 
-    if allow_checkbox_search_replace:
-        cleaned = _CHECKBOX_ONLY_SEARCH_REPLACE_RE.sub(_check_if_pure_checkbox_flip, cleaned)
-    cleaned = re.sub(r'```(?:text|markdown|md)?\s*```', '', cleaned)
-    return actions, cleaned.strip()
+    blocks, taken = find_blocks(blank_example_regions(raw_text)), []
+    for block in blocks:
+        if block["kind"] in ("TASK_MANAGE", "TASKMANAGE"):
+            _parse_task_manage_body("".join(block["body"]), block["file"])
+        elif not (block["kind"] == "SEARCH" and allow_checkbox_search_replace and block["file"].lower().endswith(".md")
+                  and _read_checkbox_flip(block["body"], block["file"])):
+            continue
+        taken.append(block)
+    if not taken:
+        return [], raw_text
+    return actions, close_cuts(mark_blocks(raw_text, blocks, taken)).strip()
