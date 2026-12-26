@@ -393,7 +393,7 @@ insetu/
 │   │   │   │   │   ├── def strip_text_search_directives(raw_text) # Removes bounded TEXT_SEARCH blocks from raw_text (including mangled, escaped, or CRLF blocks).
 │   │   │   │   │   ├── def extract_query_context_blocks(raw_text) # Returns the normalized body of each bounded QUERY_CONTEXT block without stripping leading dashes.
 │   │   │   │   │   ├── def extract_text_search_terms(raw_text) # Extracts search terms (one per line) from bounded TEXT_SEARCH blocks, stripping bullets and paired backticks while preserving leading '--' o...
-│   │   │   │   │   └── def extract_query_context_directives(raw_text) # Extracts bounded QUERY_CONTEXT directives and expands macro shorthands from an LLM response.
+│   │   │   │   │   └── def extract_query_context_directives(raw_text) # Extracts bounded QUERY_CONTEXT read directives from an LLM response, tolerating web-chat chevron meltdown.
 │   │   │   │   ├── diagnostics.py  # Test diagnostic contracts and JUnit XML parser for post-syntax test verification.
 │   │   │   │   │   ├── class TestFailureItem # Structured record of a single failing test assertion or error.
 │   │   │   │   │   ├── class TestDiagnosticSchema # Unified contract for test results and diagnostic metadata used in testing workflows.
@@ -560,13 +560,13 @@ insetu/
 │   │   ├── bridge/                 # Yomama Sync Bridge and AST validation engine.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── bridge.js           # [Sync Bridge Payload UI]
-│   │   │   │   └── class InSetuExtBridge # Orchestrates multi-surface Yomama sync, manual triage, and auto-heal patch commitments.
+│   │   │   │   └── class InSetuExtBridge # Orchestrates multi-surface bridge sync, manual triage, and auto-heal patch commitments.
 │   │   │   ├── bridge_apply.py     # The bridge's apply stage: a file group's blocks applied in memory on the transaction's working tree.
 │   │   │   │   ├── def apply_group(tx, group) # Applies a group's blocks (or replays its tier-1 result) and runs its syntax gate.
 │   │   │   │   └── def close_batch(tx) # A batch that moves content between files gets its syntax gate once, over every file it touched.
 │   │   │   ├── bridge_ast.py       # Yomama v4 AST symbol relocation, token-aware renaming, and commit message synthesis.
 │   │   │   │   ├── class WouldDeleteText(Exception) # A RELOCATE that would delete what an earlier one of its patch moved in, or a section to put code there or the reverse.
-│   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Byte-exact AST symbol cut-and-paste (supporting single or comma-separated symbols) from source_content into target_content.
+│   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Moves a symbol, or a comma-separated list of them, whole or not at all: see `_relocate`.
 │   │   │   │   ├── def apply_ast_rename_to_content(filepath, content, target_symbol, new_symbol) # Token-aware symbol renamer for a single file buffer.
 │   │   │   │   ├── def resolve_scope_files(workspace_id, scope_prefix, allowed_repos) # Resolves a URI prefix or glob pattern (e.g.
 │   │   │   │   └── def generate_commit_message_from_ledger(ctx, repo, transaction_id, limit) # Synthesizes a Conventional Commit message and Transaction-ID trailers directly from recent bridge_ledger intent comments (<<<<<<< COMMENT).
@@ -589,7 +589,7 @@ insetu/
 │   │   │   │   ├── def refuse_header(tx, target_file, refusal) # Reports a failed patch status to the transaction for a given file and refusal reason.
 │   │   │   │   ├── def genesis_overwrite_gate(tx, cell_id, target_file, patch_tel, ...) # A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits.
 │   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
-│   │   │   │   ├── def close_checks(tx) # Orders the patches, flags the protected ones, and fails an empty batch.
+│   │   │   │   ├── def close_checks(tx) # Orders the patches, records the files each one changed (`changed_files`: what a patch is judged by from here on, never the one file it is re...
 │   │   │   │   ├── def session_rule(tx) # The session's read-only files, before the commit (the same rule as akasa's write gate).
 │   │   │   │   ├── def only_waiting(tx, waiting) # A protected change that wasn't handed to the handler, or that it didn't take, waits for no one: a patch with no file in `waiting` loses the...
 │   │   │   │   ├── def refused_delete(tx, uri) # Why a protected file's delete would be refused, asked before a person is asked to confirm it, else None.
@@ -666,7 +666,7 @@ insetu/
 │   │   │   │   ├── def build_session_telemetry_zip_payload(ctx, data) # Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip.
 │   │   │   │   └── def compile_ai_telemetry_context(ctx, limit, session_id, turn_msg_id, ...) # Compiles session telemetry and bridge heal case studies into a manifest for the context compiler.
 │   │   │   ├── bridge_transaction.py # The one transaction object the stages pass along (request, groups, identities, timelines, results, surface, author).
-│   │   │   │   ├── def status_bucket(status)
+│   │   │   │   ├── def status_bucket(status) # Maps a status string to its corresponding bucket name, defaulting to "failed".
 │   │   │   │   ├── class FileTimeline # Single Source of Truth for one file's state progression B_0 -> B_1 -> ... across a Bridge transaction.
 │   │   │   │   ├── class BridgeWorkingTree # Speculative VFS overlay for a single Bridge transaction (the apply stage's).
 │   │   │   │   ├── class BridgeTransaction # One batch of patch text on its way through the stages.
@@ -946,7 +946,7 @@ insetu/
 │   │   │   │   └── def project_turn_dossier(ctx, rk) # Renders the complete forensic turn dossier (`turn_<NNN>_dossier.txt`) for `msg://<message_id>`.
 │   │   │   ├── query_pack.py       # The pack for pasted QUERY_CONTEXT and TEXT_SEARCH blocks: only the named parts, the search's lines with the functions around them, notes for...
 │   │   │   │   ├── def compile_query_quickpack_from_spec(ctx) # Compiles (or heals) a standalone Quickpack from parsed QUERY_CONTEXT lines and TEXT_SEARCH terms.
-│   │   │   │   └── def compile_query_quickpack(ctx, raw_text) # Compiles a standalone Quickpack (ctx://contexts/quickpack_*_context.txt) from topology-tracked QUERY_CONTEXT blocks in raw_text.
+│   │   │   │   └── def compile_query_quickpack(ctx, raw_text) # Compiles a standalone Quickpack from any QUERY_CONTEXT and/or TEXT_SEARCH blocks in `raw_text`.
 │   │   │   ├── rag_proximity.py    # Hebbian co-occurrence affinity graph (affinity_edges), deterministic blast-radius assembler, and CODE_INDEX.md subtree outline slicer.
 │   │   │   │   ├── def clamp_rag_files_to_topology(ctx, candidate_files, allowed_repos, max_files, ...) # Clamps and resolves LLM-selected RAG file URIs against topology_ledger within allowed_repos.
 │   │   │   │   ├── def describe_unresolved_rag_path(ctx, raw_path, allowed_repos, prefix_label) # Formats a diagnostic message with closest tracked `topology_ledger` candidates when a scout/probe path fails to resolve.
@@ -1137,7 +1137,7 @@ insetu/
 │   │   │       ├── def is_routine_banned_capability(action) # Whether a declarative routine's `exec` step may not call `action`: the same answer MCP gets, since a routine may call what a machine may cal...
 │   │   │       └── def is_read_only_safe_capability(action) # Whether read-only ('ask') mode may call `action`: declared risk="read" (or listed below), and machine-callable.
 │   │   ├── session_writes.py       # Read-only is the session's (Decisions 12-18 Q1): the session's read-only set, the write session a person's turn opens, and the one check eve...
-│   │   │   ├── class SessionWriteRefused(PermissionError) # A machine write the session rule refuses: a read-only file of its session, or a workspace file with no session.
+│   │   │   ├── class SessionWriteRefused(AuthorityRefusal) # A machine write the session rule refuses: a read-only file of its session, or a workspace file with no session.
 │   │   │   ├── class UpkeepHeld(SessionWriteRefused) # The host's upkeep refused because a session's read-only set holds files it would write (`held`).
 │   │   │   ├── def session_turn(turn_id) # Runs a turn's work as that turn: the sets it registers are its own, so another turn's end leaves them alone.
 │   │   │   ├── def register_session_readonly(workspace_id, session_id, uris) # Registers a session's read-only URIs to the current turn, establishing a lease for held file lookups.
@@ -2058,14 +2058,14 @@ insetu/
         │   └── class MemoryStorage # 1.
         ├── pasted_blocks.py        # Shared by the tests of pasted blocks: a workspace, the blocks, and the pack that comes back.
         │   ├── def build_shop(tmp_path) # Two repositories, alpha and beta.
-        │   ├── def write(ws, path, text, repo)
+        │   ├── def write(ws, path, text, repo) # Writes text to a specified file path within a repository workspace.
         │   ├── def add(ws, files)  # Writes files into alpha and lets the workspace see them.
-        │   ├── def client()
-        │   ├── def block(kind)
-        │   ├── def query()
-        │   ├── def search()
-        │   ├── def text_of(quickpack)
-        │   ├── def ask(text, **extra)
+        │   ├── def client()        # Creates and returns a test client for the Flask application with agent and gather blueprints.
+        │   ├── def block(kind)     # Formats text content into a standard block with specified kind, opening, and closing markers.
+        │   ├── def query()         # Creates a formatted QUERY_CONTEXT block with the provided lines.
+        │   ├── def search()        # Creates a formatted TEXT_SEARCH block with the provided search terms.
+        │   ├── def text_of(quickpack) # Reads and concatenates the content of all file chunks within a quickpack.
+        │   ├── def ask(text, **extra) # Sends a query request with the provided text to the gather context API endpoint.
         │   ├── def pack(text, **extra) # What the Bridge tab's paste gets back: the pack's record and its text.
         │   ├── def notes(text)     # The lines above the first part, without the tree of files sent.
         │   ├── def sent(text)      # The parts a pack holds, as `path#name`, without the repository.
@@ -2079,7 +2079,7 @@ insetu/
         │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # Tests agent routing, routine DAGs, bridge edits, scratch vaulting, and MCP/JSON-RPC compliance.
         ├── test_agent_pasted_blocks.py # A block pasted in the agent chat is answered and never saved as a message.
         │   ├── def test_a_pasted_block_is_answered_and_not_saved_as_a_message(shop, kind, line, opened, ...) # Whatever form the reader accepts is also taken out of the prose.
-        │   ├── def test_a_search_pasted_in_the_agent_chat_keeps_to_the_pinned_repositories(shop)
+        │   ├── def test_a_search_pasted_in_the_agent_chat_keeps_to_the_pinned_repositories(shop) # Verifies that agent chat search results are limited to the specified pinned repositories.
         │   ├── def test_an_agent_run_still_mounts_the_whole_file_and_reads_the_exact_part(shop) # A run keeps the named file whole in its working set, and an API run also gets the part.
         │   └── def test_only_the_session_start_prompt_teaches_the_search(prompt, taught) # An agent run gets the patch protocol and has no way to answer a search.
         ├── test_akasa_adoption.py  # Phase 5: the mount hook mounts only what is missing, the workspace delete removes its folder (a refused one answers 403), resolve_path guess...
@@ -2159,13 +2159,13 @@ insetu/
         │   └── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
         ├── test_bridge_protected_outcomes.py # Tests that what a patch says is what happened: refused protected changes, patches over several files, and cached results.
         │   ├── def full(room)      # The store of waiting protected changes takes `room` more: the handler refuses the rest.
-        │   ├── def disk_full(name)
-        │   ├── def waiting(answer)
-        │   ├── def cell(uri, cid, search, replace)
-        │   ├── class TestARefusedProtectedChange(BridgeCase)
-        │   ├── class TestTheFlagGoesByTheFilesAPatchChanged(BridgeCase)
+        │   ├── def disk_full(name) # Patches the VFS to raise an OSError when a file matching the given name is accessed.
+        │   ├── def waiting(answer) # Extracts and returns the list of filepaths pending protected changes from a bridge answer.
+        │   ├── def cell(uri, cid, search, replace) # Formats a patch cell containing file URI, ID, search pattern, and replacement text.
+        │   ├── class TestARefusedProtectedChange(BridgeCase) # Tests the bridge's handling of refused or failed protected file modifications.
+        │   ├── class TestTheFlagGoesByTheFilesAPatchChanged(BridgeCase) # Tests that correct flags are applied based on which files a patch modifies.
         │   ├── class TestACachedResultIsTheSameResult(BridgeCase) # Tier 1 keeps a whole file's result.
-        │   ├── class TestDirectivesReachWhatTheyName(BridgeCase)
+        │   ├── class TestDirectivesReachWhatTheyName(BridgeCase) # Tests that path-based directives and section markers correctly resolve to their targets.
         │   └── class TestAMoveKeepsWhatWasJustMovedIn(BridgeCase) # A RELOCATE that would delete what an earlier one of the same patch moved in, or that would put code in a section's place or a section in cod...
         ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
         │   ├── class TestNotConfirmed(BridgeCase) # Verifies that protected changes are marked not_confirmed when sync fails or is incomplete.
@@ -2178,9 +2178,9 @@ insetu/
         │   ├── class TestTopologyNamesAPersonsBuckets(BridgeCase) # Verifies the topology captures specific person-authored buckets during mixed-writer sync operations.
         │   └── class TestTheIndexRoutesUnderASlowQueue(BridgeCase) # Ensures cartographer index routes succeed by awaiting their own writes rather than full queue barriers.
         ├── test_bridge_relocate_named_part.py # RELOCATE moves the part that SYMBOL names, or nothing.
-        │   ├── def test_relocate_moves_the_member_of_the_class_that_was_named()
-        │   ├── def test_relocate_refuses_a_name_the_file_does_not_define(symbol)
-        │   ├── def test_relocate_asks_which_one_when_a_name_fits_several()
+        │   ├── def test_relocate_moves_the_member_of_the_class_that_was_named() # Verifies that RELOCATE successfully moves a specific named class member.
+        │   ├── def test_relocate_refuses_a_name_the_file_does_not_define(symbol) # Verifies that RELOCATE refuses to act on symbols not present in the target file.
+        │   ├── def test_relocate_asks_which_one_when_a_name_fits_several() # Verifies that RELOCATE reports ambiguity when a name matches multiple symbols.
         │   ├── def test_relocate_takes_the_part_whose_full_name_was_written(symbol, moved) # A top-level function has no longer name, so its own name has to be enough while a method shares it.
         │   └── def test_relocate_leaves_a_method_that_only_shares_the_name() # The target's Other.go is not the go that arrives, and its being there doesn't mean the move is done.
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...
@@ -2249,12 +2249,15 @@ insetu/
         │   └── class TestDevSqlIsReadOnly(_StoreCase) # The dev SQL console reads; it never writes, changes a schema, sets a pragma, attaches a file or creates a database.
         ├── test_ext_preview_unit.py # Unittest suite for passive framework detection and preview server lifecycle.
         │   ├── class TestExtPreviewUnit(unittest.TestCase) # Tests passive framework detection and the lifecycle of the extension preview server.
-        │   ├── def test_every_static_server_launch_runs_isolated() # #145 (Fable, check 2; Gemini's session close found the second launch): the static server runs with python -I, so a module a machine wrote in...
-        │   └── def test_preview_first_start_takes_the_first_free_port_of_the_apps_range(agent_workspace, monkeypatch, app_auto_ports)
+        │   ├── def test_every_static_server_launch_runs_isolated() # Verifies that all static server launches include the -I flag to prevent standard library shadowing.
+        │   └── def test_preview_first_start_takes_the_first_free_port_of_the_apps_range(agent_workspace, monkeypatch, app_auto_ports) # Verifies that the preview server allocates the first available port within the allowed range.
         ├── test_fallback_bridge.py # Unit tests for the Lifeboat recovery bridge block parser, genesis patches, and recovery endpoints.
         │   └── class TestFallbackBridge(unittest.TestCase) # Tests the recovery bridge block parser, genesis patches, and lifeboat-specific endpoints.
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
         │   └── class TestForwardedHeaderMembraneRule(unittest.TestCase) # S1: inSetu never reads client-identity forwarding headers; akasa's classify_peer() is the single source of truth.
+        ├── test_fs_refused_writes.py # What the file routes answer when a write is refused (403 with the reason, nothing changed) and when it fails (500).
+        │   ├── def upload_of(uri)  # The form that uploads a file over `uri` (fs.upload takes no JSON).
+        │   └── class TestFsRefusedWrites(unittest.TestCase)
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
         │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
         │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.
@@ -2287,16 +2290,16 @@ insetu/
         ├── test_import_order.py    # Ensures every core entry point imports first in a fresh interpreter (sdk/utils_core cycle).
         │   └── class TestImportOrder(unittest.TestCase) # Every core entry point must import cleanly as the FIRST insetu import of a fresh interpreter (sdk <-> utils_core cycle).
         ├── test_js_behavioral_units.py # Behavioral unit tests executing real frontend ES modules (insetu_sdk.js, ui_file_tree.js, fs.js, bridge.js) in Node via js_loader.mjs withou...
-        │   └── class TestJsBehavioralUnits(unittest.TestCase) # Executes frontend ES modules in Node.js to verify URI, file tree, and Bridge state machines.
+        │   └── class TestJsBehavioralUnits(unittest.TestCase) # Executes frontend ES modules in Node.js to verify URI, file tree, manifest, and Bridge state machines.
         ├── test_languages_symbol_lookup.py # Finding a named part of a file, for every language.
         │   ├── def either_way(request) # tree-sitter is an optional install, so what holds with it has to hold without it.
         │   ├── def test_a_javascript_member_comes_from_the_owner_that_was_named(either_way, file, name, lines) # Another class's member of the same name never comes instead.
         │   ├── def test_a_javascript_member_ends_where_the_parser_says() # The text rule stops too early in a body like this one, so the parser decides when there is one.
         │   ├── def test_a_part_that_cannot_be_cut_out_is_not_found(either_way, file, name) # A wrong or empty answer here makes RELOCATE cut other code, or report a move it didn't make.
-        │   ├── def test_a_bare_name_is_every_part_with_that_name_top_level_first(either_way, file, name, parts)
+        │   ├── def test_a_bare_name_is_every_part_with_that_name_top_level_first(either_way, file, name, parts) # Verifies that searching for a name returns all matching parts, prioritizing top-level definitions.
         │   ├── def test_a_single_answer_is_the_first_of_all_the_parts(file, name) # cartographer.extract and the stale-comment check take one answer, so the order decides which.
         │   ├── def test_every_language_answers_both_ways(ext) # A name nobody has: an empty list and None, from the same contract, with nothing to check for first.
-        │   ├── def test_a_heading_is_matched_by_its_text_then_its_slug_then_a_part_of_it(name, lines)
+        │   ├── def test_a_heading_is_matched_by_its_text_then_its_slug_then_a_part_of_it(name, lines) # Verifies that markdown headings are correctly resolved via text match, slug, or partial match.
         │   └── def test_the_lookup_takes_every_name_that_scope_boundaries_lists(file) # A search prints these names, so each has to bring its own lines back.
         ├── test_legacy_migration_failures.py # A refused migration write is logged, not swallowed (red before this change).
         │   ├── class TestLegacyMigrationWriteFailures(unittest.TestCase) # Verifies refused legacy boot migration writes log warnings and emit system_error without touching stdout.
@@ -2312,7 +2315,7 @@ insetu/
         ├── test_llm_pool_precedence.py # Tests LLM routing precedence: saved pool, then explicit legacy settings, then the default pool.
         │   └── class TestLlmPoolPrecedence(unittest.TestCase) # Routing precedence: saved pool/profiles, then explicitly saved legacy settings, then the schema's default pool.
         ├── test_machine_authority.py # What machines may do, against the real app: no route returns a secret, MCP exposure and the routine ban agree, hidden capabilities aren't ca...
-        │   ├── def run_scenario(name, timeout, env)
+        │   ├── def run_scenario(name, timeout, env) # Executes a machine scenario subprocess and parses the JSON result from its stdout.
         │   ├── class TestMachineAuthority(unittest.TestCase) # Tests security boundaries, MCP exposure, origin constraints, and repository access protections for machines.
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
@@ -2374,7 +2377,7 @@ insetu/
         │   ├── class TestParallelLogicRegistry(unittest.TestCase) # The registry itself: complete entries whose named definitions exist on both sides.
         │   └── class TestParallelLogicCases(unittest.TestCase) # The shared cases, run through both implementations.
         ├── test_paste_handlers_js.py # The browser's two paste handlers know a pasted block and send it.
-        │   └── def test_a_pasted_block_is_sent_with_the_pinned_repositories(where, url, opened)
+        │   └── def test_a_pasted_block_is_sent_with_the_pinned_repositories(where, url, opened) # Verifies via Node.js that the browser correctly transmits pasted blocks to the specified endpoints.
         ├── test_patch_text_cleanup.py # Stray fences after lifting patches out of a message, and the protocol's examples.
         │   ├── class TestStripPatchesKeepProse(unittest.TestCase) # A chat message keeps its prose and loses every fence that held only patches, with no stray backticks.
         │   └── class TestProtocolExamplesAreNotStaged(unittest.TestCase) # Pasting a context pack that carries the patch protocol stages none of the protocol's own examples.
@@ -2461,29 +2464,29 @@ insetu/
         ├── test_python_version_floor_rule.py # Checks the Python version floor rule: the f-string forms only Python 3.12 accepts, newer-only statements and standard-library names, guarded...
         │   └── class TestPythonVersionFloorRule(unittest.TestCase) # PYTHON_VERSION_FLOOR finds newer-only syntax and standard-library names from any Python version.
         ├── test_query_pack_pasted_blocks.py # What a pasted QUERY_CONTEXT or TEXT_SEARCH block brings back.
-        │   ├── def test_a_named_part_comes_without_the_rest_of_its_file(shop, asked, wanted, unwanted)
-        │   ├── def test_several_parts_of_one_file_each_come_once(shop)
-        │   ├── def test_a_plain_file_line_still_brings_the_whole_file_once(shop)
+        │   ├── def test_a_named_part_comes_without_the_rest_of_its_file(shop, asked, wanted, unwanted) # Verifies that requested symbol parts are returned exclusively, excluding unrelated file content.
+        │   ├── def test_several_parts_of_one_file_each_come_once(shop) # Verifies that duplicate requests for the same file part are deduplicated in the resulting pack.
+        │   ├── def test_a_plain_file_line_still_brings_the_whole_file_once(shop) # Verifies that requesting a file path in a query brings the entire file content exactly once.
         │   ├── def test_what_does_not_come_as_asked_gets_a_note(shop, asked, said, brought, ...) # The rest of the pack still comes, and one line of the notes at the top holds all of `said`.
-        │   ├── def test_a_path_and_name_are_read_as_written_wherever_they_stand_on_the_line(shop, line, parts)
-        │   ├── def test_the_code_index_comes_as_a_tree_of_file_names(shop)
-        │   ├── def test_every_part_with_the_name_comes_under_its_full_name(shop, asked, brought)
-        │   ├── def test_parts_with_one_name_that_come_to_over_300_lines_are_listed_instead(shop, asked, brought)
-        │   ├── def test_a_block_of_dashes_is_a_list_and_one_dash_is_a_drop(shop)
-        │   ├── def test_a_part_inside_another_part_is_not_sent_twice(shop, asked, term, brought)
+        │   ├── def test_a_path_and_name_are_read_as_written_wherever_they_stand_on_the_line(shop, line, parts) # Verifies that file paths and anchors are correctly parsed from various line formats and contexts.
+        │   ├── def test_the_code_index_comes_as_a_tree_of_file_names(shop) # Verifies that querying the CODE_INDEX yields a file name list without index-specific metadata lines.
+        │   ├── def test_every_part_with_the_name_comes_under_its_full_name(shop, asked, brought) # Verifies that queried symbols retrieve all matching definitions and include a summary note.
+        │   ├── def test_parts_with_one_name_that_come_to_over_300_lines_are_listed_instead(shop, asked, brought) # Verifies that queries exceeding 300 lines provide a list of parts instead of the full content.
+        │   ├── def test_a_block_of_dashes_is_a_list_and_one_dash_is_a_drop(shop) # Verifies that hyphen-prefixed lists are parsed as collections, while single dashes indicate exclusion.
+        │   ├── def test_a_part_inside_another_part_is_not_sent_twice(shop, asked, term, brought) # Verifies that nested parts are deduplicated in the query result output.
         │   ├── def test_no_secret_reaches_the_pack_and_the_changed_parts_are_named(shop, text, changed) # A changed part no longer matches its file, so whoever patches from it has to know.
-        │   ├── def test_only_fifty_lines_and_fifty_terms_are_read_and_the_rest_are_named(shop)
-        │   ├── def test_a_pasted_text_search_lists_every_line_under_the_part_it_sits_in(shop)
-        │   ├── def test_a_term_is_read_without_its_bullet_and_with_its_own_marks(shop, line, found)
-        │   ├── def test_defined_marks_the_line_that_defines_the_term_and_no_other(shop, file, code, defined)
+        │   ├── def test_only_fifty_lines_and_fifty_terms_are_read_and_the_rest_are_named(shop) # Verifies that query results are truncated to fifty lines/terms with excess items summarized by name.
+        │   ├── def test_a_pasted_text_search_lists_every_line_under_the_part_it_sits_in(shop) # Verifies that text searches map hits to their corresponding file parts.
+        │   ├── def test_a_term_is_read_without_its_bullet_and_with_its_own_marks(shop, line, found) # Verifies that search terms are extracted by stripping list bullets while preserving syntax marks.
+        │   ├── def test_defined_marks_the_line_that_defines_the_term_and_no_other(shop, file, code, defined) # Verifies that only the primary definition line is marked for a searched term.
         │   ├── def test_defined_matches_a_name_the_way_the_search_does(shop) # `.`, `/` and `_` are the same to a search, so `term.x` finds term_x and marks where it is defined.
         │   ├── def test_a_search_carries_the_whole_function_around_each_hit(shop) # The hit is in a function inside `second`; `second` comes whole, once.
         │   ├── def test_every_name_a_search_prints_brings_its_lines_back(shop) # Each printed name, asked for alone, has to bring the lines that were listed under it.
         │   ├── def test_a_vendored_hit_brings_its_line_and_nothing_to_ask_for(shop) # Vendored files aren't in the topology, so a name in one couldn't be asked back.
-        │   ├── def test_functions_go_in_smallest_first_and_are_never_cut(shop) # 200,000 tokens is the assumed window, so sources may take 20,000 tokens, about 80 KB.
-        │   ├── def test_a_search_covers_the_pinned_repositories_or_all_of_them(shop, pinned, far)
+        │   ├── def test_functions_go_in_smallest_first_and_are_never_cut(shop) # Verifies that context-pack sources are prioritized by size and not truncated when exceeding token limits.
+        │   ├── def test_a_search_covers_the_pinned_repositories_or_all_of_them(shop, pinned, far) # Verifies that searches are scoped to pinned repositories or default to all if none are provided.
         │   ├── def test_a_pasted_search_leaves_out_the_code_index_and_the_capability_does_not(shop) # gather.text_search itself keeps the index and its answer's shape.
-        │   ├── def test_both_blocks_in_one_reply_make_one_pack(shop)
+        │   ├── def test_both_blocks_in_one_reply_make_one_pack(shop) # Verifies that multiple query/search blocks in a single reply are consolidated into a single package.
         │   └── def test_an_expired_pack_comes_back_as_it_was(shop, text) # It is made again from what was asked, not from the list of files, which would bring whole files.
         ├── test_readonly_gate_exact_headers.py # Round 1: the read-only gate and the bridge agree on the file a patch writes.
         │   └── class TestReadonlyGateExactHeaders(unittest.TestCase) # Tests bridge and read-only gate alignment for file path resolution and header exactness.
@@ -2520,7 +2523,7 @@ insetu/
         │   ├── def test_run_pins_exempt_from_soft_ceiling_slicing(agent_workspace) # Row 6: Both vfs:// code and ctx:// run pins stay at full lens over context_soft_ceiling, while non-pinned scout_hop1 code files slice.
         │   ├── def test_run_pins_preserved_on_turn_start_and_scout_expansion(agent_workspace, seed_api_llm_profile, mode, routine_id) # Row 7: Both turn-start seeding and scout expansion mount ctx:// and vfs:// run pins read-only at full lens with source='run_pin' (upgrading...
         │   ├── def test_run_pin_target_upgrades_scout_source_and_stays_full_over_ceiling(agent_workspace) # I-4: A run pin that is also the active step's target upgrades scout_hop1/auto to run_pin (preserving user_pinned/constitution) and stays ful...
-        │   ├── def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_workspace) # Guard (Row 8): engine_agent.py preserves both ctx:// and vfs:// run pins in rewind snapshots and when hydrating run_pinned_files into routin...
+        │   ├── def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_workspace) # Guard (Row 8): engine_agent.py preserves both ctx:// and vfs:// run pins in rewind snapshots and when hydrating run_pinned_files into routine_inputs.
         │   └── def test_expand_scouted_records_run_pins_on_targetless_and_completed_plans(agent_workspace, case) # Third Review Item 1: expand_scouted_working_set_targets records run_pinned_files even when the active step has no targets/reads or all tasks...
         ├── test_sdk_improvements.py # Unit tests for ctx.create_entity_file, declarative volume migrations, and worker contract fitness rules.
         │   └── class TestSdkImprovements(unittest.TestCase) # Tests core SDK utilities including VFS operations, capability dispatch, and agent execution logic.
@@ -2541,7 +2544,7 @@ insetu/
         │   └── class TestTheLateTurnEndRace(_TurnCase) # Bridge-cut find bc-r3r-O-01 (round 4): a turn's end decided "mine" under the lock but released the lease outside it, so a step registered in...
         ├── test_session_readonly_writes.py # Round 3: read-only is the session's, every machine write checks it where it writes, and MCP is read-only.
         │   ├── class TestSessionReadonlyWrites(unittest.TestCase) # Tests read-only constraints for machine writes, session registration, and MCP/routine-based write refusals.
-        │   └── def test_session_write_gate_is_in_place_for_every_test_whichever_ran_before(take)
+        │   └── def test_session_write_gate_is_in_place_for_every_test_whichever_ran_before(take) # Verifies that the session write authorization guard is correctly installed and active across tests.
         ├── test_session_rule_identities.py # Phase 4: the session rule on identities in the write-rules order.
         │   ├── class TestReadOnlyComesFirst(_SessionCase) # Ensures that read-only session restrictions take precedence over file write attempts for specific targets.
         │   └── class TestNoSession(_SessionCase) # Confirms that operations without an active session are refused unless they fall into exempt categories.
@@ -2828,11 +2831,11 @@ insetu/
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   ├── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
-        │   ├── def test_topology_worker_in_the_app_waits_two_seconds_before_reading_the_changes(agent_workspace, monkeypatch, app_settle_seconds)
-        │   ├── def test_topology_changes_left_by_a_test_start_no_job_in_the_next(agent_workspace, monkeypatch)
-        │   └── def test_topology_worker_under_the_suite_does_not_wait(agent_workspace, monkeypatch)
+        │   ├── def test_topology_worker_in_the_app_waits_two_seconds_before_reading_the_changes(agent_workspace, monkeypatch, app_settle_seconds) # Verifies that the topology worker enforces a settling delay before processing new changes.
+        │   ├── def test_topology_changes_left_by_a_test_start_no_job_in_the_next(agent_workspace, monkeypatch) # Verifies that leftover topology changes do not trigger unintended jobs in subsequent tests.
+        │   └── def test_topology_worker_under_the_suite_does_not_wait(agent_workspace, monkeypatch) # Verifies that the topology worker processes changes immediately during test suite execution.
         ├── test_turn_settlement.py # Unit and fitness tests for Sprint A2.9 atomic turn settlement, single SQL writer per session table, concurrent seq allocation, cross-DB comm...
-        │   └── class TestTurnSettlement(unittest.TestCase) # Verifies atomic turn settlement, concurrent sequence allocation, cross-DB recovery, and session state integrity.
+        │   └── class TestTurnSettlement(unittest.TestCase) # Verifies atomic turn settlement, concurrent sequence allocation, cross-DB recovery, and session-table fitness rules.
         ├── test_upkeep_stale.py    # A held upkeep write leaves a stale record, is never reported done while stale, and is redone once the hold is released or its lease lapses;...
         │   ├── class TestUpkeepHeldByReadOnly(BridgeCase) # KEEP
         │   ├── class TestEveryHold(BridgeCase) # Round 2 (Opus 1, 2): upkeep respects every registered hold, whoever triggered it, with or without a session of its own; a partial run releas...
@@ -2842,7 +2845,7 @@ insetu/
         ├── test_vendor_lock.py     # Tests sutram.lock.json and codemirror.lock.json provenance, stale-file pruning, drift detection, and the committed vendor trees.
         │   └── class TestVendorLock(unittest.TestCase) # The vendor locks record vendored build provenance and catch drift against committed files.
         ├── test_vfs_three_way_merge.py # Unit tests for 3-way OCC text merging, ancestor ring buffers, and conflict fallback files.
-        │   └── class TestVfsThreeWayMerge(unittest.TestCase) # Tests OCC-based three-way text merging, ancestor tracking, and collision conflict resolution.
+        │   └── class TestVfsThreeWayMerge(unittest.TestCase) # Tests OCC-based three-way text merging, ancestor ring buffers, and conflict fallback files.
         ├── test_view_activated_ban.py # Synthetic tests for LEGACY_VIEW_ACTIVATED_BAN: flags a handler and a call, allows the new hook and mentions in comments.
         │   └── class TestViewActivatedBan(unittest.TestCase) # Tests that LEGACY_VIEW_ACTIVATED_BAN flags prohibited handlers and calls while allowing new hooks.
         ├── test_wave1_ratchets.py  # Wave 1 line-count ratchets and re-export contract tests for the System & Core Utils decomposition.

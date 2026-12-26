@@ -39,7 +39,7 @@ import threading
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
-from insetu.core.sdk import (FileIdentity, UnresolvablePath, acquire_lease, carry_lease, current_leases, execution_frame,
+from insetu.core.sdk import (AuthorityRefusal, FileIdentity, UnresolvablePath, acquire_lease, carry_lease, current_leases, execution_frame,
                              file_identity, get_control_dir_name, get_current_baggage, get_current_frame,
                              get_current_origin, get_daemon_cwd, get_tenant_control_dir, hooks,
                              is_protected_vfs_target, lease_is_live, origin_class, path_identity,
@@ -83,7 +83,7 @@ def _reset_state() -> None:
 register_state_reset(_reset_state)
 
 
-class SessionWriteRefused(PermissionError):
+class SessionWriteRefused(AuthorityRefusal):
     """A machine write the session rule refuses: a read-only file of its session, or a workspace file with no session."""
 
 

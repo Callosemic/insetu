@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypedDict, Optional, List, Dict, Any, Tuple, Union
 import werkzeug.utils
 from flask import request, send_file
-from insetu.core.sdk import InSetuExtension, authorize_vfs_read, authorize_vfs_write, hooks, is_protected_vfs_target
+from insetu.core.sdk import AuthorityRefusal, InSetuExtension, MissingOriginError, authorize_vfs_read, authorize_vfs_write, hooks, is_protected_vfs_target
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
@@ -32,6 +32,10 @@ fs_bp = InSetuExtension(
     core=True
 )
 __depends__ = []
+
+# Raised again by the write routes that catch every Exception: akasa's route wrapper answers a refusal with 403 and its reason, as for fs.fetch, and a
+# missing origin is a bug to be seen.
+_NOT_A_FAULT = (AuthorityRefusal, MissingOriginError)
 
 
 class FileTargetPayload(TypedDict):
@@ -404,6 +408,8 @@ def api_fs_move(ctx):
                 {"filepath": dst_uri, "operation": "save", "relocated_from": src_uri},
             ])
         return res, code
+    except _NOT_A_FAULT:
+        raise
     except Exception as e:
         try:
             hooks.emit_background('system_error', source="VFS:Move", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=json.dumps(ctx.payload or {}), workspace_id=workspace_id)
@@ -443,6 +449,8 @@ def api_fs_archive(ctx):
                 {"filepath": rel_dest, "operation": "save", "relocated_from": src_uri},
             ])
         return res, code
+    except _NOT_A_FAULT:
+        raise
     except Exception as e:
         try:
             hooks.emit_background('system_error', source="VFS:Archive", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=json.dumps(ctx.payload or {}), workspace_id=workspace_id)
@@ -463,6 +471,8 @@ def api_fs_delete(ctx):
         if isinstance(res, dict) and code < 400:
             res.setdefault("mutations", [{"filepath": target_uri, "operation": "delete"}])
         return res, code
+    except _NOT_A_FAULT:
+        raise
     except Exception as e:
         try:
             hooks.emit_background('system_error', source="VFS:Delete", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=json.dumps(ctx.payload or {}), workspace_id=workspace_id)
@@ -550,6 +560,8 @@ def api_fs_bulk(ctx):
                     })
             res.setdefault("mutations", receipt_mutations)
         return res, code
+    except _NOT_A_FAULT:
+        raise
     except Exception as e:
         try:
             hooks.emit_background('system_error', source="VFS:Bulk", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=json.dumps(ctx.payload or {}), workspace_id=workspace_id)
@@ -683,6 +695,8 @@ def api_fs_save(ctx):
                 result["merged_content"] = content
                 result["message"] = "Merged concurrent edits cleanly."
         return result
+    except _NOT_A_FAULT:
+        raise
     except Exception as e:
         try:
             # Masking content string to prevent payload blowout in the ledger
