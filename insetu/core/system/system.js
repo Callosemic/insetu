@@ -1302,10 +1302,10 @@ export async function executeWorkspaceMutation(path, payload, options = {}) {
             const toastStore = window.inSetu?.stores?.Toast || window.Sutram?.stores?.Toast;
             if (toastStore && typeof toastStore.getState === 'function') {
                 const isQueuedOffline = data && data.job_id === 'offline_queue';
+                const isNotAllDone = data?.status === 'pending_confirmation' || Boolean(data?.refused?.length || data?.protected?.length);
                 const UriCls = window.inSetu?.utils?.InSetuURI;
                 const targetName = (payload?.filepath && UriCls) ? new UriCls(payload.filepath).basename : '';
-                let toastMsg = options.successMessage || '';
-
+                let toastMsg = (typeof options.successMessage === 'function' ? options.successMessage(data) : options.successMessage) || '';
                 if (!toastMsg) {
                     if (isQueuedOffline) {
                         toastMsg = `Queued offline: ${targetName || cleanPath}`;
@@ -1317,7 +1317,7 @@ export async function executeWorkspaceMutation(path, payload, options = {}) {
                     } else if (cleanPath === 'fs/archive') {
                         toastMsg = `Archived ${targetName || 'item'}`;
                     } else if (cleanPath === 'fs/delete') {
-                        toastMsg = `Deleted ${targetName || 'item'}`;
+                        toastMsg = isNotAllDone ? data.message : `Deleted ${targetName || 'item'}`;
                     } else if (cleanPath === 'fs/upload') {
                         toastMsg = data?.message || 'Upload complete';
                     } else if (cleanPath === 'fs/bulk') {
@@ -1328,7 +1328,7 @@ export async function executeWorkspaceMutation(path, payload, options = {}) {
                 }
 
                 if (toastMsg) {
-                    toastStore.getState().addToast(toastMsg, isQueuedOffline ? 'warning' : 'success', 3000);
+                    toastStore.getState().addToast(toastMsg, isQueuedOffline || isNotAllDone ? 'warning' : 'success', isNotAllDone ? 8000 : 3000);
                 }
             }
         }

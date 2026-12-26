@@ -2287,6 +2287,12 @@ insetu/
         │   └── class TestContextPartPacking(unittest.TestCase) # Split blocks read back whole from consecutive parts, within the byte limit.
         ├── test_dag_fault_quarantine.py # Behavioral unit tests verifying Two-Tier DAG-Aware Fault Quarantine across Tier 2 Core modules and Tier 3 extensions.
         │   └── class TestDagFaultQuarantine(unittest.TestCase) # Verifies that a fault in a non-foundational Core module or Tier 3 extension quarantines only its DAG dependents.
+        ├── test_delete_messages_js.py # What the browser says and keeps on screen after a delete, by the server's answer.
+        │   ├── def test_a_single_delete_that_was_taken_closes_the_file(answer)
+        │   ├── def test_a_single_delete_held_for_a_person_says_so_and_keeps_the_file()
+        │   ├── def test_a_bulk_delete_that_was_taken_whole_counts_every_item(answer)
+        │   ├── def test_a_bulk_delete_done_in_part_names_the_rest_and_keeps_it(path, reason, extra)
+        │   └── def test_saving_a_protected_file_keeps_its_own_message() # Its answer says `protected` too, but it was written.
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
         │   └── class TestDevExecExposure(unittest.TestCase) # Tests that dev.exec is neither listed nor callable by MCP and is banned in routines.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...

@@ -862,7 +862,8 @@ async function _deleteVfsNode(rawPath, isDir, options = {}) {
         deletedMutations: [normPath],
         loadingText: options.loadingText || 'Deleting...',
         silent: !!options.silent,
-        onSuccess: () => {
+        onSuccess: (data) => {
+            if (data?.status === 'pending_confirmation') return; // a protected file: still there until a person confirms
             _evictDeletedNodeFromState(normPath, rawPath, isDir);
             if (options.onSuccess) options.onSuccess();
         }
@@ -990,6 +991,10 @@ export async function executeBulkDelete(items) {
         rawPath: target.path,
         is_dir: !!target.isDir
     }));
+    // The items the server took: its answer lists them as mutations. An answer without any list was queued offline, whole.
+    const taken = (data) => !data?.mutations ? operations : operations.filter(op =>
+        data.mutations.some(m => normalizeVfsURI(m.filepath).replace(/\/+$/, '') === op.filepath));
+    const outcome = (data) => taken(data).length === operations.length ? `Deleted ${operations.length} item(s)` : data.message;
 
     await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', {
         operations: operations.map(({ action, filepath, is_dir }) => ({ action, filepath, is_dir }))
@@ -997,15 +1002,11 @@ export async function executeBulkDelete(items) {
         collapseKey: `vfs:bulk:delete:${Date.now()}`,
         deletedMutations: operations.map(op => op.filepath),
         loadingText: `Deleting ${operations.length} item(s)...`,
-        successMessage: `Deleted ${operations.length} item(s)`,
-        onSuccess: () => {
-            operations.forEach(op => {
-                _evictDeletedNodeFromState(op.filepath, op.rawPath, op.is_dir);
-            });
+        successMessage: outcome,
+        onSuccess: (data) => {
+            taken(data).forEach(op => _evictDeletedNodeFromState(op.filepath, op.rawPath, op.is_dir));
             SelectionStore.getState().clearSelection();
-            if (window.inSetu.ui?.setGlobalStatus) {
-                window.inSetu.ui.setGlobalStatus(`Deleted ${operations.length} item(s)`, 3000);
-            }
+            window.inSetu.ui?.setGlobalStatus?.(outcome(data), 3000);
         }
     });
 }
