@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import TypedDict, Optional, List, Dict, Any, Tuple, Union
 import werkzeug.utils
 from flask import request, send_file
-from insetu.core.sdk import AuthorityRefusal, InSetuExtension, MissingOriginError, authorize_vfs_read, authorize_vfs_write, hooks, is_protected_vfs_target
+from insetu.core.sdk import (NOT_A_FAULT, InSetuExtension, UnresolvablePath, VFSWriteRefused, authorize_vfs_read, authorize_vfs_write,
+                             file_identity, get_current_origin, hooks, is_protected_vfs_target)
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
@@ -33,9 +34,27 @@ fs_bp = InSetuExtension(
 )
 __depends__ = []
 
-# Raised again by the write routes that catch every Exception: akasa's route wrapper answers a refusal with 403 and its reason, as for fs.fetch, and a
-# missing origin is a bug to be seen.
-_NOT_A_FAULT = (AuthorityRefusal, MissingOriginError)
+
+def _queued(answer: Dict[str, Any]) -> bool:
+    """Whether the VFS queued the write it gave this answer for. A refusal it returned is raised, to be answered like one it raises: 400
+    when the path names no file, else 403. False for the protected-file handler's own answer (held for a person, or refused in its words)."""
+    if answer.get("status") == "error" and not answer.get("protected"):
+        raise _refusal(answer.get("refused") or [], answer.get("message"))
+    return answer.get("status") == "accepted"
+
+
+def _is_template(filepath: str) -> Dict[str, Any]:
+    return {"filepath": filepath, "kind": "read_only", "reason": f"'{filepath}': built-in module templates are read-only."}
+
+
+def _is_a_folder(filepath: str) -> Dict[str, Any]:
+    return {"filepath": filepath, "kind": "invalid", "reason": f"'{filepath}' is a folder, not a file."}
+
+
+def _refusal(refused: List[Dict[str, Any]], message: Optional[str] = None) -> VFSWriteRefused:
+    names_no_file = bool(refused) and all(r.get("kind") in ("invalid", "unresolvable") for r in refused)
+    reason = message or "; ".join(dict.fromkeys(str(r.get("reason")) for r in refused))
+    return VFSWriteRefused({"status": "error", "message": reason, "refused": refused}, status_code=400 if names_no_file else 403)
 
 
 class FileTargetPayload(TypedDict):
@@ -402,13 +421,13 @@ def api_fs_move(ctx):
         src_uri = str(InSetuURI(filepath))
         dst_uri = str(InSetuURI(dest_path))
         res, code = ctx.vfs.move(src_uri, dst_uri)
-        if isinstance(res, dict) and code < 400:
+        if _queued(res):
             res.setdefault("mutations", [
                 {"filepath": src_uri, "operation": "delete", "relocated_to": dst_uri},
                 {"filepath": dst_uri, "operation": "save", "relocated_from": src_uri},
             ])
         return res, code
-    except _NOT_A_FAULT:
+    except NOT_A_FAULT:
         raise
     except Exception as e:
         try:
@@ -440,16 +459,16 @@ def api_fs_archive(ctx):
         rel_dest = f"{scheme}://{uri.repo}/{new_path}" if uri.repo else f"{scheme}://{new_path}"
         src_uri = str(uri)
         res, code = ctx.vfs.move(src_uri, rel_dest)
-        # Retain payload signature compatibility for the frontend
-        res["new_path"] = rel_dest
-        res["message"] = "File archive queued."
-        if code < 400:
+        if _queued(res):
+            # Retain payload signature compatibility for the frontend
+            res["new_path"] = rel_dest
+            res["message"] = "File archive queued."
             res.setdefault("mutations", [
                 {"filepath": src_uri, "operation": "delete", "relocated_to": rel_dest},
                 {"filepath": rel_dest, "operation": "save", "relocated_from": src_uri},
             ])
         return res, code
-    except _NOT_A_FAULT:
+    except NOT_A_FAULT:
         raise
     except Exception as e:
         try:
@@ -468,10 +487,10 @@ def api_fs_delete(ctx):
                 return {"error": "403 Forbidden: Built-in module templates are read-only."}, 403
         target_uri = str(InSetuURI(filepath))
         res, code = ctx.vfs.delete(target_uri)
-        if isinstance(res, dict) and code < 400:
+        if _queued(res):
             res.setdefault("mutations", [{"filepath": target_uri, "operation": "delete"}])
         return res, code
-    except _NOT_A_FAULT:
+    except NOT_A_FAULT:
         raise
     except Exception as e:
         try:
@@ -496,7 +515,7 @@ def api_fs_bulk(ctx):
         if not raw_ops or not isinstance(raw_ops, list):
             return {"error": "A non-empty 'operations' list is required"}, 400
 
-        normalized_ops = []
+        normalized_ops, refused = [], []
         for item in raw_ops:
             act = (item.get("action") or "").strip().lower()
             fp = (item.get("filepath") or "").strip()
@@ -504,6 +523,7 @@ def api_fs_bulk(ctx):
                 continue
             dest_cand = item.get("dest_path", "")
             if InSetuURI.from_external_input(fp).is_readonly_template or (dest_cand and InSetuURI.from_external_input(dest_cand).is_readonly_template):
+                refused.append(_is_template(fp if InSetuURI.from_external_input(fp).is_readonly_template else dest_cand))
                 continue
             src_uri_obj = InSetuURI(fp)
             src_uri = str(src_uri_obj)
@@ -539,11 +559,24 @@ def api_fs_bulk(ctx):
                     "is_dir": bool(item.get("is_dir"))
                 })
         if not normalized_ops:
+            if refused:
+                raise _refusal(refused)
             return {"error": "No valid bulk operations provided"}, 400
         res, code = ctx.vfs.bulk(normalized_ops)
-        if isinstance(res, dict) and code < 400:
+        if _queued(res):
+            queued = [op for op, ticket in zip(normalized_ops, res["tickets"]) if ticket is not None]
+            held = [answer for answer in res.get("protected", []) if answer["status_code"] < 400]
+            refused += res.get("refused", []) + [{"filepath": answer["filepath"], "kind": "protected", "reason": answer.get("message")}
+                                                 for answer in res.get("protected", []) if answer["status_code"] >= 400]
+            if refused and not queued and not held:
+                raise _refusal(refused)
+            if refused:
+                res["refused"] = refused
+            if refused or held:
+                not_done = [r["reason"] for r in refused] + [answer.get("message") for answer in held]
+                res["message"] += f" Not done: {'; '.join(dict.fromkeys(map(str, not_done)))}"
             receipt_mutations = []
-            for op in normalized_ops:
+            for op in queued:
                 suffix = "/" if op.get("is_dir") else ""
                 if op["action"] == "delete":
                     receipt_mutations.append({"filepath": op["filepath"] + suffix, "operation": "delete"})
@@ -560,7 +593,7 @@ def api_fs_bulk(ctx):
                     })
             res.setdefault("mutations", receipt_mutations)
         return res, code
-    except _NOT_A_FAULT:
+    except NOT_A_FAULT:
         raise
     except Exception as e:
         try:
@@ -578,25 +611,57 @@ class FileUploadResponse(TypedDict):
     filepaths: List[str]
 @fs_bp.route('upload', methods=['POST'], request_schema=FileUploadRequest, response_schema=FileUploadResponse, docstring="[sync] Uploads multiple files via multipart/form-data to a specified directory.")
 def api_fs_upload(ctx):
-    """Native multipart/form-data uploader that asks authorize_vfs_write for every destination before writing any."""
+    """Native multipart/form-data uploader. It writes outside the VFS, so it applies the VFS's rules itself, to every file before writing any."""
+    try:
+        return _store_uploads(ctx)
+    except NOT_A_FAULT:
+        raise
+    except Exception as e:
+        try:
+            safe_payload = {"dest_dir": (ctx.payload or {}).get("dest_dir")}
+            hooks.emit_background('system_error', source="VFS:Upload", error_type=type(e).__name__, message=str(e), traceback=traceback.format_exc(), payload=json.dumps(safe_payload), workspace_id=ctx.workspace_id)
+        except Exception: pass
+        return {"error": f"VFS Upload Error: {str(e)}"}, 500
+def _uploadable(ctx, filepath: str) -> Tuple[Any, str]:
+    """(identity, physical path) an upload to `filepath` would write, or the refusal of one the VFS wouldn't take, or that is protected."""
+    uri = InSetuURI(filepath)
+    if get_current_origin() == "public":
+        raise _refusal([], "Public routes are strictly read-only.")
+    if uri.is_readonly_template:
+        raise _refusal([_is_template(filepath)])
+    if uri.scheme == "ws":
+        raise _refusal([{"filepath": filepath, "kind": "read_only", "reason": "Cross-workspace virtual mounts ('ws://') are strictly read-only."}])
+    if is_protected_vfs_target(filepath, ctx.workspace_id):
+        raise _refusal([{"filepath": filepath, "kind": "protected", "reason": f"'{filepath}' is a protected file, and an upload would skip its checks. "
+                                                                              "Change it in the editor, which runs them."}])
+    try:
+        identity = file_identity(filepath, ctx.workspace_id)
+    except UnresolvablePath as exc:
+        raise _refusal([{"filepath": filepath, "kind": exc.kind, "reason": str(exc)}])
+    if os.path.isdir(identity.real):
+        raise _refusal([_is_a_folder(filepath)])
+    resolved_path = ctx.resolve_path(filepath)
+    if not resolved_path:  # a link out of the volume has an identity, but the VFS writes nothing there
+        raise _refusal([{"filepath": filepath, "kind": "outside_volume", "reason": f"'{filepath}' leads out of its volume."}])
+    return identity, resolved_path
+def _store_uploads(ctx):
     workspace_id = ctx.workspace_id
     if 'file' not in request.files:
             return {"error": "No files provided"}, 400
     files = request.files.getlist('file')
     dest_dir = str(ctx.payload.get('dest_dir') or '').strip()
 
-    planned = []  # (file, logical path, physical path), all checked before any is written
+    planned, identities = [], []  # (file, logical path, physical path), all checked before any is written
     for file in files:
             if file.filename == '':
                     continue
             filename = werkzeug.utils.secure_filename(file.filename)
             target_path = f"{dest_dir.rstrip('/')}/{filename}" if dest_dir else f"vfs://{filename}"
             filepath = str(InSetuURI(target_path))
-            resolved_path = ctx.resolve_path(filepath)
-            if resolved_path:
-                planned.append((file, filepath, resolved_path))
-    # Uploads are written outside the VFS, so they ask the gate every VFS write passes (#142: no machine in .git/).
-    authorize_vfs_write(*(resolved for _f, _p, resolved in planned))
+            identity, resolved_path = _uploadable(ctx, filepath)
+            identities.append(identity)
+            planned.append((file, filepath, resolved_path))
+    authorize_vfs_write(*identities)  # the gate every VFS write passes (#142: no machine in .git/)
 
     db_conn = ctx.get_db("workers")
     uploaded_paths = []
@@ -655,6 +720,10 @@ def api_fs_save(ctx):
         base_content_fallback = data.get("base_content")
         data.pop("base_content", None)
 
+        resolved_path = ctx.resolve_path(filepath) or ""
+        above = [resolved_path, *(p.as_posix() for p in Path(resolved_path).parents)]
+        if os.path.isdir(resolved_path) and not any(map(has_pending_vfs_write, above)):  # a change queued there or above: perhaps its delete
+            raise _refusal([_is_a_folder(filepath)])
         was_merged = False
         current_disk_content = ctx.vfs.read(filepath)
         if current_disk_content is not None:
@@ -675,19 +744,21 @@ def api_fs_save(ctx):
                     conflict_name = f"{Path(filename).stem}.conflict_{int(time.time())}{Path(filename).suffix}"
                     parent_prefix = filepath.rpartition('/')[0]
                     conflict_path = f"{parent_prefix}/{conflict_name}" if parent_prefix else f"vfs://{conflict_name}"
-                    ctx.vfs.save(conflict_path, content, data={})
+                    authorize_vfs_write(resolved_path)  # who may not write the file gets no copy beside it
+                    kept = ctx.vfs.save(conflict_path, content, data={})
+                    saved = f"Changes saved to {conflict_name}" if _queued(kept) else f"Changes not saved: {kept.get('message')}"
                     reason = (
-                        f"OCC Conflict: Overlapping edits on the same line could not be auto-merged. Changes saved to {conflict_name}"
+                        f"OCC Conflict: Overlapping edits on the same line could not be auto-merged. {saved}"
                         if ancestor_text is not None
-                        else f"OCC Conflict: File was modified externally. Offline changes saved to {conflict_name}"
+                        else f"OCC Conflict: File was modified externally. {saved}"
                     )
                     return {"error": reason}, 409
         result = ctx.vfs.save(filepath, content, data)
         if isinstance(result, dict) and result.get("protected") and result.get("status") != "accepted":
             # Held for confirmation (202), or refused: a failed smoke test (422) or a forbidden change (403).
             return result, (202 if result.get("status") == "pending_confirmation" else int(result.get("status_code") or 403))
-        saved_hash = ctx.vfs.record_ancestor(filepath, content)
-        if isinstance(result, dict):
+        if _queued(result):
+            saved_hash = ctx.vfs.record_ancestor(filepath, content)
             result["base_hash"] = saved_hash
             result.setdefault("mutations", [{"filepath": filepath, "operation": "save", "base_hash": saved_hash}])
             if was_merged:
@@ -695,7 +766,7 @@ def api_fs_save(ctx):
                 result["merged_content"] = content
                 result["message"] = "Merged concurrent edits cleanly."
         return result
-    except _NOT_A_FAULT:
+    except NOT_A_FAULT:
         raise
     except Exception as e:
         try:

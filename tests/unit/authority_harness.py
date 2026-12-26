@@ -90,7 +90,7 @@ import insetu.core.sdk as insetu_sdk  # noqa: E402
 from insetu.core.mcp.engine_mcp import mcp_bp  # noqa: E402
 from insetu.core.system.engine_system import system_bp  # noqa: E402
 from akasa.auth import describe_master_key, get_boot_token, get_master_key  # noqa: E402
-from akasa.context import execution_frame, get_current_frame, get_current_origin  # noqa: E402
+from akasa.context import AuthorityRefusal, execution_frame, get_current_frame, get_current_origin  # noqa: E402
 from akasa.vfs import sync_vfs_barrier  # noqa: E402
 from insetu.core.sdk import (  # noqa: E402
     SettingsManager,
@@ -351,7 +351,7 @@ def scenario_configuration():
         elif "error" in reply or (reply.get("result") or {}).get("isError"):
             reads_failed.append(f"mcp: {cap_id}: {json.dumps(reply)[:200]}")
         routine_reply = call_as("routine", cap_id, _method="GET", **payload)
-        if routine_reply.get("refused") == "PermissionError":  # only the write branch meets Layer 2's refusal
+        if routine_reply.get("refused") == AuthorityRefusal.__name__:  # only the write branch meets Layer 2's refusal
             write_branch_reached.append(f"routine: {cap_id}: {routine_reply['message']}")
         elif "refused" in routine_reply and cap_id != "system.config":  # its read needs a Flask app context in-process
             reads_failed.append(f"routine: {cap_id}: {routine_reply['message']}")

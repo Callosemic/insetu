@@ -7,7 +7,7 @@ import uuid
 import random
 from typing import TypedDict, Optional, List, Dict, Any
 from datetime import datetime, timedelta
-from insetu.core.sdk import InSetuExtension
+from insetu.core.sdk import NOT_A_FAULT, InSetuExtension
 from insetu.core.topology.engine_topology import get_topology_files_for_repo
 from insetu.core.utils_core import (
     get_repo_path,
@@ -1151,6 +1151,8 @@ def api_tracker_new(ctx):
             tier=data.get('tier')
         )
         return {"status": "success", "filepath": new_path}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500
 @tracker_bp.route('index', methods=['GET'], docstring="Retrieves a unique index of distinct tags, sub-buckets, and status counts across active tickets.")
@@ -1418,6 +1420,8 @@ def api_tracker_transition(ctx):
             new_type=data.get('new_type')
         )
         return {"status": "success", "new_filepath": new_path}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500
 @tracker_bp.on('request_changelog_suggestions')

@@ -145,6 +145,7 @@ from akasa.vfs import (
     VFSWriteError, file_identity, path_identity, FileIdentity, UnresolvablePath, execute_vfs_batch, VFSBatchRefused,
 )
 from akasa.leases import acquire_lease, carry_lease, current_leases, lease_info, lease_is_live, release_lease, renew_lease, sweep_leases
+from akasa.vfs_tickets import VFSWriteRefused
 from akasa.state import require_config_write_permission  # session_writes chains its rule after this gate
 from akasa.workers import ChainStepSchema, ChainStepArtifact, cancel_immediate_job, resolve_dag_chain, run_parallel
 from akasa.workers.job_tracking import job_thread_runs
@@ -154,6 +155,9 @@ CORE_MODULES_TUPLE = (
     "bridge", "gather", "cartographer", "config", "editor", "fs", "system", "workers", "auth",
     "security", "topology", "offline", "llm", "agent", "prompts", "mcp", "remote", "testing",
 )
+
+# A route that answers every Exception with a 500 raises these again first: akasa's route wrapper answers a refusal, and a missing origin is a bug.
+NOT_A_FAULT = (AuthorityRefusal, VFSWriteRefused, MissingOriginError)
 
 configure_kernel, init_kernel_app, boot_kernel = _akasa.configure, _akasa.init_app, _akasa.boot
 

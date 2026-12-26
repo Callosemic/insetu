@@ -5,7 +5,7 @@ import uuid
 import datetime
 from pathlib import Path
 from typing import TypedDict, Optional, Any
-from insetu.core.sdk import InSetuExtension
+from insetu.core.sdk import NOT_A_FAULT, InSetuExtension
 from insetu.core.utils_core import parse_frontmatter, InSetuURI, slugify
 SKILLS_SCHEMA = {
     "skills_ledger": {
@@ -242,6 +242,8 @@ def log_skill_practice(ctx):
         if err:
             return {"error": err[0]}, err[1]
         return {"status": "success", "interval_days": next_interval, "next_review": next_review_date, "filepath": final_uri}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500
 
@@ -273,6 +275,8 @@ def update_skill_structure(ctx):
         if err:
             return {"error": err[0]}, err[1]
         return {"status": "success", "filepath": final_uri}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500
 
@@ -293,6 +297,8 @@ def delete_skill_item(ctx):
         ctx.vfs.delete(canon_uri)
         ctx.db.delete("skills_ledger", "filepath", canon_uri)
         return {"status": "success"}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500
 
@@ -361,5 +367,7 @@ def create_new_skill(ctx):
         ctx.sync_vfs_barrier()
         _parse_and_upsert_skill(canon_uri, workspace_id=ctx.workspace_id)
         return {"status": "success", "filepath": canon_uri}
+    except NOT_A_FAULT:
+        raise
     except Exception as e:
         return {"error": str(e)}, 500

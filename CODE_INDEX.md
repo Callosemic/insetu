@@ -2314,8 +2314,10 @@ insetu/
         ├── test_forwarded_header_rule.py # Tests the FORWARDED_HEADER_MEMBRANE fitness rule that keeps forwarding-header reads in akasa.
         │   └── class TestForwardedHeaderMembraneRule(unittest.TestCase) # S1: inSetu never reads client-identity forwarding headers; akasa's classify_peer() is the single source of truth.
         ├── test_fs_refused_writes.py # What the file routes answer when a write is refused (403 with the reason, nothing changed) and when it fails (500).
-        │   ├── def upload_of(uri)  # The form that uploads a file over `uri` (fs.upload takes no JSON).
-        │   └── class TestFsRefusedWrites(unittest.TestCase)
+        │   ├── def upload_of()     # The form that uploads a file over each of `uris`, in the first one's folder (fs.upload takes no JSON).
+        │   ├── class RefusedWriteCase(unittest.TestCase) # A repository with a file read-only in a session, and the file routes over HTTP.
+        │   ├── class TestFsRefusedWrites(RefusedWriteCase)
+        │   └── class TestTicketAndSkillRefusedWrites(RefusedWriteCase) # The tracker's and skills' routes answer every Exception with a 500, a refusal aside.
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
         │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
         │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.
