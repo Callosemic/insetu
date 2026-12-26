@@ -2031,6 +2031,7 @@ export class InSetuTrackerEditProjection extends InSetuElement {
 
         await this.sys.executeWorkspaceMutation('fs/delete', { filepath }, {
             onSuccess: (data) => {
+                if (data?.status === 'pending_confirmation') return; // a protected file: still there until a person confirms
                 if (window.Sutram?.stores?.Layout) {
                     window.Sutram.stores.Layout.getState().closeWindow('tracker:edit');
                 }

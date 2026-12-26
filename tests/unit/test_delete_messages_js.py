@@ -89,3 +89,48 @@ def test_saving_a_protected_file_keeps_its_own_message():
     answer = {"status": "accepted", "protected": True, "message": f"Saved '{PROTECTED}' after its checks passed."}
     shown = _after(answer, [(PROTECTED, False)], "await window.inSetu.sys.executeWorkspaceMutation('fs/save', { filepath: files[0].filepath });")
     assert shown["toasts"] == [["Saved pyproject.toml", "success"]]
+
+
+# Opens a file in the editor of its extension and presses Delete there. `closed` are the windows that shut.
+EDITORS = {
+    "note": ("vfs://alpha/.insetu-data/notes/plan.md", """
+await import('/static/extensions/notes/ext_notes.js');
+const Notes = window.inSetu.stores.Notes;
+Notes.setState({ editNoteFilepath: files[0].filepath, fetchNotes: () => {} });
+const editor = new (customElements.get('insetu-ext-notes-editor'))();
+editor.filepath = files[0].filepath;
+const press = () => editor._deleteNote();
+const open = () => Notes.getState().editNoteFilepath;
+"""),
+    "ticket": ("vfs://alpha/.insetu-data/tracker/tasks/open/task_1.md", """
+await import('/static/extensions/tracker/ext_tracker.js');
+const Kanban = window.inSetu.stores.Kanban;
+Kanban.setState({ editTaskForm: { filepath: files[0].filepath }, fetchTasks: () => {} });
+const press = () => new (customElements.get('insetu-tracker-edit-projection'))()._deleteTask();
+const open = () => Kanban.getState().editTaskForm.filepath;
+"""),
+}
+PRESS_DELETE = """
+shown.closed = [];
+window.Sutram.stores.Layout.setState({ closeWindow: (id) => shown.closed.push(id), unpinFromColumn: () => {} });
+await press();
+shown.open = open();
+"""
+
+
+@pytest.mark.parametrize("editor", EDITORS)
+def test_a_delete_held_for_a_person_keeps_the_editor_open(editor):
+    path, page = EDITORS[editor]
+    held = HELD.format(path)
+    shown = _after({"status": "pending_confirmation", "protected": True, "message": held}, [(path, False)], page + PRESS_DELETE)
+    assert shown["closed"] == []
+    assert shown["open"] == path
+    assert shown["toasts"] == [[held, "warning"]]
+
+
+@pytest.mark.parametrize("editor, window", [("note", "notes:editor"), ("ticket", "tracker:edit")])
+@pytest.mark.parametrize("answer", [{"mutations": []}, {"job_id": "offline_queue"}], ids=["online", "offline"])
+def test_a_delete_that_was_taken_closes_the_editor(editor, window, answer):
+    path, page = EDITORS[editor]
+    shown = _after({"status": "accepted", **answer}, [(path, False)], page + PRESS_DELETE)
+    assert window in shown["closed"]

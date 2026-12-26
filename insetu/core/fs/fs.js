@@ -869,6 +869,27 @@ async function _deleteVfsNode(rawPath, isDir, options = {}) {
         }
     });
 }
+// Moves, archives or deletes several items in one request, and then says how many the server took. Its answer lists each
+// as a 'delete' of its old place, and names the rest in its message. An answer without any list was queued offline, whole.
+async function _runBulk(operations, doing, done, onTaken) {
+    const taken = (data) => !data?.mutations ? operations : operations.filter(op => data.mutations.some(m =>
+        m.operation === 'delete' && normalizeVfsURI(m.filepath).replace(/\/+$/, '') === op.filepath));
+    const outcome = (data) => taken(data).length === operations.length ? done : data.message;
+
+    await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', { operations: operations.map(({ rawPath, ...op }) => op) }, {
+        collapseKey: `vfs:bulk:${operations[0].action}:${Date.now()}`,
+        pendingMutations: operations.map(op => op.dest_path).filter(Boolean),
+        deletedMutations: operations.map(op => op.filepath),
+        loadingText: `${doing} ${operations.length} item(s)...`,
+        successMessage: outcome,
+        onSuccess: (data) => {
+            if (onTaken) taken(data).forEach(onTaken);
+            SelectionStore.getState().clearSelection();
+            window.inSetu.ui?.setGlobalStatus?.(outcome(data), 3000);
+        }
+    });
+}
+
 export async function executeBulkMove(items) {
     const targets = pruneSubsumedTargets(items);
     if (targets.length === 0) return;
@@ -896,19 +917,7 @@ export async function executeBulkMove(items) {
             });
         }
         if (operations.length === 0) return;
-        await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', { operations }, {
-            collapseKey: `vfs:bulk:move:${Date.now()}`,
-            pendingMutations: operations.map(op => op.dest_path),
-            deletedMutations: operations.map(op => op.filepath),
-            loadingText: `Moving ${operations.length} item(s)...`,
-            successMessage: `Moved ${operations.length} item(s) to /${cleanDest || '[root]'}`,
-            onSuccess: () => {
-                SelectionStore.getState().clearSelection();
-                if (window.inSetu.ui?.setGlobalStatus) {
-                    window.inSetu.ui.setGlobalStatus(`Moved ${operations.length} item(s) to /${cleanDest || '[root]'}`, 3000);
-                }
-            }
-        });
+        await _runBulk(operations, 'Moving', `Moved ${operations.length} item(s) to /${cleanDest || '[root]'}`);
     });
 }
 
@@ -923,18 +932,7 @@ export async function executeBulkArchive(items) {
         filepath: normalizeVfsURI(target.path),
         is_dir: !!target.isDir
     }));
-    await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', { operations }, {
-        collapseKey: `vfs:bulk:archive:${Date.now()}`,
-        deletedMutations: operations.map(op => op.filepath),
-        loadingText: `Archiving ${operations.length} item(s)...`,
-        successMessage: `Archived ${operations.length} item(s)`,
-        onSuccess: () => {
-            SelectionStore.getState().clearSelection();
-            if (window.inSetu.ui?.setGlobalStatus) {
-                window.inSetu.ui.setGlobalStatus(`Archived ${operations.length} item(s)`, 3000);
-            }
-        }
-    });
+    await _runBulk(operations, 'Archiving', `Archived ${operations.length} item(s)`);
 }
 
 export async function executeDownloadZip(items, archiveName = null) {
@@ -991,24 +989,8 @@ export async function executeBulkDelete(items) {
         rawPath: target.path,
         is_dir: !!target.isDir
     }));
-    // The items the server took: its answer lists them as mutations. An answer without any list was queued offline, whole.
-    const taken = (data) => !data?.mutations ? operations : operations.filter(op =>
-        data.mutations.some(m => normalizeVfsURI(m.filepath).replace(/\/+$/, '') === op.filepath));
-    const outcome = (data) => taken(data).length === operations.length ? `Deleted ${operations.length} item(s)` : data.message;
-
-    await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', {
-        operations: operations.map(({ action, filepath, is_dir }) => ({ action, filepath, is_dir }))
-    }, {
-        collapseKey: `vfs:bulk:delete:${Date.now()}`,
-        deletedMutations: operations.map(op => op.filepath),
-        loadingText: `Deleting ${operations.length} item(s)...`,
-        successMessage: outcome,
-        onSuccess: (data) => {
-            taken(data).forEach(op => _evictDeletedNodeFromState(op.filepath, op.rawPath, op.is_dir));
-            SelectionStore.getState().clearSelection();
-            window.inSetu.ui?.setGlobalStatus?.(outcome(data), 3000);
-        }
-    });
+    await _runBulk(operations, 'Deleting', `Deleted ${operations.length} item(s)`,
+        op => _evictDeletedNodeFromState(op.filepath, op.rawPath, op.is_dir));
 }
 registerFsExtension({
     openNewFolderModal,

@@ -2255,6 +2255,11 @@ insetu/
         │   ├── def test_two_places_are_never_settled_by_taking_the_first()
         │   ├── def test_a_whole_line_counts_before_a_part_of_a_longer_one()
         │   └── class TestInAPatch(BridgeCase)
+        ├── test_bulk_actions_js.py # What bulk move, archive and delete send, and what the browser says by the server's answer.
+        │   ├── def test_a_bulk_move_or_archive_that_was_taken_whole_counts_every_item(done, answer)
+        │   ├── def test_a_bulk_action_sends_each_item_and_marks_what_leaves_and_arrives(done, action, arriving) # The file list shows a queued change by these marks.
+        │   ├── def test_a_bulk_move_or_archive_done_in_part_names_the_rest(done)
+        │   └── def test_a_file_that_landed_on_a_refused_ones_place_does_not_count_for_it(done) # Another item's new place can be the refused item's own path.
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.
         │   └── class TestCanonicalURIs(unittest.TestCase) # Tests canonical URI enforcement, InSetuURI normalization, and legacy database ledger migration.
         ├── test_cartographer_and_bridge_ast.py # Unit tests for Cartographer AST symbol extraction, 3-tier waterfall indexing, and Yomama RELOCATE/RENAME.
@@ -2292,7 +2297,9 @@ insetu/
         │   ├── def test_a_single_delete_held_for_a_person_says_so_and_keeps_the_file()
         │   ├── def test_a_bulk_delete_that_was_taken_whole_counts_every_item(answer)
         │   ├── def test_a_bulk_delete_done_in_part_names_the_rest_and_keeps_it(path, reason, extra)
-        │   └── def test_saving_a_protected_file_keeps_its_own_message() # Its answer says `protected` too, but it was written.
+        │   ├── def test_saving_a_protected_file_keeps_its_own_message() # Its answer says `protected` too, but it was written.
+        │   ├── def test_a_delete_held_for_a_person_keeps_the_editor_open(editor)
+        │   └── def test_a_delete_that_was_taken_closes_the_editor(editor, window, answer)
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
         │   └── class TestDevExecExposure(unittest.TestCase) # Tests that dev.exec is neither listed nor callable by MCP and is banned in routines.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...

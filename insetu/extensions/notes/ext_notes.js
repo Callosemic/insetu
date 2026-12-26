@@ -290,6 +290,7 @@ export class InSetuExtNotesEditor extends InSetuElement {
             collapseKey: `vfs:delete:${targetFp}`,
             deletedMutations: [targetFp],
             onSuccess: (data) => {
+                if (data?.status === 'pending_confirmation') return; // a protected file: still there until a person confirms
                 if (NotesStore.getState().editNoteFilepath === targetFp) {
                     NotesStore.setState({ editNoteFilepath: null });
                 }
