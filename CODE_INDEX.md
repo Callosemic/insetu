@@ -873,32 +873,34 @@ insetu/
 │   │   │   │   ├── class InSetuNewFolderProjection # Spatial projection for creating a new directory or mounting a new target repository.
 │   │   │   │   ├── class InSetuLinkInsertProjection # Modal projection for fuzzy filename and deep full-text markdown link insertion.
 │   │   │   │   └── class InSetuBrowserProjection # Interactive workspace file and folder picker projection.
-│   │   │   └── fs_store.js         # Core VFS Buffer State Store (FsStore), OCC 3-way buffer reconciliation, auto-save, and hydration helpers (God-Objects Wave 3.1).
-│   │   │       ├── function hasMacroSyntax(text) # Returns true when text contains prompt include macros or mustache fallback expressions.
-│   │   │       ├── function normalizeVfsURI(path, defaultScheme = 'vfs') # Canonicalizes a path or URI string using InSetuURI with a default scheme fallback.
-│   │   │       ├── function isBufferReadOnly(buf) # Determines whether an active editor buffer is read-only due to permissions, truncation, or preview mode.
-│   │   │       ├── function canPreviewFileMacros(filepath, content = '') # Checks whether a file buffer supports live macro-expanded previewing.
-│   │   │       ├── function resolveLiveBufferPreview(filepath, rawContent, isDirty =...) # Resolves live macro-expanded preview text for an editor buffer via event hook dispatch.
-│   │   │       ├── function injectTextToBuffer(filepath, text, isMarkdown, isFS...) # Loads raw text into an active buffer, applying 200KB display truncation when needed.
-│   │   │       ├── function prepareBufferSavePayload(buf, filepath) # Validates JSON syntax and builds the normalized fs/save request payload with OCC base_hash.
-│   │   │       ├── function rebaseConcurrentText(baseText, localText, remoteText) # Performs a 3-way line merge between base, local buffer, and remote disk text.
-│   │   │       ├── function saveBufferFile(filepath, autoSave = false) # Commits a dirty VFS buffer to disk with 3-way OCC merge handling and offline outbox pinning.
-│   │   │       ├── function reconcileBufferWithDisk(filepath, forceBaselineSync = fa...) # Fetches the latest disk state and rebases or updates the in-memory editor buffer.
-│   │   │       ├── function flushAllDirtyBuffers(useKeepalive = false) # Flushes all uncommitted non-protected VFS buffers on window blur, workspace swap, or unload.
-│   │   │       ├── function renameFileTracking(oldPath, newPath) # Migrates active buffers, auto-save timers, and layout projections when a file or folder is renamed.
-│   │   │       ├── function hydrateVfsBuffer(filepath, { isFS = null, forceRe...) # Fetches file content and S8 protection status into FsStore.activeBuffers with deduplicated promises.
-│   │   │       ├── function extractManifestFiles(...args) # Delegates manifest file list extraction to window.inSetu.utils.extractManifestFiles.
-│   │   │       ├── function resolveFileFetchUrl(filepath, isFS = false) # Builds the authenticated /api/<ws>/fs/fetch URL for a canonical file URI.
-│   │   │       ├── function getChunks(filepathOrData, explicitChunks =...) # Single Source of Truth resolver for an artifact's constituent chunk URIs.
-│   │   │       ├── function isMultiPartArtifact(filepathOrData, explicitChunks =...) # Returns true when an artifact or EntityData payload resolves to more than one part.
-│   │   │       ├── function compiledVersion(filepath) # The version the manifest gives a compiled artifact (or the artifact a part belongs to); an export keeps its name when it is compiled again.
-│   │   │       ├── function dropShareText(filepath = null) # Forgets one cached text with its time and version, or all of them.
-│   │   │       ├── function cacheShareText(filepath, text) # Stores text content in a shared cache, enforcing a maximum item limit and updating associated timestamps.
-│   │   │       ├── function getCachedShareText(filepath) # Retrieves shared cached text if it exists and has not exceeded the TTL duration.
-│   │   │       ├── function invalidateShareCache(filepath = null) # Clears the share cache for a specific path, or all entries, with conditional cleanup for VFS contexts.
-│   │   │       ├── function preWarmShareArtifact(baseFile, chunks = null, isFS =...) # Fetches and caches shared file artifacts concurrently to reduce latency for subsequent access.
-│   │   │       ├── function syncVirtualBuffer(virtualUri, fullText = null) # Updates or closes an in-memory virtual editor buffer.
-│   │   │       └── function preCacheFiles(filepaths = [], { label = 'selec...) # Warms specified VFS files into the offline IndexedDB cache and updates telemetry.
+│   │   │   ├── fs_store.js         # Core VFS Buffer State Store (FsStore), OCC 3-way buffer reconciliation, auto-save, and hydration helpers (God-Objects Wave 3.1).
+│   │   │   │   ├── function hasMacroSyntax(text) # Returns true when text contains prompt include macros or mustache fallback expressions.
+│   │   │   │   ├── function normalizeVfsURI(path, defaultScheme = 'vfs') # Canonicalizes a path or URI string using InSetuURI with a default scheme fallback.
+│   │   │   │   ├── function isBufferReadOnly(buf) # Determines whether an active editor buffer is read-only due to permissions, truncation, or preview mode.
+│   │   │   │   ├── function canPreviewFileMacros(filepath, content = '') # Checks whether a file buffer supports live macro-expanded previewing.
+│   │   │   │   ├── function resolveLiveBufferPreview(filepath, rawContent, isDirty =...) # Resolves live macro-expanded preview text for an editor buffer via event hook dispatch.
+│   │   │   │   ├── function injectTextToBuffer(filepath, text, isMarkdown, isFS...) # Loads raw text into an active buffer, applying 200KB display truncation when needed.
+│   │   │   │   ├── function prepareBufferSavePayload(buf, filepath) # Validates JSON syntax and builds the normalized fs/save request payload with OCC base_hash.
+│   │   │   │   ├── function rebaseConcurrentText(baseText, localText, remoteText) # Performs a 3-way line merge between base, local buffer, and remote disk text.
+│   │   │   │   ├── function saveBufferFile(filepath, autoSave = false) # Commits a dirty VFS buffer to disk with 3-way OCC merge handling and offline outbox pinning.
+│   │   │   │   ├── function reconcileBufferWithDisk(filepath, forceBaselineSync = fa...) # Fetches the latest disk state and rebases or updates the in-memory editor buffer.
+│   │   │   │   ├── function flushAllDirtyBuffers(useKeepalive = false) # Flushes all uncommitted non-protected VFS buffers on window blur, workspace swap, or unload.
+│   │   │   │   ├── function renameFileTracking(oldPath, newPath) # Migrates active buffers, auto-save timers, and layout projections when a file or folder is renamed.
+│   │   │   │   ├── function hydrateVfsBuffer(filepath, { isFS = null, forceRe...) # Fetches file content and S8 protection status into FsStore.activeBuffers with deduplicated promises.
+│   │   │   │   ├── function extractManifestFiles(...args) # Delegates manifest file list extraction to window.inSetu.utils.extractManifestFiles.
+│   │   │   │   ├── function resolveFileFetchUrl(filepath, isFS = false) # Builds the authenticated /api/<ws>/fs/fetch URL for a canonical file URI.
+│   │   │   │   ├── function getChunks(filepathOrData, explicitChunks =...) # Single Source of Truth resolver for an artifact's constituent chunk URIs.
+│   │   │   │   ├── function isMultiPartArtifact(filepathOrData, explicitChunks =...) # Returns true when an artifact or EntityData payload resolves to more than one part.
+│   │   │   │   ├── function compiledVersion(filepath) # The version the manifest gives a compiled artifact (or the artifact a part belongs to); an export keeps its name when it is compiled again.
+│   │   │   │   ├── function dropShareText(filepath = null) # Forgets one cached text with its time and version, or all of them.
+│   │   │   │   ├── function cacheShareText(filepath, text) # Stores text content in a shared cache, enforcing a maximum item limit and updating associated timestamps.
+│   │   │   │   ├── function getCachedShareText(filepath) # Retrieves shared cached text if it exists and has not exceeded the TTL duration.
+│   │   │   │   ├── function invalidateShareCache(filepath = null) # Clears the share cache for a specific path, or all entries, with conditional cleanup for VFS contexts.
+│   │   │   │   ├── function preWarmShareArtifact(baseFile, chunks = null, isFS =...) # Fetches and caches shared file artifacts concurrently to reduce latency for subsequent access.
+│   │   │   │   ├── function syncVirtualBuffer(virtualUri, fullText = null) # Updates or closes an in-memory virtual editor buffer.
+│   │   │   │   └── function preCacheFiles(filepaths = [], { label = 'selec...) # Warms specified VFS files into the offline IndexedDB cache and updates telemetry.
+│   │   │   └── taken_names.py      # A move or an archive onto a taken name is refused, never replacing what is there.
+│   │   │       └── def refuse_taken_names(ctx, operations, refused, moves) # The moves and deletes of a batch that may go on; the others are added to `refused`.
 │   │   ├── gather/                 # RAG Context compiler and manifest synchronizer.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── blueprint.py        # Shared gather_bp InSetuExtension blueprint, VFS_INDEX_SCHEMA, and GATHER_SETTINGS_SCHEMA for insetu.core.gather.
@@ -2333,6 +2335,9 @@ insetu/
         │   ├── class RefusedWriteCase(unittest.TestCase) # A repository with a file read-only in a session, and the file routes over HTTP.
         │   ├── class TestFsRefusedWrites(RefusedWriteCase)
         │   └── class TestTicketAndSkillRefusedWrites(RefusedWriteCase) # The tracker's and skills' routes answer every Exception with a 500, a refusal aside.
+        ├── test_fs_taken_names.py  # The four routes, batches, queued writes, two requests at once, letter case, and what a refusal tells.
+        │   ├── def move(src, dest)
+        │   └── class TestATakenNameIsRefused(RefusedWriteCase)
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
         │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
         │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.

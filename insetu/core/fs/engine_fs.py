@@ -1,4 +1,5 @@
 import os
+import contextlib
 import json
 import uuid
 import time
@@ -13,6 +14,7 @@ import werkzeug.utils
 from flask import request, send_file
 from insetu.core.sdk import (NOT_A_FAULT, InSetuExtension, UnresolvablePath, VFSWriteRefused, authorize_vfs_read, authorize_vfs_write,
                              file_identity, get_current_origin, hooks, is_protected_vfs_target)
+from insetu.core.fs.taken_names import MOVES, refuse_taken_names
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
@@ -55,6 +57,29 @@ def _refusal(refused: List[Dict[str, Any]], message: Optional[str] = None) -> VF
     names_no_file = bool(refused) and all(r.get("kind") in ("invalid", "unresolvable") for r in refused)
     reason = message or "; ".join(dict.fromkeys(str(r.get("reason")) for r in refused))
     return VFSWriteRefused({"status": "error", "message": reason, "refused": refused}, status_code=400 if names_no_file else 403)
+
+
+def _archived(uri: InSetuURI) -> str:
+    """Where a file or folder goes when it is archived: the archived/ folder beside it."""
+    parent = uri.path.rpartition('/')[0]
+    new_path = f"archived/{uri.basename}" if parent in ("", ".") else f"{parent}/archived/{uri.basename}"
+    return f"{uri.scheme or 'vfs'}://{uri.repo}/{new_path}" if uri.repo else f"{uri.scheme or 'vfs'}://{new_path}"
+
+
+def _move(ctx, src_uri: str, dst_uri: str) -> Tuple[Dict[str, Any], int]:
+    """Queues one move, unless its new name is taken."""
+    with MOVES:
+        refused: List[Dict[str, Any]] = []
+        refuse_taken_names(ctx, [{"action": "move", "filepath": src_uri, "dest_path": dst_uri}], refused)
+        if refused:
+            raise _refusal(refused)
+        res, code = ctx.vfs.move(src_uri, dst_uri)
+    if _queued(res):
+        res.setdefault("mutations", [
+            {"filepath": src_uri, "operation": "delete", "relocated_to": dst_uri},
+            {"filepath": dst_uri, "operation": "save", "relocated_from": src_uri},
+        ])
+    return res, code
 
 
 class FileTargetPayload(TypedDict):
@@ -418,15 +443,7 @@ def api_fs_move(ctx):
         dst_uri_obj = InSetuURI.from_external_input(dest_path)
         if src_uri_obj.is_readonly_template or dst_uri_obj.is_readonly_template:
                 return {"error": "403 Forbidden: Built-in module templates are read-only. Fork the template to your workspace prompts to edit it."}, 403
-        src_uri = str(InSetuURI(filepath))
-        dst_uri = str(InSetuURI(dest_path))
-        res, code = ctx.vfs.move(src_uri, dst_uri)
-        if _queued(res):
-            res.setdefault("mutations", [
-                {"filepath": src_uri, "operation": "delete", "relocated_to": dst_uri},
-                {"filepath": dst_uri, "operation": "save", "relocated_from": src_uri},
-            ])
-        return res, code
+        return _move(ctx, str(InSetuURI(filepath)), str(InSetuURI(dest_path)))
     except NOT_A_FAULT:
         raise
     except Exception as e:
@@ -448,25 +465,12 @@ def api_fs_archive(ctx):
         if InSetuURI.from_external_input(filepath).is_readonly_template:
                 return {"error": "403 Forbidden: Built-in module templates are read-only."}, 403
         uri = InSetuURI(filepath)
-
-        parent_path = uri.path.rpartition('/')[0] if '/' in uri.path else ''
-
-        if not parent_path or parent_path == '.':
-            new_path = f"archived/{uri.basename}"
-        else:
-            new_path = f"{parent_path}/archived/{uri.basename}"
-        scheme = uri.scheme or "vfs"
-        rel_dest = f"{scheme}://{uri.repo}/{new_path}" if uri.repo else f"{scheme}://{new_path}"
-        src_uri = str(uri)
-        res, code = ctx.vfs.move(src_uri, rel_dest)
+        rel_dest = _archived(uri)
+        res, code = _move(ctx, str(uri), rel_dest)
         if _queued(res):
             # Retain payload signature compatibility for the frontend
             res["new_path"] = rel_dest
             res["message"] = "File archive queued."
-            res.setdefault("mutations", [
-                {"filepath": src_uri, "operation": "delete", "relocated_to": rel_dest},
-                {"filepath": rel_dest, "operation": "save", "relocated_from": src_uri},
-            ])
         return res, code
     except NOT_A_FAULT:
         raise
@@ -516,6 +520,7 @@ def api_fs_bulk(ctx):
             return {"error": "A non-empty 'operations' list is required"}, 400
 
         normalized_ops, refused = [], []
+        moves = sum((item.get("action") or "").strip().lower() in ("move", "archive") for item in raw_ops)
         for item in raw_ops:
             act = (item.get("action") or "").strip().lower()
             fp = (item.get("filepath") or "").strip()
@@ -544,25 +549,22 @@ def api_fs_bulk(ctx):
                             "dest_path": dst_uri,
                             "is_dir": bool(item.get("is_dir"))
                         })
+                    else:
+                        moves -= 1  # onto itself: nothing to do
             elif act == "archive":
-                parent_path = src_uri_obj.path.rpartition('/')[0] if '/' in src_uri_obj.path else ''
-                if not parent_path or parent_path == '.':
-                    new_path = f"archived/{src_uri_obj.basename}"
-                else:
-                    new_path = f"{parent_path}/archived/{src_uri_obj.basename}"
-                scheme = src_uri_obj.scheme or "vfs"
-                rel_dest = f"{scheme}://{src_uri_obj.repo}/{new_path}" if src_uri_obj.repo else f"{scheme}://{new_path}"
                 normalized_ops.append({
                     "action": "move",
                     "filepath": src_uri,
-                    "dest_path": rel_dest,
+                    "dest_path": _archived(src_uri_obj),
                     "is_dir": bool(item.get("is_dir"))
                 })
-        if not normalized_ops:
-            if refused:
-                raise _refusal(refused)
-            return {"error": "No valid bulk operations provided"}, 400
-        res, code = ctx.vfs.bulk(normalized_ops)
+        with MOVES if moves else contextlib.nullcontext():
+            normalized_ops = refuse_taken_names(ctx, normalized_ops, refused, moves)
+            if not normalized_ops:
+                if refused:
+                    raise _refusal(refused)
+                return {"error": "No valid bulk operations provided"}, 400
+            res, code = ctx.vfs.bulk(normalized_ops)
         if _queued(res):
             queued = [op for op, ticket in zip(normalized_ops, res["tickets"]) if ticket is not None]
             held = [answer for answer in res.get("protected", []) if answer["status_code"] < 400]
