@@ -21,7 +21,8 @@ A frame is a way of standing towards the work. Every step works in a frame, and 
 - The **subject is always the user.** Agents, auditors and tools are co-actors, not subjects.
 - **Actors are not part of a frame.** They are a separate dimension of a step: a step is frame, domain, actors, goal (with rigor) and grain. A frame may be defined by its orientation to the subject, never by who carries it out.
 - **Frames are frames whatever layer they act at.** A frame used in the interaction role and the same frame used in a plan step are one frame. The layer is a property of the use.
-- **Gather is not a frame.** It is the step under every frame: it builds the basis a frame works from.
+- **Gather and verify are not frames.** They are deterministic mechanisms that a frame calls on. Choosing what to gather, or what to expect, is judgment and belongs to the frame. **Gather** builds the basis a frame works from. **Verify** runs what can be tested in the result and compares it with what was expected.
+- **Whether either one runs depends on the frame and the intention.** A phatic reply needs neither, and prose work may not use them. Verify needs an expectation to compare with. An edit has one, and so does an experiment with a hypothesis; an experiment without one runs things and looks. What a mismatch means differs too: in an edit something is wrong, in an experiment it is a finding.
 
 ## 2. The frames come in pairs
 
@@ -29,7 +30,7 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 
 | Open: works on the goal or standard | Fixed: works within it |
 |---|---|
-| challenge: attacks the premises | check: tests against the standard (methods: verify, deterministic; audit, judged) |
+| challenge: attacks the premises | check: tests against the standard (on verify alone when the comparison settles it; with judgment, it is an audit) |
 | imagine: envisions ends | propose: candidates for a fixed goal |
 | weigh: settles which criteria matter | grade: rates options on fixed criteria |
 | interpret: reads possible meanings | explain: conveys a settled meaning |
@@ -39,9 +40,9 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 | reflect: mirrors the user's thinking | improve: sharpens or operationalizes the user's thinking, keeping its meaning *(name open)* |
 | ping: checks for or probes the connection ("you there?") | acknowledge: confirms the connection, with little meaning beyond that ("got it") |
 
-- Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism under every frame, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
+- Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
 - The frame that reshapes the request is named **reframe**, so it doesn't clash with "frame" itself.
-- Verify is a method of check, not a frame of its own.
+- A check can run on verify alone, as a lookup runs on gather alone. Audit is the name for a check that takes judgment.
 - A ping always gets an answer; an acknowledgement can end the exchange.
 - **The nine pairs are nine kinds, each open or fixed.** A step or a message carries its kind (the pair) and its side.
 - Each frame still has its three orientations. Drafting them frame by frame is open; the switch shows mostly in the orientation to the object (the goal or standard itself, or work inside it) and to knowledge.
