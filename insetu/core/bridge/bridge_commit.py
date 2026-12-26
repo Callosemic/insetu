@@ -23,6 +23,7 @@ from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_
 from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, sync_vfs_barrier
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
 from .bridge_check import is_protected, only_waiting
+from .bridge_resolve import moved_away
 from .bridge_transaction import BridgeTransaction, compile_operations, op_files
 
 LEDGER_TTL_SECONDS = 172800.0  # 48 hours, for metronome housekeeping
@@ -40,9 +41,7 @@ def recheck_disk(tx: BridgeTransaction) -> None:
         current_on_disk = tx.vfs.read(filepath)
         current_hash = compute_vfs_sha256(current_on_disk) if current_on_disk is not None else None
         if current_hash != tl.baseline_hash:
-            telemetry["can_commit"] = False
-            telemetry["status"] = "failed"
-            telemetry["message"] = f"Concurrency Guard Triggered: '{filepath}' was modified on disk during transaction evaluation."
+            tx.refuse(f"Concurrency Guard Triggered: '{filepath}' was modified on disk during transaction evaluation.")
             break
 
 
@@ -174,7 +173,7 @@ def _commit(tx: BridgeTransaction) -> None:
     try:
         landed, failures, waiting = write_batch(tx, compile_operations(tx)) if changed else ([], [], [])
     except PermissionError as exc:  # the door refused the batch: nothing is written and nothing is recorded
-        telemetry.update({"can_commit": False, "status": "failed", "message": f"Refused: {exc}", "error": f"Refused: {exc}"})
+        tx.refuse(f"Refused: {exc}")
         only_waiting(tx)
         return
     except WritesNotConfirmed as unconfirmed:
@@ -222,10 +221,14 @@ def _report_not_confirmed(tx: BridgeTransaction, files: List[str]) -> None:
 
 
 def _publish_created(tx: BridgeTransaction, recorded, rows) -> None:
-    created_file_comments = {fp: comment for (fp, _tl), (_row, comment) in zip(recorded, rows) if comment}
-    if created_file_comments:
-        # New files carry their genesis COMMENT so the Cartographer can describe them in CODE_INDEX.md
+    landed = {fp for fp, _tl in recorded}
+    chains = [moved_away(tx, src) for src, _dst, _s, _d in tx.tree.moves if tx.tree.timeline(src).existed_on_disk]
+    moved = {chain[-1]: chain[0] for chain in chains if chain and chain[-1] in landed}
+    created_file_comments = {fp: comment for (fp, _tl), (_row, comment) in zip(recorded, rows) if comment and fp not in moved}
+    if created_file_comments or moved:
+        # New files carry their genesis COMMENT so the Cartographer can describe them in CODE_INDEX.md; a moved file
+        # keeps the description it had, and its move's COMMENT says why it moved, not what it is
         try:
-            tx.ctx.emit('bridge_files_created', descriptions=created_file_comments)
+            tx.ctx.emit('bridge_files_created', descriptions=created_file_comments, moved=moved)
         except Exception as e:
             print(f"⚠️ [Bridge] Could not publish new-file descriptions: {e}")

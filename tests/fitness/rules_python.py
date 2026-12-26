@@ -334,7 +334,7 @@ MODULE_LINE_RATCHET: Dict[str, int] = {
     "insetu/extensions/preview/engine_preview.py": 934,  # Dec 17 evening (was 940): -6, PreviewApprovalRequired moved to preview_launch_gate.py with the #148 stopgap (machines start static previews only); Dec 17 (was 939): +1, the read gate on the served folder (#145; an exception to ceilings only going down, by your call, with a proper cut earmarked); Dec 8 (was 931): +3, a machine run takes Tailscale and CORS as off; +5, a machine's start uses its overrides for that run and may not widen exposure; Dec 7 (was 928): +3 for origins (a machine's start keeps no port; the lease timer carries its context)
     "insetu/extensions/skills/ext_skills.js": 828,
     "insetu/core/bridge/engine_bridge.py": 867,  # Dec 4 (was 920): Removed bridge/test routes
-    "insetu/core/bridge/bridge_fuzzy.py": 754,  # Nov 17 (was 974): Extracted bridge_sandwich.py
+    "insetu/core/bridge/bridge_fuzzy.py": 716,  # Dec 25 (was 754): Extracted bridge_textedit.py
     # Ring 1 (akasa) and Ring 2 (sutram) modules currently above 800 lines (shrinking in Wave 2):
     "sutram/sutram/js/primitives.js": 3151,  # U1+U3: SutramVariantBtn, computeFitActionCount, post-render clamping, SutramSubtabMenu 4-part quick bar, SutramSelectionTray confirmation settle; R1 reshoot: the deck header, numbered typed items and test handles
     "sutram/sutram/js/sutram_sdk.js": 2314,  # U1+U3: VariantDefaultStore, getManifestEntries, collectManifestField, getExtensionNames, setActionFilter, observeAssignedContainer

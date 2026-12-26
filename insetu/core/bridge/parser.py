@@ -3,7 +3,7 @@ import fnmatch
 import hashlib
 import json
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from insetu.core.utils_core import InSetuURI
 
 LEDGER_CHUNK_TYPES = frozenset({
@@ -101,6 +101,9 @@ _MARKER_OPEN_RE = re.compile(
 )
 _MARKER_SEP_RE = re.compile(r'^[ \t]*(?:=[ \t]*){6,}=[ \t]*$')
 _MARKER_CLOSE_RE = re.compile(r'^[ \t]*(?:>[ \t]*){1,}(REPLACE|EXECUTE)[ \t]*$')
+# Blocks a chat reply holds beside patches, for the agent. This parser reads none of them; inside an edit they are its text.
+_ASIDE_OPEN_RE = re.compile(
+    r'^[ \t]*(?:<[ \t]*){3,}(?:(TASK_?MANAGE)[ \t]*|(QUERY_CONTEXT|TEXT_SEARCH|CALL_CAPABILITY)\b.*)$', re.IGNORECASE)
 _CHAT_CITATION_NOISE_RE = re.compile(
     r'(?:\[(?:source|cite)\s*:\s*[\d\s,a-zA-Z_-]+\]|\[cite_(?:start|end)\]|\[cite\])',
     re.IGNORECASE,
@@ -300,6 +303,21 @@ def scope_matcher(scope_prefix: str) -> Callable[[str], bool]:
     return covers
 
 
+def lost_search_lines(marks: List[str]) -> Set[int]:
+    """The `=======` lines, among a text's cleaned lines, that a REPLACE line closes before any other block opens. Outside
+    a block such a line stands for an edit whose SEARCH line got lost, as does one right under a FILE, ID or COMMENT line.
+    Any other is text, such as the underline of a title."""
+    found: Set[int] = set()
+    closed = False
+    for i in range(len(marks) - 1, -1, -1):
+        close = _MARKER_CLOSE_RE.match(marks[i])
+        if close or any(marker.match(marks[i]) for marker in (_MARKER_FILE_RE, _MARKER_ID_RE, _MARKER_OPEN_RE, _ASIDE_OPEN_RE)):
+            closed = bool(close) and close.group(1) == "REPLACE"
+        elif closed and _MARKER_SEP_RE.match(marks[i]):
+            found.add(i)
+    return found
+
+
 def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """
     Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads (keyed by canonical file URI; when
@@ -316,9 +334,10 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
     norm_text = blank_example_regions(_preclean_web_chat_artifacts(text))
     all_lines = norm_text.split('\n')
 
+    marks = [_clean_marker_candidate(raw_line) for raw_line in all_lines]
+    lost_searches, under_header = lost_search_lines(marks), False
     start_line_idx = 0
-    for idx, raw_line in enumerate(all_lines):
-        cand_line = _clean_marker_candidate(raw_line)
+    for idx, cand_line in enumerate(marks):
         if _MARKER_FILE_RE.match(cand_line) or _MARKER_OPEN_RE.match(cand_line):
             start_line_idx = idx
             break
@@ -552,7 +571,7 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
 
     for offset, line in enumerate(all_lines[start_line_idx:]):
         line_no = start_line_idx + offset + 1
-        cand = _clean_marker_candidate(line)
+        cand = marks[line_no - 1]
 
         m_file = _MARKER_FILE_RE.match(cand)
         if m_file:
@@ -567,16 +586,19 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
             current_id = None
             comment_lines = []
             state = "OUTSIDE"
+            under_header = True
             continue
 
         m_id = _MARKER_ID_RE.match(cand)
         if m_id and state in ("OUTSIDE", "COMMENT"):
             current_id = m_id.group(1).strip()
+            under_header = True
             continue
 
         m_open = _MARKER_OPEN_RE.match(cand)
         if m_open:
             directive = m_open.group(1).upper()
+            under_header = directive == "COMMENT"
             if directive == "COMMENT":
                 _synchronize_unclosed_state("<<<<<<< COMMENT")
                 state = "COMMENT"
@@ -597,8 +619,11 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
 
         m_close = _MARKER_CLOSE_RE.match(cand)
         if m_close:
+            under_header = False
             close_kind = m_close.group(1).upper()
-            if close_kind == "EXECUTE":
+            if close_kind == "EXECUTE" and state == "SEARCH_SPAN":
+                body_lines.append(line)  # only REPLACE ends an edit: this is a line of its text
+            elif close_kind == "EXECUTE":
                 _flush_directive_block(line_no)
             elif close_kind == "REPLACE":
                 if state in ("TEXTEDIT", "JSON_PATCH", "RELOCATE", "RENAME", "MOVE_FILE", "ARCHIVE_FILE", "DELETE_FILE"):
@@ -609,7 +634,7 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
                     state = "OUTSIDE"
             continue
 
-        if _MARKER_SEP_RE.match(cand) and state in ("OUTSIDE", "COMMENT") and current_file:
+        if (under_header or line_no - 1 in lost_searches) and _MARKER_SEP_RE.match(cand) and state in ("OUTSIDE", "COMMENT") and current_file:
             print(f"  [~] Warning: Missing '<<<<<<< SEARCH' tag detected for {current_file} at line {line_no}. Auto-healing as a genesis patch.")
             state = "SEARCH_SPAN"
             state_start_line = line_no
@@ -617,6 +642,7 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
             body_lines = ["======="]
             continue
 
+        under_header = under_header and not line.strip()
         if state == "COMMENT":
             comment_lines.append(line)
         elif state == "SEARCH_SPAN":

@@ -75,7 +75,8 @@ class TestStripPatchesKeepProse(unittest.TestCase):
             with self.subTest(name):
                 after = "" if name == "never closed" else f"\n\n{b}"
                 self.assertEqual(strip_yomama_blocks_keep_prose(f"{a}\n\n{block}{after}"), a + after)
-        self.assertEqual(strip_yomama_blocks_keep_prose(f"{a}\n\n{b}\n\n{_patch()}"), f"{a}\n\n{b}")
+        for sample in (f"{a}\n\n{b}", "```\n```", "```x``` is it"):  # the last opens no fence, so it can't run on into the block
+            self.assertEqual(strip_yomama_blocks_keep_prose(f"{sample}\n\n{_patch()}"), sample)
         self.assertEqual(strip_yomama_blocks_keep_prose(f"```text\nsee\n{_patch()}\n```\nBye"), "```text\nsee\n\n```\nBye")
         self.assertEqual(strip_yomama_blocks_keep_prose(f"Hi\n{M7} FILE: vfs://a/b.js\nBye".replace("\n", "\r\n")), "Hi\r\n\r\nBye")
 
@@ -172,7 +173,7 @@ class TestTaskBlocksAreLiftedOutOfPatchText(unittest.TestCase):
 
     def test_actions_name_their_plan_and_come_in_the_order_written(self):
         actions, left = extract_task_manage_directives(
-            f"{self.TICK}\n\n{M7} FILE: vfs://a/plan.md\n{self.TASK.replace('T1', 'T2')}\n\n{_patch()}\n\n{self.TASK.replace('T1', 'T3')}")
+            f"{self.TICK}\n\n{M7} FILE: vfs://a/plan.md\n{self.TASK.replace('T1', 'T2')}\n\n{_patch()}\n\n{M7} ID: c9\n{self.TASK.replace('T1', 'T3')}")
         self.assertEqual([(a["task_id"], a["file"]) for a in actions], [("T1", "vfs://a/plan.md"), ("T2", "vfs://a/plan.md"), ("T3", "")])
         self.assertEqual(left, _patch())
 

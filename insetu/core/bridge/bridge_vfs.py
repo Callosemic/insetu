@@ -42,7 +42,8 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
     try:
         _run_stages(tx)
     except PermissionError as exc:  # an authority check said no (akasa's read gate on a file a machine may not read)
-        tx.telemetry.update({"status": "failed", "can_commit": False, "message": f"Refused: {exc}", "error": f"Refused: {exc}"})
+        bridge_apply.report_unreached(tx)
+        tx.refuse(f"Refused: {exc}")
     if return_buffers:
         return tx.telemetry, tx.tree.to_buffer_dict(), tx.deferred_failures
     return tx.telemetry

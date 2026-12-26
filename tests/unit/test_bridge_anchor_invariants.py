@@ -9,7 +9,7 @@ import akasa
 import akasa.utils as akasa_utils
 from akasa.vfs import mount_volume
 from akasa.context import execution_frame
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from insetu.core.bridge.bridge_fuzzy import (
     find_all_block_anchors,
     find_block_anchor,
@@ -23,7 +23,6 @@ from insetu.core.bridge.bridge_vfs import (
     process_sync_transaction,
 )
 from contextlib import ExitStack, contextmanager
-from unittest.mock import MagicMock
 from insetu.core.bridge import bridge_apply, bridge_check, bridge_resolve, bridge_syntax
 
 

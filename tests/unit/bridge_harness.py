@@ -41,6 +41,11 @@ def bridge_cache(name):
     return _REGISTERED_CACHES[name]
 
 
+def full(room=0):
+    """The store of waiting protected changes takes `room` more: the handler refuses the rest."""
+    return patch.object(protected_changes, "MAX_PENDING", room)
+
+
 class BridgeCase(unittest.TestCase):
     """Repositories 'alpha' and 'beta' mounted under a temporary workspace; files written with `put`."""
 

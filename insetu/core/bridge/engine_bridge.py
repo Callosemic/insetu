@@ -4,7 +4,8 @@ from insetu.core.sdk import InSetuExtension, get_current_origin, origin_class, v
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256, get_sister_repos, get_workspace_physics
 from insetu.core.languages import format_interleaved_file_diff
 from .parser import LEDGER_CHUNK_TYPES, parse_blocks, serialize_block_chunk, serialize_blocks_to_yomama as _serialize_blocks_to_yomama
-from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory, apply_textedit_in_memory
+from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory
+from .bridge_textedit import apply_textedit_in_memory
 from .bridge_sandwich import hold_machine_heals, machine_written
 from .bridge_window import extract_windowed_buffer_context as _extract_windowed_buffer_context
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
@@ -473,7 +474,7 @@ def _background_bridge_sync(
             scoped_failures = [
                 df for df in deferred_failures
                 if (not target_cell_id or df["block"].get("id") == target_cell_id)
-                and df["block"].get("id") not in attempted_cell_ids and "would_delete" not in (df["patch_tel"].get("flags") or [])  # done another way, it could delete
+                and df["block"].get("id") not in attempted_cell_ids
             ]
             if not scoped_failures:
                 break
@@ -588,8 +589,8 @@ def _background_bridge_sync(
                     )
                 elif f_blk.get("type") == "relocate":
                     extra_instructions = (
-                        f"The AST RELOCATE directive failed ({err_msg}) — for example, because the symbol is a const/variable assignment rather than a function/class, or was already moved. "
-                        "Rewrite it as standard '<<<<<<< FILE:' + '<<<<<<< SEARCH' / '=======' / '>>>>>>> REPLACE' block(s) against the source (and destination, if needed) buffers above."
+                        f"The AST RELOCATE directive failed ({err_msg}). If a right SYMBOL would do, answer with the same RELOCATE and that SYMBOL: one that is there, "
+                        "in full (`Class.method`, or a heading with its #s). Otherwise rewrite it as standard '<<<<<<< FILE:' + '<<<<<<< SEARCH' / '=======' / '>>>>>>> REPLACE' block(s) against the source (and destination, if needed) buffers above."
                     )
                 file_heal_prompt = resolve_prompt_text(
                     ctx, target_uri="ctx://prompts/.templates/bridge/patch_healer.md",
@@ -818,18 +819,8 @@ def _background_bridge_sync(
             if target_cell_id:
                 break
 
-        if not sync_data.get("can_commit") and deferred_failures:
-            n_minus_1_buffers: Dict[str, str] = {}
-            for df in deferred_failures:
-                fp = df.get("filepath")
-                pre_buf = df.get("pre_buffer")
-                if fp and fp not in n_minus_1_buffers and isinstance(pre_buf, str):
-                    n_minus_1_buffers[fp] = pre_buf
-            for fp, buf in (post_valid_buffers or {}).items():
-                if fp not in n_minus_1_buffers and isinstance(buf, str):
-                    n_minus_1_buffers[fp] = buf
-            if n_minus_1_buffers:
-                sync_data["post_valid_buffers"] = n_minus_1_buffers
+        if not sync_data.get("can_commit") and deferred_failures:  # for Copy Repair Prompt: a repaired block is pasted after the others
+            sync_data["post_valid_buffers"] = {df["filepath"]: post_valid_buffers[df["filepath"]] for df in deferred_failures if df["filepath"] in post_valid_buffers}
 
         return {"message": "Transaction evaluated.", "artifact": sync_data}
     except Exception as e:

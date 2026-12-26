@@ -316,7 +316,7 @@ def assemble_context_payload(
     bundle_hash = hashlib.sha256(envelope.encode("utf-8")).hexdigest()[:12]
     context_uri = f"ctx://contexts/turn_{bundle_hash}_context.txt"
     all_turn_files = env.all_context_files
-    _compile_ephemeral_quickpack(
+    compile_ephemeral_quickpack(
         ctx, context_uri, "INSETU ASSEMBLED TURN CONTEXT\n", [envelope],
         all_turn_files, "Turn Context", "Assembled turn context payload.",
         ttl_seconds=3600, owner="agent_turn",
@@ -328,7 +328,12 @@ def assemble_context_payload(
     }
 
 
-def _compile_ephemeral_quickpack(
+def new_quickpack_uri() -> str:
+    """A name of its own for each pack: two made in the same second never share a file."""
+    return f"ctx://contexts/quickpack_{int(time.time())}_{secrets.token_hex(3)}_context.txt"
+
+
+def compile_ephemeral_quickpack(
     ctx, base_uri: str, header_block: str, text_blocks: List[str],
     files: List[str], title: str, desc: str, ttl_seconds: int = 86400, owner: str = "quick_pack",
     extra_meta: Optional[Dict[str, Any]] = None,
@@ -468,8 +473,8 @@ def pack_envelope_working_set(
         + "\n\n"
         + ro_header
     )
-    base_filename = f"ctx://contexts/quickpack_{int(time.time())}_context.txt"
-    _compile_ephemeral_quickpack(
+    base_filename = new_quickpack_uri()
+    compile_ephemeral_quickpack(
         ctx, base_filename, header_block, [blk[2] for blk in rendered_blocks],
         list(cur_all_files), "Quickpack", "Ad-hoc context export.",
     )
@@ -481,7 +486,7 @@ def pack_envelope_working_set(
     if base_filename and delta_meta.get("unchanged_count", 0) > 0 and delta_text:
         try:
             delta_uri = re.sub(r'_context\.txt$', '_delta_context.txt', base_filename)
-            _compile_ephemeral_quickpack(
+            compile_ephemeral_quickpack(
                 ctx, delta_uri, "SAME-WINDOW INCREMENTAL DELTA CONTEXT\n", [delta_text],
                 list(delta_meta.get("changed_uris") or cur_all_files),
                 "Quickpack (Delta)", "Same-window incremental delta context.",
@@ -589,7 +594,7 @@ def resolve_envelope_query_directives(
     return clamped_add, clamped_drop, discoveries
 
 
-def _readable_by_query(ctx, uri: str) -> bool:
+def readable_by_query(ctx, uri: str) -> bool:
     """True when a QUERY_CONTEXT directive may read `uri`: any ctx:// volume, or a vfs:// file inside the workspace topology."""
     if str(uri or "").startswith("ctx://"):
         return True
@@ -629,7 +634,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
         fp_candidate = fp_part.strip()
         clamped_matches = clamp_rag_files_to_topology(ctx, [fp_candidate], max_files=1, allow_genesis=False)
         resolved_fp = clamped_matches[0] if clamped_matches else ""
-        if not resolved_fp or not _readable_by_query(ctx, resolved_fp):
+        if not resolved_fp or not readable_by_query(ctx, resolved_fp):
             return {"error": f"'{fp_candidate}' is outside this workspace's topology; QUERY_CONTEXT reads topology files only."}
         if hash_sep and sym_part.strip():
             extracted = ctx.call("cartographer.extract", filepath=resolved_fp, symbol=sym_part.strip())
@@ -659,7 +664,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
             fp = str(InSetuURI.from_external_input(raw_fp))
         except Exception:
             return {"error": f"Invalid file URI '{raw_fp}'."}
-        if not _readable_by_query(ctx, fp):
+        if not readable_by_query(ctx, fp):
             return {"error": f"'{fp}' is outside this workspace's topology; QUERY_CONTEXT reads topology files only."}
         extracted = ctx.call("cartographer.extract", filepath=fp, symbol=sym)
         return {"type": "symbol_def", "result": extracted}
@@ -670,7 +675,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
             fp = str(InSetuURI.from_external_input(raw_fp))
         except Exception:
             return {"error": f"Invalid file URI '{raw_fp}'."}
-        if not _readable_by_query(ctx, fp):
+        if not readable_by_query(ctx, fp):
             return {"error": f"'{fp}' is outside this workspace's topology; QUERY_CONTEXT reads topology files only."}
         s_line = int(req.get("start_line", 1))
         e_line = int(req.get("end_line", 100))
@@ -709,7 +714,7 @@ def heal_missing_ephemeral_quickpack(ctx, base_uri: str, parsed_entry: Dict[str,
             if raw_txt:
                 cp_files = [u for u in (cp_obj.get("artifacts") or {}).keys() if isinstance(u, str) and u.startswith(("vfs://", "ctx://"))]
                 hdr = "SAME-WINDOW INCREMENTAL DELTA CONTEXT\n" if is_delta else "INSETU ASSEMBLED HANDOFF CONTEXT\n"
-                _compile_ephemeral_quickpack(
+                compile_ephemeral_quickpack(
                     ctx, base_uri, hdr, [raw_txt], cp_files,
                     str(entry_meta.get("title") or "Quickpack"),
                     str(entry_meta.get("desc") or "Restored handoff context."),
@@ -740,7 +745,7 @@ def heal_missing_ephemeral_quickpack(ctx, base_uri: str, parsed_entry: Dict[str,
     clean_tree = [f"{InSetuURI(f).volume}/{InSetuURI(f).path}".strip("/") if InSetuURI(f).volume else InSetuURI(f).path for f in qp_files]
     hdr = "============================================================\nINSETU AD-HOC CONTEXT PAYLOAD (Selection)\n============================================================\n\n" + generate_ascii_tree(clean_tree) + "\n\n"
     blks = [f"{'='*60}\n>>>NEW FILE :: {fp} | Selection\n{'='*60}\n\n{ctx.vfs.read(fp) or '[Error reading file: Not found]'}\n\n" for fp in qp_files]
-    _compile_ephemeral_quickpack(
+    compile_ephemeral_quickpack(
         ctx, base_uri, hdr, blks, qp_files,
         str(entry_meta.get("title") or "Quickpack"),
         str(entry_meta.get("desc") or "Ad-hoc context export."),

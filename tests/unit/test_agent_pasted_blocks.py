@@ -25,6 +25,11 @@ def test_a_pasted_block_is_answered_and_not_saved_as_a_message(shop, kind, line,
     assert still_waits and "BODY_FIRST" in text_of(out["quickpack"])
 
 
+def test_a_block_with_a_code_fence_inside_it_is_not_saved_either(shop):
+    out, still_waits = paste_in_agent_chat("<<<<<<< QUERY_CONTEXT\n```\nvfs://alpha/shop.py#first\n```\n>>>>>>> EXECUTE")
+    assert still_waits and out.get("content") == "" and "BODY_FIRST" in text_of(out["quickpack"]), out
+
+
 def test_a_search_pasted_in_the_agent_chat_keeps_to_the_pinned_repositories(shop):
     out, _ = paste_in_agent_chat(search("shared_key"), pinned_repos=["alpha"])
     assert "BODY_TILL_CLOSE" in text_of(out["quickpack"]) and "BODY_FAR" not in text_of(out["quickpack"])

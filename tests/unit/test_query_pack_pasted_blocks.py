@@ -43,6 +43,31 @@ def test_a_plain_file_line_still_brings_the_whole_file_once(shop):
     assert qp["files"] == ["vfs://alpha/shop.py"]
 
 
+def test_a_context_file_saved_in_parts_comes_whole_by_its_plain_name(shop):
+    ctx, uri = gather_bp.get_context("default"), "ctx://contexts/long_context.txt"
+    entry = ctx.compile_context(base_uri=uri, header_block="HEAD\n", text_blocks=["PART_A " + "a " * 200000, "PART_B " + "b " * 200000],
+                                files=[], meta={"type": "gather"}, is_ephemeral=True)
+    ctx.sync_vfs_barrier()
+    ctx.save_manifest({uri: entry}, is_full_compile=False)
+    assert len(entry["chunks"]) > 1, "the file must come in parts for this test to mean anything"
+    _, text = pack(query(uri))
+    assert "PART_A" in text and "PART_B" in text, notes(text)
+
+
+def test_packs_made_in_the_same_second_keep_their_own_names(shop):
+    with patch("time.time", return_value=1_800_000_000.0):
+        first, second = pack(query("vfs://alpha/shop.py#first"))[0], pack(query("vfs://alpha/shop.py#second"))[0]
+    assert first["base_filename"] != second["base_filename"]
+    assert "BODY_FIRST" in text_of(first)
+
+
+@pytest.mark.parametrize("pinned", ["alpha", 5, {"alpha": 1}, ["alpha", 5]], ids=["a name", "a number", "an object", "a list with a number"])
+def test_pinned_repositories_that_are_not_a_list_of_names_are_refused(shop, pinned):
+    """A bare name used to search every repository."""
+    resp = ask(search("shared_key"), pinned_repos=pinned)
+    assert resp.status_code == 400 and "pinned_repos" in resp.get_json()["error"]
+
+
 # --- a line asked for is answered, with its content or with why not ---
 
 BIG = "class Big:\n" + "".join(f"    def m{i:02d}(self):\n        return {i}\n\n" for i in range(60))

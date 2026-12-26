@@ -109,21 +109,18 @@ export const BRIDGE_FLAG_UI_MAP = {
     protected_needs_confirmation: { label: () => 'Protected: Waits for Your Confirmation', intent: 'warning' },
     read_only_mount: { label: () => 'Read-Only Mount', intent: 'danger' },
     banned_target: { label: () => 'Banned Target', intent: 'danger' },
-    would_delete: { label: () => 'Would Delete Other Text', intent: 'danger' },
+    already_there: { label: () => 'Already in the Target', intent: 'danger' },
     execution_locked: { label: () => 'Execution Locked', intent: 'danger' }
 };
 
-/** Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help. */
-export const needsNewText = (patch) => !['resolved', 'auto_skipped'].includes(patch?.status) && !(patch?.flags || []).includes('not_written');
-
-/** Whether an AI repair can help: never on a target the patch may not touch, or a move refused for what it would delete. */
-export const isRepairable = (patch) => ['needs_confirmation', 'failed', 'syntax_error'].includes(patch?.status) && needsNewText(patch) && !(patch.flags || []).some(f => f === 'banned_target' || f === 'would_delete');
+/** Whether new patch text can help a failed patch: the bridge says so where the failure is made, and every repair button goes by it. */
+export const needsNewText = (patch) => patch?.new_text_helps === true;
 
 /** The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none). */
 export const touchedFiles = (telemetry) => {
     const patches = telemetry?.patches || [];
     const changed = patches.flatMap(p => p.changed_files || []);
-    return changed.length > 0 ? changed : patches.map(p => p.resolved_file || p.original_file).filter(f => /^vfs:\/\/[^/*?[]+(\/|$)/.test(f || ''));
+    return changed.length > 0 ? [...new Set(changed)] : patches.map(p => p.resolved_file || p.original_file).filter(f => /^vfs:\/\/[^/*?[]+(\/|$)/.test(f || ''));
 };
 
 export const BridgeStore = createExtensionStore('Bridge', {
@@ -212,6 +209,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         let pendingCellId = null;
         let isInsideChunk = false;
         let chunkLines = [];
+        let chunkKind = '';
         let fileRawLines = [];
         let foundChunksInFile = false;
 
@@ -243,6 +241,13 @@ export const BridgeStore = createExtensionStore('Bridge', {
             }
             if (currentFile && !isInsideChunk) {
                 fileRawLines.push(line);
+                // An edit that lost its SEARCH line, by the parser's rule: a REPLACE closes it before anything else opens.
+                if (trimmed === '=======' && /^[>\s]+REPLACE/.test(lines.slice(i + 1).find(l => /^\s*([<>])(\s*\1){2}/.test(l)) || '')) {
+                    isInsideChunk = true;
+                    chunkKind = '<<<<<<< SEARCH';
+                    chunkLines = [line];
+                    continue;
+                }
             }
             if (
                 trimmed === '<<<<<<< COMMENT' ||
@@ -262,6 +267,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
                 } else {
                     chunkLines.push(line);
                 }
+                chunkKind = trimmed; // a COMMENT's block opens after it
                 continue;
             }
 
@@ -284,7 +290,8 @@ export const BridgeStore = createExtensionStore('Bridge', {
                     }
                 }
 
-                if (isReplace || isExecute) {
+                // Only REPLACE ends an edit: in its text, an EXECUTE line (a task or query example) is text.
+                if (isReplace || (isExecute && !chunkKind.startsWith('<<<<<<< SEARCH'))) {
                     chunkLines.push(isExecute ? '>>>>>>> EXECUTE' : '>>>>>>> REPLACE');
                     const chunkText = chunkLines.join('\n');
                     let resolvedFile = currentFile;
@@ -354,7 +361,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         }
         return newCells.length;
     },
-    hasRepairable: (telemetry) => (telemetry?.patches || []).some(isRepairable),
+    hasRepairable: (telemetry) => (telemetry?.patches || []).some(needsNewText),
     recomputeOptimisticTelemetry: () => {
         const state = BridgeStore.getState();
         const tel = state.telemetry;

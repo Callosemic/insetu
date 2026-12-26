@@ -194,7 +194,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
 
     @classmethod
     def find_first_import_time_reference_line(cls, content: str, symbol: str) -> Optional[int]:
-        """Finds the 1-based line number of the first top-level statement that references `symbol` at import time."""
+        """Finds the 1-based line number (its first decorator's, when it has any) of the first top-level statement that references `symbol` at import time."""
         if not content or not symbol:
             return None
         try:
@@ -203,7 +203,7 @@ class PythonLanguageProvider(BaseLanguageProvider):
             return None
         for stmt in tree.body:
             if any(name == symbol for name, _ in cls.iter_import_time_load_names(stmt)):
-                return getattr(stmt, "lineno", None)
+                return _node_start_line(stmt)
         return None
 
     def describe_file(self, filepath: str, content: str) -> str:

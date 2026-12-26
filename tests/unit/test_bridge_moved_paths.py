@@ -228,9 +228,9 @@ class TestRoundF1b(MovedCase):
 
 class TestRoundF1c(MovedCase):
     """The f1b check's finds: the offer names the moved file only while it is still that file (not one deleted and
-    replaced, or another file moved onto the name); a RENAME takes in only files the workspace listing would list and
+    replaced); a RENAME takes in only files the workspace listing would list and
     that a move brought into its scope; the deep-search offer is guarded; the tier-2 cache can't bring back a rebase on
-    a moved-away file; a move onto an existing name isn't that name's file for a rebase."""
+    a moved-away file."""
 
     def deleted(self, cell):
         return {cell: {"approved_gate": "DESTRUCTIVE_DELETE"}}
@@ -240,12 +240,6 @@ class TestRoundF1c(MovedCase):
                                       directive("DELETE_FILE", FILE=N)]), dry_run=True, resolutions=self.deleted("cell_1"))
         self.assertEqual(answer["patches"][1]["status"], "resolved", answer)
         self.assertNotEqual(answer["patches"][3].get("resolution_type"), "moved_path", answer)
-
-    def test_no_offer_when_another_file_was_moved_onto_the_moved_files_name(self):
-        self.put("alpha/m.py", "M = 1\n")
-        answer = self.sync("\n".join([self.move(), self.move("vfs://alpha/m.py", N1), directive("DELETE_FILE", FILE=N)]),
-                           dry_run=True)
-        self.assertNotEqual(answer["patches"][2].get("resolution_type"), "moved_path", answer)
 
     def test_no_offer_through_a_refilled_name_further_down_the_chain(self):
         answer = self.sync("\n".join([self.move(), directive("DELETE_FILE", FILE=N1), file_patch(N1, "", "NEW = 1\n"),
@@ -305,12 +299,6 @@ class TestRoundF1c(MovedCase):
         self.assertNotEqual(answer["patches"][2]["status"], "auto_skipped", answer)
         self.assertFalse(answer["can_commit"], answer)
 
-    def test_an_edit_is_never_rebased_on_the_text_a_move_overwrote(self):
-        self.put("alpha/n.py", "LEVEL = 9\n")
-        self.put("alpha/m.py", "OTHER = 5\n")
-        answer = self.sync("\n".join([self.move("vfs://alpha/m.py", N), file_patch(N, "LEVEL = 1", "LEVEL = 9")]))
-        self.assertNotEqual(answer["patches"][1]["status"], "auto_skipped", answer)
-
     def test_a_rename_takes_in_no_unlisted_file_moved_into_its_scope(self):
         self.put("alpha/w.js", "function g() { }\n")
         self.put("alpha/n.py", "def g():\n    return 1\n")
@@ -332,16 +320,9 @@ class TestRoundF1c(MovedCase):
 
 
 class TestRoundF1d(MovedCase):
-    """The f1c check's finds: a file moved onto the start name (or a new-file block over the moved file) ends the
-    offer; a moved path is rewritten, never recorded as a choice; a listed file moved twice into a scope is renamed;
+    """The f1c check's finds: a new-file block over the moved file ends the offer; a moved path is rewritten, never recorded as a choice; a listed file moved twice into a scope is renamed;
     the offer stands when the end name was emptied before the file arrived; a RENAME taking its scope from the header
     gets the offer."""
-
-    def test_no_offer_when_another_file_was_moved_onto_the_start_before_it_moved(self):
-        self.put("alpha/m.py", "M = 1\n")
-        answer = self.sync("\n".join([self.move("vfs://alpha/m.py", N), self.move(), directive("DELETE_FILE", FILE=N)]),
-                           dry_run=True)
-        self.assertNotEqual(answer["patches"][2].get("resolution_type"), "moved_path", answer)
 
     def test_no_offer_when_a_new_file_block_replaced_the_moved_file(self):
         answer = self.sync("\n".join([self.move(), file_patch(N1, "", "NEW = 1\n"), directive("DELETE_FILE", FILE=N)]),
@@ -412,22 +393,8 @@ class TestRoundF1e(MovedCase):
 
 
 class TestRoundF1eFollowUp(MovedCase):
-    """The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file
-    before the step, empty or not); a name on the way written over by another file's move gets no offer; only the
-    offered path is ignored as a choice, so a new file at a middle name can still be chosen."""
-
-    def test_no_offer_when_another_file_was_moved_over_a_zero_byte_moved_file(self):
-        self.put("alpha/n.py", "")
-        self.put("alpha/m.py", "M = 1\n")
-        answer = self.sync("\n".join([self.move(), self.move("vfs://alpha/m.py", N1), directive("DELETE_FILE", FILE=N)]),
-                           dry_run=True)
-        self.assertNotEqual(answer["patches"][2].get("resolution_type"), "moved_path", answer)
-
-    def test_no_offer_when_a_name_on_the_way_was_written_over_by_another_files_move(self):
-        self.put("alpha/m.py", "M = 1\n")
-        answer = self.sync("\n".join([self.move(), self.move("vfs://alpha/m.py", N1), self.move(N1, N2),
-                                      directive("DELETE_FILE", FILE=N)]), dry_run=True)
-        self.assertNotEqual(answer["patches"][3].get("resolution_type"), "moved_path", answer)
+    """The f1e check's last find: only the offered path is ignored as a choice, so a new file at a middle name can still
+    be chosen."""
 
     def test_only_the_offered_path_is_ignored_as_a_choice(self):
         t = "vfs://alpha/t.py"
@@ -437,3 +404,69 @@ class TestRoundF1eFollowUp(MovedCase):
         self.assertEqual(answer["patches"][3]["status"], "resolved", answer)
         answer = self.sync(text, dry_run=True, resolutions={"cell_3": {"selected_uri": N1}})
         self.offer_of(answer["patches"][3])
+
+
+class TestAFileOnlyMovesToAFreePath(BridgeCase):
+    def test_a_file_that_is_there_is_never_replaced(self):
+        for rel, text in (("n.py", BODY), ("n1.py", ""), ("archived/n.py", "OLD = 1\n")):
+            self.put(f"alpha/{rel}", text)
+        self.put("alpha/a.py", "def go():\n    return 1\n")
+        received = directive("RELOCATE", FROM="vfs://alpha/a.py", SYMBOL="go", TO=N2)
+        for steps in ((directive("MOVE_FILE", FROM=N, TO=N1),), (directive("ARCHIVE_FILE", FILE=N),), (received, directive("MOVE_FILE", FROM=N, TO=N2))):
+            with self.subTest(steps=steps):
+                last = self.sync("\n\n".join(steps))["patches"][-1]
+                self.assertEqual((last["status"], last["flags"]), ("failed", ["already_there"]), last)
+                self.assertIn("already exists", last["error_message"])
+                self.assertEqual([self.text(f"alpha/{r}") for r in ("n.py", "n1.py", "archived/n.py", "n2.py")], [BODY, "", "OLD = 1\n", None])
+
+    def test_a_file_is_replaced_by_deleting_it_first(self):
+        self.put("alpha/n.py", BODY)
+        self.put("alpha/n1.py", "OLD = 1\n")
+        answer = self.sync(directive("DELETE_FILE", FILE=N1) + "\n\n" + directive("MOVE_FILE", FROM=N, TO=N1))
+        self.assertEqual((answer["status"], self.text("alpha/n.py"), self.text("alpha/n1.py")), ("committed", None, BODY), answer)
+
+    def test_a_move_waits_for_the_delete_above_it_to_be_confirmed(self):
+        self.put("alpha/n.py", BODY)
+        self.put("alpha/n1.py", "OLD = 1\n")
+        for move in (directive("MOVE_FILE", FROM=N, TO=N1), directive("RELOCATE", FROM=N, SYMBOL="LEVEL", TO=N1)):
+            with self.subTest(move=move):
+                if "RELOCATE" in move:
+                    self.put("alpha/n1.py", "LEVEL = 0\n")
+                text = "\n\n".join([directive("DELETE_FILE", FILE=N1), move, file_patch(N1, "LEVEL = 1", "LEVEL = 2"),
+                                    directive("RELOCATE", FROM=N1, SYMBOL="LEVEL", TO=N2)])
+                patches = self.sync(text, dry_run=True)["patches"]
+                self.assertEqual([(p["status"], p["new_text_helps"]) for p in patches], [("needs_confirmation", False)] * 4, patches)
+                self.assertIn("delete above", patches[1]["error_message"])
+                live = self.sync(text)  # a person's own commit confirms it
+                self.assertEqual((live["status"], self.text("alpha/n2.py")), ("committed", "LEVEL = 2\n"), live)
+                self.path("alpha/n2.py").unlink()
+                self.put("alpha/n.py", BODY)
+        self.put("alpha/n1.py", "OLD = 1\n")
+        self.put("alpha/m.py", BODY)
+        other = self.sync("\n\n".join([directive("DELETE_FILE", FILE=N), directive("MOVE_FILE", FROM="vfs://alpha/m.py", TO=N1)]), dry_run=True)
+        self.assertEqual(other["patches"][1]["flags"], ["already_there"], "the delete of another file changes nothing")
+
+    def test_a_file_that_is_not_text_is_never_written_over(self):
+        """The bridge can't read it, so it looked like a free path, and the ledger had no copy for an undo."""
+        self.put("alpha/n.py", BODY)
+        for text in (directive("MOVE_FILE", FROM=N, TO=N1), directive("RELOCATE", FROM=N, SYMBOL="LEVEL", TO=N1), file_patch(N1, "", "X = 1")):
+            with self.subTest(text=text):
+                self.path("alpha/n1.py").write_bytes(b"caf\xe9")
+                [p] = self.sync(text)["patches"]
+                self.assertEqual((p["status"], self.path("alpha/n1.py").read_bytes()), ("failed", b"caf\xe9"), p)
+                self.assertIn("isn't text", p["error_message"])
+
+
+class TestADeleteAsksWhenTextWouldBeLost(BridgeCase):
+    def test_a_file_the_patch_wrote_itself_goes_without_a_question(self):
+        made, delete = file_patch(N, "", "X = 1"), directive("DELETE_FILE", FILE=N)
+        [_, deleted] = self.sync(made + "\n\n" + delete, dry_run=True)["patches"]
+        self.assertEqual(deleted["status"], "resolved", deleted)
+
+    def test_a_new_file_that_text_was_moved_into_is_asked_about(self):
+        self.put("alpha/n1.py", BODY)
+        self.put("alpha/a.py", "def go():\n    return 1\n")
+        for moved in (directive("MOVE_FILE", FROM=N1, TO=N), directive("RELOCATE", FROM="vfs://alpha/a.py", SYMBOL="go", TO=N)):
+            with self.subTest(moved=moved):
+                deleted = self.sync(moved + "\n\n" + directive("DELETE_FILE", FILE=N), dry_run=True)["patches"][-1]
+                self.assertEqual(deleted["gate"]["code"], "DESTRUCTIVE_DELETE", deleted)

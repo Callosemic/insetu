@@ -57,8 +57,7 @@ class FileTimeline:
 
     @property
     def descends_from_baseline(self) -> bool:
-        """The file now is the file on disk, changed: it was never removed in this batch (a name reused holds another).
-        A file moved onto the name is the working tree's to tell (`BridgeWorkingTree.rebase_base`)."""
+        """The file now is the file on disk, changed: it was never removed in this batch (a name reused holds another)."""
         return self.baseline is not None and self.kept(0)
 
     def kept(self, start: int, end: Optional[int] = None) -> bool:
@@ -67,7 +66,7 @@ class FileTimeline:
 
     def same_file(self, start: int, end: Optional[int] = None) -> bool:
         """Whether the name held one file through transitions[start:end]: nothing removed it, and nothing was written
-        over it whole (a new-file block, an empty SEARCH, or another file moved onto it). The moved-path offer's test
+        over it whole (a new-file block, an empty SEARCH). The moved-path offer's test
         only: a rebase goes by `kept`, so a patch with no moves rebases as it always did."""
         before = [self.baseline] + [t["post_state"] for t in self.transitions]  # what the name held before each step
         stop = len(self.transitions) if end is None else end
@@ -170,11 +169,10 @@ class BridgeWorkingTree:
         return self.timeline(filepath).baseline
 
     def rebase_base(self, filepath: str) -> Optional[str]:
-        """The disk text a failed block may be rebased on: only when the file now is that file, changed (never removed
-        nor replaced by a file moved onto its name in this batch)."""
+        """The disk text a failed block may be rebased on: only when the file now is that file, changed. A move never
+        lands on a file that is there, so a name another file holds was emptied first."""
         tl = self.timeline(filepath)
-        moved_onto = any(dst == filepath for _src, dst, _s, _d in self.moves)
-        return tl.baseline if tl.descends_from_baseline and not moved_onto else None
+        return tl.baseline if tl.descends_from_baseline else None
 
     def apply_step(
         self,
@@ -271,7 +269,6 @@ class BridgeTransaction:
         self.protected_answers: Dict[str, bool] = {}
         # Filled in by the apply stage.
         self.all_touched: Set[str] = set()
-        self.moved_in: Dict[str, List[str]] = {}  # per file, the texts RELOCATEs put there, so that no later one deletes them
         self.patch_index = 0
 
     # --- the request ---
@@ -325,15 +322,38 @@ class BridgeTransaction:
                 self.block_commit()
         self.telemetry["patches"].append(patch_tel)
 
+    def defer(self, patch_tel: Dict[str, Any], filepath: str, raw_target_file: str, block: Dict[str, Any], block_index: int,
+              pre_buffer: str, **more: Any) -> None:
+        """A failure that new patch text can help with: the block's own text doesn't fit the file. The one place that says
+        so: every repair button goes by the field, and the healer by this list."""
+        patch_tel["new_text_helps"] = True
+        self.deferred_failures.append({"filepath": filepath, "raw_target_file": raw_target_file, "block": block,
+                                       "block_index": block_index, "pre_buffer": pre_buffer, "patch_tel": patch_tel, **more})
+
+    def refuse(self, message: str, errors: Optional[Dict[str, str]] = None) -> None:
+        """Refuses the whole patch before anything is written: every block that applied says so, with its own file's
+        reason from `errors` when it has one."""
+        self.telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message})
+        for patch in self.telemetry["patches"]:
+            if patch.get("status") == "resolved":
+                why = next((errors[fp] for fp in patch.get("changed_files") or [] if (errors or {}).get(fp)), None)
+                self._not_written(patch, why or "Not written: this patch was refused as a whole.")
+        self._count_again()
+
     def fail_unwritten(self, written: Set[str], errors: Dict[str, str]) -> None:
         """Marks failed each resolved patch that changed a file outside `written`, with that file's reason from
-        `errors`, and counts the patches again. A patch that changed nothing had nothing to write."""
+        `errors`. A patch that changed nothing had nothing to write."""
         for patch in self.telemetry["patches"]:
             missing = [fp for fp in patch.get("changed_files") or [] if fp not in written]
             if patch.get("status") == "resolved" and missing:
-                patch["status"] = "failed"
-                patch["error_message"] = next((errors[fp] for fp in missing if errors.get(fp)), None) or "The write did not land."
-                patch["flags"] = list(patch.get("flags") or []) + [NOT_WRITTEN_FLAG]
+                self._not_written(patch, next((errors[fp] for fp in missing if errors.get(fp)), None) or "The write did not land.")
+        self._count_again()
+
+    @staticmethod
+    def _not_written(patch: Dict[str, Any], why: str) -> None:
+        patch.update(status="failed", error_message=why, flags=list(patch.get("flags") or []) + [NOT_WRITTEN_FLAG])
+
+    def _count_again(self) -> None:
         summary = self.telemetry["summary"]
         summary.update({bucket: 0 for bucket in ("resolved", "auto_skipped", "action_required", "failed")})
         for patch in self.telemetry["patches"]:

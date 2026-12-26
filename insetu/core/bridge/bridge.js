@@ -1,7 +1,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore, isRepairable, needsNewText, touchedFiles } from '/static/extensions/bridge/bridge_store.js';
+import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore, needsNewText, touchedFiles } from '/static/extensions/bridge/bridge_store.js';
 import { InSetuBridgeDiffProjection, InSetuBridgeEditProjection } from '/static/extensions/bridge/bridge_projections.js';
 import { InSetuExtBridgeHistory } from '/static/extensions/bridge/bridge_history.js';
 
@@ -559,7 +559,7 @@ export class InSetuExtBridge extends InSetuElement {
         const batchHasAnyErrors = safePatches.some(p => p.status !== 'resolved' && p.status !== 'auto_skipped');
         const unresolvedCount = safePatches.filter(p => p.status !== 'resolved' && p.status !== 'auto_skipped').length;
         const snapableCount = safePatches.filter(p => p.available_actions?.includes('heal_anchor') && p.actual_anchor).length;
-        const aiRepairableCount = safePatches.filter(p => isRepairable(p) && !p.gate).length;
+        const aiRepairableCount = safePatches.filter(needsNewText).length;
         const cleanFileCount = fileEntries.filter(([, list]) => list.some(p => p.status === 'resolved') && list.every(p => p.status === 'resolved' || p.status === 'auto_skipped')).length;
         const cellsById = new Map((this.cells || []).map(c => [c.id, c]));
 
@@ -753,7 +753,7 @@ export class InSetuExtBridge extends InSetuElement {
                                                         ${p.available_actions?.includes('heal_anchor') ? html`
                                                             <sutram-btn ?compact=${true} data-action="heal-anchor" data-old="${p.original_file}" data-cell-id="${p.cell_id || ''}" data-anchor="${p.actual_anchor}" intent="success" icon="check" label="Snap Anchor to Disk"></sutram-btn>
                                                         ` : ''}
-                                                        ${isRepairable(p) && !p.gate ? html`
+                                                        ${needsNewText(p) ? html`
                                                             <sutram-btn
                                                                 ?compact=${true}
                                                                 ?disabled=${!this.fastTierStatus?.canAutoHeal}

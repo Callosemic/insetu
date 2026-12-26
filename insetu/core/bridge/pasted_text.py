@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .parser import (
+    _ASIDE_OPEN_RE,
     _MARKER_CLOSE_RE,
     _MARKER_FILE_RE,
     _MARKER_ID_RE,
@@ -15,14 +16,12 @@ from .parser import (
     _MARKER_SEP_RE,
     _clean_marker_candidate,
     _parse_kv_directive_lines,
+    lost_search_lines,
 )
 
 CUT_MARK = "\x00insetu:cut\x00"
 
 _BODY_KINDS = ("SEARCH", "SEARCH REGEX", "TEXTEDIT", "JSON_PATCH")
-# Blocks the patch parser doesn't know. Inside an edit's body they are its text.
-_ASIDE_OPEN_RE = re.compile(
-    r'^[ \t]*(?:<[ \t]*){3,}(?:(TASK_?MANAGE)[ \t]*|(QUERY_CONTEXT|TEXT_SEARCH|CALL_CAPABILITY)\b.*)$', re.IGNORECASE)
 _ASIDE_CLOSE_RE = re.compile(rf'{_MARKER_CLOSE_RE.pattern}|^[ \t]*>{{7}}[ \t]*(?:REPLACE|EXECUTE)\b', re.IGNORECASE)
 _LOOSE_CHEVRONS_RE = re.compile(r'^[ \t]*(?:>[ \t]*)+$')
 _FILE_LINE_RE = re.compile(r'^[ \t]*(?:<[ \t]*){3,}FILE[ \t]*:[^\r\n]*\r?$', re.MULTILINE)
@@ -61,10 +60,11 @@ def find_blocks(text: str) -> List[Dict[str, Any]]:
     names its files itself, and for a task or query block with no FILE line of its own."""
     lines = _split_lines(text)
     marks = _marks(text)
+    lost_searches = lost_search_lines(marks)
     blocks: List[Dict[str, Any]] = []
     header: Optional[int] = None
     head: Optional[int] = None
-    in_comment, i, unclosed = False, 0, 0  # no edit opened before line `unclosed` is closed
+    in_comment, i = False, 0
     while i < len(lines):
         mark = marks[i]
         if not mark:
@@ -88,11 +88,9 @@ def find_blocks(text: str) -> List[Dict[str, Any]]:
             kind = "ASIDE"
         elif opened:
             kind = " ".join(opened.group(1).split())
-        elif header is not None and i >= unclosed and _MARKER_SEP_RE.match(mark):  # read as a SEARCH that lost its marker
+        elif header is not None and _MARKER_SEP_RE.match(mark) and (head is not None or i in lost_searches):
             kind = "SEARCH"
         closed, end = _block_end(marks, i, kind) if kind else (False, 0)
-        if kind in _BODY_KINDS and not closed:
-            unclosed = end
         if closed:
             body = lines[i + 1:end]
             while end + 1 < len(lines) and _LOOSE_CHEVRONS_RE.match(marks[end + 1]):

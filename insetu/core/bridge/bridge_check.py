@@ -8,6 +8,7 @@
   session rule (a machine writes only inside a person's session, never its read-only files), and whether the
   protected-change handler would take every protected change: if it refuses one, nothing of the batch is written.
 """
+import os
 from typing import Any, Dict, Iterable, Optional, Tuple
 
 from insetu.core.protected_changes import would_refuse
@@ -36,7 +37,7 @@ def is_protected(tx: BridgeTransaction, uri: str) -> bool:
     return tx.protected_answers[uri]
 
 
-def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_Substrings: Optional[list] = None) -> Optional[str]:
+def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_substrings: Optional[list] = None) -> Optional[str]:
     base_lower = (uri.basename or "").lower()
     norm_lower = norm_target.replace("\\", "/").lower()
     parts_lower = [p.lower() for p in norm_lower.split("/") if p]
@@ -44,7 +45,7 @@ def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_S
     # insetu only runs files a person approved (S8).
     if base_lower in _BANNED_CONTROL_PLANE_FILENAMES or ".git" in parts_lower or base_lower == ".env" or base_lower.startswith(".env."):
         return f"Security Guardrail: Control-plane and credential file '{uri}' cannot be modified via the Yomama Bridge."
-    for prot in (extra_protected_Substrings or []):
+    for prot in (extra_protected_substrings or []):
         if prot and str(prot).lower() in norm_lower:
             return f"Security Guardrail: Protected extension path '{uri}' cannot be modified via the Yomama Bridge."
     return None
@@ -85,7 +86,15 @@ def header_refusal(tx: BridgeTransaction, group) -> Optional[Tuple[str, str]]:
     if folder_form:
         return folder_form, "banned_target"
     # A header with no identity is still refused by name here (only ever more refusals): its own refusal follows.
-    return identity_checks(tx, group.target_file, group.identity)
+    return identity_checks(tx, group.target_file, group.identity) or not_text(tx, group.target_file, group.identity)
+
+
+def not_text(tx: BridgeTransaction, uri: str, ident) -> Optional[Tuple[str, str]]:
+    """(message, flag) for a file that is on disk but can't be read as text, else None. Its read gives nothing, as for a
+    path with no file, so without this it would be written over, with no copy in the ledger."""
+    if ident is None or tx.tree.read(uri) is not None or tx.tree.timeline(uri).transitions or not os.path.isfile(ident.real):
+        return None
+    return f"'{uri}' is on disk but isn't text (UTF-8), so the bridge can't change, move or replace it.", "unresolvable"
 
 
 def refuse_header(tx: BridgeTransaction, target_file: str, refusal: Tuple[str, str]) -> None:
@@ -162,7 +171,9 @@ def close_checks(tx: BridgeTransaction) -> None:
 def session_rule(tx: BridgeTransaction) -> None:
     """The session's read-only files, before the ledger."""
     written = [fp for fp, tl in tx.tree.timelines.items() if tl.is_modified]
-    refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)
+    refusal = refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)
+    if refusal:
+        tx.refuse(refusal)
 
 
 def only_waiting(tx: BridgeTransaction, waiting: Iterable[str] = ()) -> None:
@@ -192,8 +203,5 @@ def ask_protected(tx: BridgeTransaction) -> None:
     if not reasons:
         return
     refused = {fp: reasons[op["filepath"]] for op in protected if op["filepath"] in reasons for fp in op_files(op)}
-    changed = {fp for fp, tl in tx.tree.timelines.items() if tl.is_modified}
     only_waiting(tx)
-    tx.fail_unwritten(changed - set(refused), refused)
-    message = f"Refused, so nothing in this patch is written: {'; '.join(f'{fp}: {why}' for fp, why in sorted(refused.items()))}"
-    telemetry.update({"can_commit": False, "status": "failed", "message": message, "error": message})
+    tx.refuse(f"Refused, so nothing in this patch is written: {'; '.join(f'{fp}: {why}' for fp, why in sorted(refused.items()))}", refused)

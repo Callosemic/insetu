@@ -129,14 +129,19 @@ MAX_INDEX_RACE_RETRIES = 3
 
 
 @cartographer_bp.on('bridge_files_created')
-def _record_genesis_descriptions(ctx, descriptions: Optional[Dict[str, str]] = None, workspace_id=None, **kwargs):
-    """Stores the first sentence of each genesis patch COMMENT as the new file's pending CODE_INDEX.md description."""
+def _record_genesis_descriptions(ctx, descriptions: Optional[Dict[str, str]] = None, moved: Optional[Dict[str, str]] = None, workspace_id=None, **kwargs):
+    """Stores each new file's pending CODE_INDEX.md description: the first sentence of its genesis patch COMMENT, or for a
+    file in `moved` (its new URI -> its old one) the description it had at its old path."""
     rows = []
     now_ts = time.time()
     for raw_uri, raw_comment in (descriptions or {}).items():
         summary = _first_sentence(str(raw_comment or ""))
         if raw_uri and summary:
-            rows.append((str(InSetuURI(raw_uri)), summary, "genesis_comment", now_ts))
+            rows.append((str(InSetuURI(raw_uri)), summary, DESCRIPTION_SOURCE_GENESIS, now_ts))
+    for new_uri, old_uri in (moved or {}).items():
+        had = ctx.db.execute("SELECT description FROM file_descriptions WHERE file_uri = ?", (str(InSetuURI(old_uri)),)).fetchone()
+        if had and had["description"]:
+            rows.append((str(InSetuURI(new_uri)), had["description"], DESCRIPTION_SOURCE_GENESIS, now_ts))
     if not rows:
         return
     ctx.db.executemany(

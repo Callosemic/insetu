@@ -563,9 +563,10 @@ insetu/
 │   │   │   │   └── class InSetuExtBridge # Orchestrates multi-surface bridge sync, manual triage, and auto-heal patch commitments.
 │   │   │   ├── bridge_apply.py     # The bridge's apply stage: a file group's blocks applied in memory on the transaction's working tree.
 │   │   │   │   ├── def apply_group(tx, group) # Applies a group's blocks (or replays its tier-1 result) and runs its syntax gate.
+│   │   │   │   ├── def report_unreached(tx) # The stages stopped at a file this caller may not read: the blocks with no answer yet get theirs.
 │   │   │   │   └── def close_batch(tx) # A batch that moves content between files gets its syntax gate once, over every file it touched.
 │   │   │   ├── bridge_ast.py       # Yomama v4 AST symbol relocation, token-aware renaming, and commit message synthesis.
-│   │   │   │   ├── class WouldDeleteText(Exception) # A RELOCATE that would delete what an earlier one of its patch moved in, or a section to put code there or the reverse.
+│   │   │   │   ├── class AlreadyThere(Exception) # A RELOCATE whose target already has what it would bring.
 │   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Moves a symbol, or a comma-separated list of them, whole or not at all: see `_relocate`.
 │   │   │   │   ├── def apply_ast_rename_to_content(filepath, content, target_symbol, new_symbol) # Token-aware symbol renamer for a single file buffer.
 │   │   │   │   ├── def resolve_scope_files(workspace_id, scope_prefix, allowed_repos) # Resolves a URI prefix or glob pattern (e.g.
@@ -586,6 +587,7 @@ insetu/
 │   │   │   │   ├── def identity_refusal(tx, identity_uri, allow_protected) # The banned-target rule on a resolved file, judged by what a link names.
 │   │   │   │   ├── def identity_checks(tx, identity_uri, ident, allow_protected) # (message, flag) when a resolved file may not be written by this batch, else None: the banned-target rule on its identity, then the pinned-re...
 │   │   │   │   ├── def header_refusal(tx, group) # (message, flag) when a group's header is refused before anything is applied; bans and pins compare identities.
+│   │   │   │   ├── def not_text(tx, uri, ident) # (message, flag) for a file that is on disk but can't be read as text, else None.
 │   │   │   │   ├── def refuse_header(tx, target_file, refusal) # Reports a failed patch status to the transaction for a given file and refusal reason.
 │   │   │   │   ├── def genesis_overwrite_gate(tx, cell_id, target_file, patch_tel, ...) # A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits.
 │   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
@@ -613,7 +615,7 @@ insetu/
 │   │   │   │   ├── def normalize_patch_payload(text, reference_content) # Single Source of Truth normalizer for Yomama SEARCH, REPLACE, TEXTEDIT, and JSON_PATCH payloads.
 │   │   │   │   ├── def apply_block_in_memory(content, block, silent, allow_algorithmic_heal) # Applies a SEARCH/REPLACE block in memory using anchor matching and automated artifact repair.
 │   │   │   │   ├── def rebase_overlapping_block_in_memory(original_content, current_content, block, silent) # Rebases a patch block that fails to anchor due to previous changes in the same batch.
-│   │   │   │   ├── def apply_textedit_in_memory(content, block, silent) # Applies a <<<<<<< TEXTEDIT inline prose diff block ({-delete}} / {{+insert}}) using exact or soft-wrap-normalized character span matching.
+│   │   │   │   ├── def word_changes(old, new) # Difflib's opcodes between two lists of spaced words: whole lines are matched first, then the words between them.
 │   │   │   │   └── def apply_json_patch_in_memory(filepath, content, block, silent) # Applies a <<<<<<< JSON_PATCH block (either a dotted/selector key-path dict or RFC 6902 array) to .json, .yaml/.yml, or .md (YAML frontmatter...
 │   │   │   ├── bridge_history.js   # Yomama Sync Bridge ledger receipt history projection (InSetuExtBridgeHistory).
 │   │   │   │   └── class InSetuExtBridgeHistory # Ledger receipt history viewer and transaction revert UI component.
@@ -632,6 +634,7 @@ insetu/
 │   │   │   │   ├── def resolve_group(tx, raw_target_file, blocks) # The group's file as its identity's URI, after the active-files filter (by identity).
 │   │   │   │   ├── def end_spelling_refusal(group, block) # Why a directive's ends aren't written as canonical URIs, "" when they are; an end the directive took from its FILE header is judged by the h...
 │   │   │   │   ├── def resolve_target(tx, uri, allow_protected) # A path the batch would write, as (identity URI, (message, flag) refusal or None): it must have an identity and pass the one check every reso...
+│   │   │   │   ├── def resolve_end(tx, uri, allow_protected) # `resolve_target` for an end of a move, which is also refused when a file that isn't text is there.
 │   │   │   │   ├── class BlockResolution # What the resolvers know about one block, and what they decided: `resolved_path` and `resolution_type`, or a telemetry status (failed, needs_...
 │   │   │   │   ├── def resolve_noop(r) # Stops resolution if the SEARCH and REPLACE blocks are perfectly identical.
 │   │   │   │   ├── def resolve_unknown_repository(r) # A header with no identity is refused, never offered as a candidate: nothing is filled in for a write.
@@ -652,7 +655,6 @@ insetu/
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   ├── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
 │   │   │   │   ├── function needsNewText(patch) # Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help.
-│   │   │   │   ├── function isRepairable(patch) # Whether an AI repair can help: never on a target the patch may not touch, or a move refused for what it would delete.
 │   │   │   │   └── function touchedFiles(telemetry) # The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none).
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
 │   │   │   │   ├── def validate_buffer_syntax(ctx, resolved_path, new_content) # Validates full-buffer syntax for .json, .py, and .js/.ts/.mjs files.
@@ -665,6 +667,8 @@ insetu/
 │   │   │   │   ├── def build_session_telemetry_zip_bytes(ctx, session_id, limit) # Packages `00_session_overview.txt` and all `turn_<NNN>_dossier.txt` files into an in-memory `.zip` archive.
 │   │   │   │   ├── def build_session_telemetry_zip_payload(ctx, data) # Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip.
 │   │   │   │   └── def compile_ai_telemetry_context(ctx, limit, session_id, turn_msg_id, ...) # Compiles session telemetry and bridge heal case studies into a manifest for the context compiler.
+│   │   │   ├── bridge_textedit.py  # Finds and applies TEXTEDIT blocks by their words.
+│   │   │   │   └── def apply_textedit_in_memory(content, block, silent) # Applies a <<<<<<< TEXTEDIT inline prose diff block ({-delete}} / {{+insert}}) using exact or soft-wrap-normalized character span matching.
 │   │   │   ├── bridge_transaction.py # The one transaction object the stages pass along (request, groups, identities, timelines, results, surface, author).
 │   │   │   │   ├── def status_bucket(status) # Maps a status string to its corresponding bucket name, defaulting to "failed".
 │   │   │   │   ├── class FileTimeline # Single Source of Truth for one file's state progression B_0 -> B_1 -> ... across a Bridge transaction.
@@ -711,6 +715,7 @@ insetu/
 │   │   │   │   ├── def group_folder_form_reason(header, blocks) # folder_form_reason for a patch group as the bridge writes it: the FILE header (a RENAME's SCOPE is a folder on purpose and is skipped) and e...
 │   │   │   │   ├── def directive_raw_ends(block) # The FROM/TO/FILE ends of a RELOCATE, MOVE, ARCHIVE or DELETE block as the patch wrote them.
 │   │   │   │   ├── def scope_matcher(scope_prefix) # The test bridge_ast.resolve_scope_files applies to each workspace file for a RENAME SCOPE, so the read-only gate checks the files the bridge...
+│   │   │   │   ├── def lost_search_lines(marks) # The `=======` lines, among a text's cleaned lines, that a REPLACE line closes before any other block opens.
 │   │   │   │   ├── def parse_blocks(text, header_spellings) # Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads (keyed by canonical file URI; when `header_spellings` is given,...
 │   │   │   │   ├── def flatten_parsed_blocks(parsed_structure) # Returns a flat list of (raw_target_file, block_index_in_file, block_dict) sorted strictly by the canonical 0..n creation order ('order') in...
 │   │   │   │   ├── def serialize_block_chunk(block, filepath, include_file_header, include_id) # Single Source of Truth serializer for a single Yomama block dict.
@@ -886,6 +891,8 @@ insetu/
 │   │   │       ├── function resolveFileFetchUrl(filepath, isFS = false) # Builds the authenticated /api/<ws>/fs/fetch URL for a canonical file URI.
 │   │   │       ├── function getChunks(filepathOrData, explicitChunks =...) # Single Source of Truth resolver for an artifact's constituent chunk URIs.
 │   │   │       ├── function isMultiPartArtifact(filepathOrData, explicitChunks =...) # Returns true when an artifact or EntityData payload resolves to more than one part.
+│   │   │       ├── function compiledVersion(filepath) # The version the manifest gives a compiled artifact (or the artifact a part belongs to); an export keeps its name when it is compiled again.
+│   │   │       ├── function dropShareText(filepath = null) # Forgets one cached text with its time and version, or all of them.
 │   │   │       ├── function cacheShareText(filepath, text) # Stores text content in a shared cache, enforcing a maximum item limit and updating associated timestamps.
 │   │   │       ├── function getCachedShareText(filepath) # Retrieves shared cached text if it exists and has not exceeded the TTL duration.
 │   │   │       ├── function invalidateShareCache(filepath = null) # Clears the share cache for a specific path, or all entries, with conditional cleanup for VFS contexts.
@@ -899,8 +906,11 @@ insetu/
 │   │   │   │   ├── def project_resource_lens(ctx, uri, lens, **params) # Universal Representational Lens Projector projecting vfs://, ctx://, msg://, and mddb:// URIs across full, diff, slice, outline, and genesis.
 │   │   │   │   ├── def detect_external_edits(ctx, filepaths) # SHA-256 External Edit Detection (Section 3.1): Compares live disk SHA-256 of working_set files against the latest bridge_ledger post_patch_h...
 │   │   │   │   ├── def assemble_context_payload(ctx, edit_targets, user_message, strategy, ...) # Assembles volatility-ordered 3-tier context + neighborhood CODE_INDEX outline, registers turn_*_context.txt in manifest_ledger, and scrubs secrets.
+│   │   │   │   ├── def new_quickpack_uri() # A name of its own for each pack: two made in the same second never share a file.
+│   │   │   │   ├── def compile_ephemeral_quickpack(ctx, base_uri, header_block, text_blocks, ...) # Compiles an ephemeral Quickpack context artifact, flushes the VFS barrier, and registers its chunks.
 │   │   │   │   ├── def pack_envelope_working_set(ctx, envelope, ordered_nodes, history_messages, ...) # Single-Seam Working-Set Context Packer: Projects all working-set artifacts on `envelope` in bucket volatility order, records `served_lens`,...
 │   │   │   │   ├── def resolve_envelope_query_directives(ctx, envelope, directives, clamp_fn) # Parses `<<<<<<< QUERY_CONTEXT` lines (`+ vfs://...`, `- vfs://...`, `msg://<id>`) into `(clamped_add_uris, clamped_drop_uris)`, materializin...
+│   │   │   │   ├── def readable_by_query(ctx, uri) # True when a QUERY_CONTEXT directive may read `uri`: any ctx:// volume, or a vfs:// file inside the workspace topology.
 │   │   │   │   ├── def resolve_query_context(ctx, query_text) # Resolves single-hop topology-confined symbolic/file read directives and msg:// session message recalls.
 │   │   │   │   └── def heal_missing_ephemeral_quickpack(ctx, base_uri, parsed_entry) # Re-materializes a missing `quickpack_*` / `turn_*` context artifact from active session checkpoints or manifest file lists.
 │   │   │   ├── engine_gather.py    # [Context Compiler and Workflow Batch routing]
@@ -2049,7 +2059,10 @@ insetu/
         │   ├── def file_patch(uri, search, replace, comment) # One FILE header with one SEARCH/REPLACE block (an empty search is a new file).
         │   ├── def directive(kind, **fields) # A directive block (MOVE_FILE, ARCHIVE_FILE, DELETE_FILE, RELOCATE, RENAME) with its KEY: value lines.
         │   ├── def bridge_cache(name) # A bridge cache by its registered name ('bridge_file_eval' is tier 1, 'bridge_patch_eval' tier 2).
+        │   ├── def full(room)      # The store of waiting protected changes takes `room` more: the handler refuses the rest.
         │   └── class BridgeCase(unittest.TestCase) # Repositories 'alpha' and 'beta' mounted under a temporary workspace; files written with `put`.
+        ├── bridge_screen.py        # Shared helper that runs the real Bridge screen in Node.
+        │   └── def node(script)    # The JSON the script prints last.
         ├── conftest.py             # Pytest fixtures exposed from tests.unit.workspace_fixtures.
         │   ├── def app_settle_seconds() # Takes away topology's wait after a file change for the whole run; yields the app's own value.
         │   ├── def app_auto_ports() # Lets the system pick each preview server's port, since the app's range is one for the whole machine and two workers would race for it; yield...
@@ -2081,6 +2094,7 @@ insetu/
         │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # Tests agent routing, routine DAGs, bridge edits, scratch vaulting, and MCP/JSON-RPC compliance.
         ├── test_agent_pasted_blocks.py # A block pasted in the agent chat is answered and never saved as a message.
         │   ├── def test_a_pasted_block_is_answered_and_not_saved_as_a_message(shop, kind, line, opened, ...) # Whatever form the reader accepts is also taken out of the prose.
+        │   ├── def test_a_block_with_a_code_fence_inside_it_is_not_saved_either(shop)
         │   ├── def test_a_search_pasted_in_the_agent_chat_keeps_to_the_pinned_repositories(shop) # Verifies that agent chat search results are limited to the specified pinned repositories.
         │   ├── def test_an_agent_run_still_mounts_the_whole_file_and_reads_the_exact_part(shop) # A run keeps the named file whole in its working set, and an API run also gets the part.
         │   └── def test_only_the_session_start_prompt_teaches_the_search(prompt, taught) # An agent run gets the patch protocol and has no way to answer a search.
@@ -2126,6 +2140,9 @@ insetu/
         │   └── class TestMachinePreviewExternalPort(_PreviewCase) # Carbon medium's third blind review: a machine's start on a port another process already serves reported the saved port, since a machine's po...
         ├── test_bridge_anchor_invariants.py # Regression and fitness tests for patch anchor matching, blank-line fidelity, no-op detection, chunk blame isolation, and the single patch engine.
         │   └── class TestBridgeAnchorInvariants(unittest.TestCase) # Tests patch anchor matching, no-op detection, chunk isolation, and single-patch engine invariants.
+        ├── test_bridge_buttons.py  # Real answers of the bridge shown on the real screen, with the buttons each one gets.
+        │   ├── class TestWhatIsOffered(BridgeCase)
+        │   └── class TestTheScreensOwnRules(unittest.TestCase)
         ├── test_bridge_c2_leftovers.py # The cut's c2 items: a pinned RENAME's skipped files, a refused second write call, the landing timeout, the workspace delete's answers, and t...
         │   ├── class TestAPinnedRenameOverEverything(BridgeCase) # Validates renaming behavior when restricted to pinned repositories, including reporting skipped unpinned files.
         │   ├── class TestTheSkippedListThroughALink(BridgeCase) # Tests that symlinked paths to credentials or control files are correctly identified for skipping.
@@ -2158,17 +2175,28 @@ insetu/
         │   ├── class TestRoundF1c(MovedCase) # The f1b check's finds: the offer names the moved file only while it is still that file (not one deleted and replaced, or another file moved...
         │   ├── class TestRoundF1d(MovedCase) # The f1c check's finds: a file moved onto the start name (or a new-file block over the moved file) ends the offer; a moved path is rewritten,...
         │   ├── class TestRoundF1e(MovedCase) # The f1d check's finds: the offer's "same file" test (no removal, no replacement) stays in the offer's walk, so a patch with no moves still r...
-        │   └── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
+        │   ├── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
+        │   ├── class TestAFileOnlyMovesToAFreePath(BridgeCase)
+        │   └── class TestADeleteAsksWhenTextWouldBeLost(BridgeCase)
+        ├── test_bridge_parser.py   # Which lines of a patch are markers, in the parser, the chat clean-up and the browser.
+        │   ├── def edits(text)
+        │   ├── def broken(text)
+        │   ├── def cells_of(text)  # The cells the browser makes of a pasted patch.
+        │   ├── def test_an_execute_line_inside_an_edit_is_text_of_the_edit() # A raw task or query example in the text that is edited; only REPLACE ends an edit.
+        │   ├── def test_an_edit_closed_by_execute_is_reported_not_dropped()
+        │   ├── def test_an_underlined_title_after_a_patch_is_prose(closer)
+        │   ├── def test_an_underlined_title_in_a_comment_is_part_of_the_comment()
+        │   ├── def test_every_edit_that_lost_its_search_line_gets_a_cell_too()
+        │   ├── def test_an_edit_that_lost_its_search_line_is_still_read(before)
+        │   └── def test_a_new_file_cut_off_before_its_end_is_reported()
         ├── test_bridge_protected_outcomes.py # Tests that what a patch says is what happened: refused protected changes, patches over several files, and cached results.
-        │   ├── def full(room)      # The store of waiting protected changes takes `room` more: the handler refuses the rest.
         │   ├── def disk_full(name) # Patches the VFS to raise an OSError when a file matching the given name is accessed.
         │   ├── def waiting(answer) # Extracts and returns the list of filepaths pending protected changes from a bridge answer.
         │   ├── def cell(uri, cid, search, replace) # Formats a patch cell containing file URI, ID, search pattern, and replacement text.
         │   ├── class TestARefusedProtectedChange(BridgeCase) # Tests the bridge's handling of refused or failed protected file modifications.
         │   ├── class TestTheFlagGoesByTheFilesAPatchChanged(BridgeCase) # Tests that correct flags are applied based on which files a patch modifies.
         │   ├── class TestACachedResultIsTheSameResult(BridgeCase) # Tier 1 keeps a whole file's result.
-        │   ├── class TestDirectivesReachWhatTheyName(BridgeCase) # Tests that path-based directives and section markers correctly resolve to their targets.
-        │   └── class TestAMoveKeepsWhatWasJustMovedIn(BridgeCase) # A RELOCATE that would delete what an earlier one of the same patch moved in, or that would put code in a section's place or a section in cod...
+        │   └── class TestDirectivesReachWhatTheyName(BridgeCase) # Tests that path-based directives and section markers correctly resolve to their targets.
         ├── test_bridge_r4_leftovers.py # Round 4: not_confirmed, unsent flags, authorship per block, the sandwich rule, no whole-queue waits, person_buckets.
         │   ├── class TestNotConfirmed(BridgeCase) # Verifies that protected changes are marked not_confirmed when sync fails or is incomplete.
         │   ├── class TestAuthorshipIsRecordedPerBlock(BridgeCase) # Authorship §1 (round 4): who wrote each block's content, and whether a person okayed it, is on the transaction and on its ledger entry, so a...
@@ -2184,7 +2212,22 @@ insetu/
         │   ├── def test_relocate_refuses_a_name_the_file_does_not_define(symbol) # Verifies that RELOCATE refuses to act on symbols not present in the target file.
         │   ├── def test_relocate_asks_which_one_when_a_name_fits_several() # Verifies that RELOCATE reports ambiguity when a name matches multiple symbols.
         │   ├── def test_relocate_takes_the_part_whose_full_name_was_written(symbol, moved) # A top-level function has no longer name, so its own name has to be enough while a method shares it.
-        │   └── def test_relocate_leaves_a_method_that_only_shares_the_name() # The target's Other.go is not the go that arrives, and its being there doesn't mean the move is done.
+        │   ├── def test_relocate_leaves_a_method_that_only_shares_the_name() # The target's Other.go is not the go that arrives, and its being there doesn't mean the move is done.
+        │   ├── def test_relocate_adds_a_section_beside_one_with_a_like_heading(ours, theirs, symbol)
+        │   ├── def test_relocate_finds_a_section_by_heading_slug_or_id(symbol)
+        │   ├── def test_relocate_names_the_heading_that_was_probably_meant(symbol)
+        │   ├── def test_in_markdown_one_move_takes_one_heading_commas_included()
+        │   ├── def test_in_code_a_list_moves_together_or_not_at_all()
+        │   ├── def test_a_move_is_already_done_only_when_the_target_has_the_whole_name(target, symbol)
+        │   ├── def test_relocate_asks_when_two_sections_have_the_heading()
+        │   ├── def test_relocate_leaves_every_other_line_as_it_was(source, symbol, ext, left)
+        │   ├── def test_relocate_cuts_the_right_lines_whatever_the_line_ends(odd)
+        │   ├── def test_a_function_is_put_above_the_decorator_that_uses_it()
+        │   ├── def test_a_function_goes_between_the_lines_of_its_target_and_changes_none(above, below)
+        │   ├── def test_what_belongs_to_the_text_above_stays_there(above)
+        │   ├── def test_a_constant_goes_above_the_use_of_any_name_its_statement_brings()
+        │   ├── def test_a_move_says_which_other_names_its_statement_took_along()
+        │   └── class TestAMoveOnlyAdds(BridgeCase) # RELOCATE into a target that already has the section or symbol is refused, and nothing is written.
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...
         │   ├── class TestACacheHitNeverSkipsTheEdge(BridgeCase) # Verifies that cache hits do not bypass edge validation and ensures transaction flags impact signature generation.
         │   ├── class TestOneCheckForEveryResolvedIdentity(BridgeCase) # Validates that all resolved identity operations, including renames and moves, undergo mandatory security checks.
@@ -2199,6 +2242,19 @@ insetu/
         │   ├── class TestTheTransactionObject(unittest.TestCase) # Validates that BridgeTransaction correctly initializes surface metadata and enforces pinned repository limits.
         │   ├── class TestTheResolvers(unittest.TestCase) # Verifies the ordered registration of all required block resolvers used in transaction processing.
         │   └── class TestCacheCounters(BridgeCase) # Monitors and validates bridge cache performance metrics across different lookup tiers.
+        ├── test_bridge_textedit.py # TEXTEDIT keeps the file's spaces, and asks instead of guessing.
+        │   ├── def edit(content, search, replace)
+        │   ├── def test_other_leading_spaces_leave_the_lines_own(spaces)
+        │   ├── def test_every_line_of_a_longer_edit_keeps_its_own_indentation(search, replace, unit)
+        │   ├── def test_lines_put_in_and_taken_out_leave_the_others_where_they_are(search, replace, new)
+        │   ├── def test_a_new_line_is_never_put_at_a_guessed_depth(content, search, replace)
+        │   ├── def test_a_longer_edit_that_fits_two_places_asks()
+        │   ├── def test_spaces_around_the_edit_that_the_file_has_not_are_no_part_of_it()
+        │   ├── def test_an_edit_of_the_indentation_itself_is_kept()
+        │   ├── def test_a_wrapped_sentence_is_found_and_keeps_its_line_ends(search)
+        │   ├── def test_two_places_are_never_settled_by_taking_the_first()
+        │   ├── def test_a_whole_line_counts_before_a_part_of_a_longer_one()
+        │   └── class TestInAPatch(BridgeCase)
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.
         │   └── class TestCanonicalURIs(unittest.TestCase) # Tests canonical URI enforcement, InSetuURI normalization, and legacy database ledger migration.
         ├── test_cartographer_and_bridge_ast.py # Unit tests for Cartographer AST symbol extraction, 3-tier waterfall indexing, and Yomama RELOCATE/RENAME.
@@ -2470,6 +2526,9 @@ insetu/
         │   ├── def test_a_named_part_comes_without_the_rest_of_its_file(shop, asked, wanted, unwanted) # Verifies that requested symbol parts are returned exclusively, excluding unrelated file content.
         │   ├── def test_several_parts_of_one_file_each_come_once(shop) # Verifies that duplicate requests for the same file part are deduplicated in the resulting pack.
         │   ├── def test_a_plain_file_line_still_brings_the_whole_file_once(shop) # Verifies that requesting a file path in a query brings the entire file content exactly once.
+        │   ├── def test_a_context_file_saved_in_parts_comes_whole_by_its_plain_name(shop)
+        │   ├── def test_packs_made_in_the_same_second_keep_their_own_names(shop)
+        │   ├── def test_pinned_repositories_that_are_not_a_list_of_names_are_refused(shop, pinned) # A bare name used to search every repository.
         │   ├── def test_what_does_not_come_as_asked_gets_a_note(shop, asked, said, brought, ...) # The rest of the pack still comes, and one line of the notes at the top holds all of `said`.
         │   ├── def test_a_path_and_name_are_read_as_written_wherever_they_stand_on_the_line(shop, line, parts) # Verifies that file paths and anchors are correctly parsed from various line formats and contexts.
         │   ├── def test_the_code_index_comes_as_a_tree_of_file_names(shop) # Verifies that querying the CODE_INDEX yields a file name list without index-specific metadata lines.

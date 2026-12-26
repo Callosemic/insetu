@@ -858,7 +858,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         md_disk = md_file.read_text(encoding="utf-8")
         self.assertIn("title: Updated Essay", md_disk)
         self.assertIn("status: active", md_disk)
-        self.assertIn("The quick fox gracefully jumps over the lazy dog.", md_disk)
+        self.assertIn("The quick fox gracefully\njumps over the lazy dog.", md_disk)
 
         json_disk = json.loads(json_file.read_text(encoding="utf-8"))
         self.assertEqual(json_disk["version"], 2)
@@ -1590,40 +1590,6 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         self.assertEqual(set(dict(narrow[0]).keys()), {"call_id", "caller_tag"})
         with self.assertRaises(ValueError):
             _select_calls(llm_ctx, "ses_tel_mine", columns=("caller_tag; DROP TABLE llm_telemetry",))
-
-    def test_query_context_refuses_untracked_files_across_all_forms(self):
-        """A QUERY_CONTEXT directive naming a file outside the topology (by direct URI, file_slice, symbol_def, or fuzzy name) is refused by resolve_query_context and excluded from compile_query_quickpack."""
-        from insetu.core.gather.context_assemble import resolve_query_context as _resolve_qc
-        from insetu.core.gather.query_pack import compile_query_quickpack as _compile_qq
-
-        (self.repo_dir / "tracked_mod.py").write_text("def ok_fn():\n    return 1\n", encoding="utf-8")
-        (self.repo_dir / "secret_untracked.env").write_text("API_SECRET=top_secret\n", encoding="utf-8")
-        force_topology_scan(workspace_id="default")
-
-        g_ctx = gather_bp.get_context("default")
-        # Tracked file is served
-        served = _resolve_qc(g_ctx, "vfs://alpha/tracked_mod.py")
-        self.assertEqual(served.get("type"), "file_read")
-        self.assertIn("def ok_fn", served.get("content", ""))
-
-        # Untracked file refused by direct URI, file_slice, symbol_def, and fuzzy name
-        for bad_directive in (
-            "vfs://alpha/secret_untracked.env",
-            '{"type": "file_slice", "filepath": "vfs://alpha/secret_untracked.env", "start_line": 1, "end_line": 5}',
-            '{"type": "symbol_def", "target": "vfs://alpha/secret_untracked.env#API_SECRET"}',
-            "secret_untracked.env",
-        ):
-            res_bad = _resolve_qc(g_ctx, bad_directive)
-            self.assertNotEqual(res_bad.get("type"), "file_read", f"Untracked file must not be read via {bad_directive}")
-            self.assertNotIn("top_secret", json.dumps(res_bad))
-
-        # compile_query_quickpack excludes untracked files even when named by URI or fuzzy basename
-        c_open = "<" * 7
-        c_close = ">" * 7 + " EXECUTE"
-        raw_probe = f"{c_open} QUERY_CONTEXT\nvfs://alpha/tracked_mod.py\nvfs://alpha/secret_untracked.env\nsecret_untracked.env\n{c_close}"
-        qp = _compile_qq(g_ctx, raw_probe)
-        self.assertIsNotNone(qp)
-        self.assertEqual(qp["files"], ["vfs://alpha/tracked_mod.py"])
 
     def test_multi_step_plan_scoping_commit_advance_and_file_promotion(self):
         """Verifies ephemeral multi-step plan normalization, active-step working-set scoping, commit-driven task check-off (manual vs auto), and promotion to a real plan.md file."""

@@ -3,11 +3,11 @@
 timelines; nothing is written until the commit stage."""
 from typing import Any, Dict
 
-from .bridge_ast import WouldDeleteText, apply_ast_relocate_in_memory, apply_ast_rename_to_content, resolve_scope_files
+from .bridge_ast import AlreadyThere, apply_ast_relocate_in_memory, apply_ast_rename_to_content, resolve_scope_files
 from insetu.core.utils_core import InSetuURI
 from .bridge_check import is_protected, refused_delete
 from .bridge_fuzzy import apply_json_patch_in_memory
-from .bridge_resolve import FileGroup, end_spelling_refusal, moved_away, moved_path_offer, resolve_target
+from .bridge_resolve import FileGroup, end_spelling_refusal, moved_away, moved_path_offer, resolve_end, resolve_target
 from .bridge_transaction import NOT_WRITTEN_FLAG, BridgeTransaction
 from .parser import scope_matcher
 
@@ -61,41 +61,51 @@ def _offer_moved_path(tx, patch_tel, src_uri, what="Source file") -> bool:
     return bool(chain)
 
 
+def _already_there(tx, patch_tel, uri, dst_uri, block_type, why) -> None:
+    """A move only adds. What to do with the one that is there is a choice, not a repair, so no repair is offered: done
+    another way, the move could delete it. With a delete of the whole target waiting above it, the move waits too."""
+    if any((p.get("gate") or {}).get("target_uri") == dst_uri and p.get("resolution_type") == "confirm_delete" for p in tx.telemetry["patches"]):
+        patch_tel.update(resolved_file=uri, target_uri=dst_uri, status="needs_confirmation", resolution_type=block_type, available_actions=["deselect_patch"],
+                         error_message=f"Waits for the delete above: once you confirm that '{dst_uri}' goes, this move takes its place.")
+        tx.report(patch_tel, "action_required")
+        return
+    _fail(tx, patch_tel, resolved_file=uri, resolution_type=block_type, error_message=why, flags=["already_there"],
+          available_actions=["deselect_patch"])
+
+
 def _relocate(tx, group, b, b_idx, patch_tel, touched):
-    src_uri, refusal = resolve_target(tx, b.get("source_uri") or group.target_file)
-    dst_uri, refusal_dst = resolve_target(tx, b.get("target_uri") or "")
+    src_uri, refusal = resolve_end(tx, b.get("source_uri") or group.target_file)
+    dst_uri, refusal_dst = resolve_end(tx, b.get("target_uri") or "")
     if refusal or refusal_dst:
         _refused(tx, patch_tel, src_uri if refusal else dst_uri, "ast_relocate", refusal or refusal_dst)
         return
+    if src_uri == dst_uri:
+        _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", available_actions=["deselect_patch"],
+              error_message=f"RELOCATE moves between two files, and FROM and TO are the same file: '{src_uri}'.")
+        return
     sym_name = b.get("symbol", "")
     src_content = tx.tree.read(src_uri)
-    if src_content is None and _offer_moved_path(tx, patch_tel, src_uri):
+    if src_content is None:
+        if not _offer_moved_path(tx, patch_tel, src_uri):
+            _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", error_message=f"Source file '{src_uri}' not found.",
+                  available_actions=["deselect_patch"])
         return
-    dst_content = tx.tree.read(dst_uri)
-    moved_in, flags = list(tx.moved_in.get(dst_uri, [])), []
     try:
         ok_rel, new_src, new_dst, rel_status = apply_ast_relocate_in_memory(
-            src_content, dst_content, src_uri, dst_uri, sym_name, comment=b.get("comment"), moved_in=moved_in
+            src_content, tx.tree.read(dst_uri), src_uri, dst_uri, sym_name, comment=b.get("comment")
         )
-    except WouldDeleteText as refused:
-        ok_rel, rel_status, flags = False, str(refused), ["would_delete"]  # by this flag AI repair leaves it alone
+    except AlreadyThere as refused:
+        _already_there(tx, patch_tel, src_uri, dst_uri, "ast_relocate", str(refused))
+        return
     if not ok_rel:
         patch_tel.update({
             "resolved_file": src_uri,
             "status": "failed",
             "resolution_type": "ast_relocate",
-            "flags": flags,
             "error_message": rel_status,
             "available_actions": ["deselect_patch"],
         })
-        tx.deferred_failures.append({
-            "filepath": src_uri,
-            "raw_target_file": group.raw_target_file,
-            "block": b,
-            "block_index": b_idx,
-            "pre_buffer": src_content or "",
-            "patch_tel": patch_tel,
-        })
+        tx.defer(patch_tel, src_uri, group.raw_target_file, b, b_idx, src_content)
         tx.report(patch_tel, "failed")
         return
     if rel_status == "idempotent":
@@ -113,14 +123,13 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
         _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", error_message=split,
               flags=["banned_target"], available_actions=["deselect_patch"])
         return
-    tx.moved_in[dst_uri] = moved_in
     tx.tree.apply_step(src_uri, new_src, b, patch_tel, group.raw_target_file, b_idx)
     tx.tree.apply_step(dst_uri, new_dst, b, patch_tel, group.raw_target_file, b_idx)
     tx.touched(src_uri, dst_uri, group=touched)
     patch_tel.update({
         "resolved_file": src_uri,
         "target_uri": dst_uri,
-        "symbol": sym_name,
+        "symbol": sym_name + rel_status.removeprefix("success"),  # with the names its statement took along
         "status": "resolved",
         "resolution_type": "ast_relocate",
         "flags": ["ast_relocate"],
@@ -235,7 +244,7 @@ def _archive_destination(src_uri_obj) -> str:
 
 def _move_archive_delete(tx, group, b, b_idx, patch_tel, touched):
     block_type = b.get("type")
-    src_uri, refusal = resolve_target(tx, b.get("source_uri") or group.target_file, allow_protected=block_type == "delete_file")
+    src_uri, refusal = resolve_end(tx, b.get("source_uri") or group.target_file, allow_protected=block_type == "delete_file")
     if refusal:
         _refused(tx, patch_tel, src_uri, block_type, refusal)
         return
@@ -254,7 +263,7 @@ def _move_archive_delete(tx, group, b, b_idx, patch_tel, touched):
         _fail(tx, patch_tel, resolved_file=src_uri, resolution_type=block_type,
               error_message=f"{block_type.upper()} requires a valid destination URI.", available_actions=["deselect_patch"])
         return
-    dst_uri, refusal = resolve_target(tx, dst_raw, allow_protected=False)
+    dst_uri, refusal = resolve_end(tx, dst_raw, allow_protected=False)
     if refusal:
         _refused(tx, patch_tel, dst_uri, block_type, refusal)
         return
@@ -262,17 +271,19 @@ def _move_archive_delete(tx, group, b, b_idx, patch_tel, touched):
         _fail(tx, patch_tel, resolved_file=src_uri, resolution_type=block_type,
               error_message=f"{block_type.upper()} requires a valid destination URI.", available_actions=["deselect_patch"])
         return
-    dst_prev = tx.tree.read(dst_uri)
+    if tx.tree.read(dst_uri) is not None:
+        _already_there(tx, patch_tel, src_uri, dst_uri, block_type, f"'{dst_uri}' already exists, and a move only adds, it never replaces. "
+                       "Delete or move that file first, in a block above this one, or choose another path.")
+        return
     tx.tree.apply_step(
         src_uri, None, b, patch_tel, group.raw_target_file, b_idx,
         ledger_type="delete_file", ledger_search=src_content, ledger_replace=""
     )
     tx.tree.apply_step(
         dst_uri, src_content, b, patch_tel, group.raw_target_file, b_idx,
-        ledger_type="exact", ledger_search=dst_prev or "", ledger_replace=src_content
+        ledger_type="exact", ledger_search="", ledger_replace=src_content
     )
     tx.tree.redirects[src_uri] = dst_uri
-    tx.moved_in[dst_uri] = tx.moved_in.pop(src_uri, [])
     tx.tree.moves.append((src_uri, dst_uri, len(tx.tree.timeline(src_uri).transitions), len(tx.tree.timeline(dst_uri).transitions)))
     tx.touched(dst_uri, group=touched)
     patch_tel.update({
@@ -291,9 +302,12 @@ def _delete(tx, group, b, b_idx, patch_tel, src_uri, src_content):
         _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="delete_file", error_message=never,
               flags=["delete_file", NOT_WRITTEN_FLAG], available_actions=["deselect_patch"])
         return
+    timeline = tx.tree.timeline(src_uri)
+    only_its_own_text = not timeline.existed_on_disk and all(
+        step["block"].get("type", "exact") in ("exact", "regex", "textedit", "json_patch") for step in timeline.transitions)
     # Interactive UI commits (unattended=False) where the operator explicitly staged and clicked Patch
     # are pre-authorized; unattended agent turns or dry-run previews surface the DESTRUCTIVE_DELETE gate.
-    is_confirmed_del = (not tx.unattended and not tx.dry_run and not tx.data.get("require_delete_confirmation", False)) or tx.gate_approved(
+    is_confirmed_del = only_its_own_text or (not tx.unattended and not tx.dry_run and not tx.data.get("require_delete_confirmation", False)) or tx.gate_approved(
         b.get("id"), "DESTRUCTIVE_DELETE", group.target_file, src_uri
     )
     if not is_confirmed_del:
@@ -343,6 +357,7 @@ def _json_patch(tx, group, b, b_idx, patch_tel, touched):
         return
     ok_jp, new_jp_content, jp_status = apply_json_patch_in_memory(target_file, content, b, silent=True)
     if not ok_jp:
+        tx.defer(patch_tel, target_file, group.raw_target_file, b, b_idx, content)
         _fail(tx, patch_tel, resolved_file=target_file, resolution_type="json_patch", error_message=jp_status,
               available_actions=["deselect_patch"])
         return

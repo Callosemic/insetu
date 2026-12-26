@@ -542,13 +542,13 @@ assert.equal(repoRoot.isRootVolume, true);
             '{"type": "symbol_def", "target": "vfs://alpha/untracked_secret.env#SECRET_TOKEN"}',
         ):
             blocked_res = _resolve_qc(g_ctx, blocked_q)
-            self.assertIn("error", blocked_res)
             self.assertIn("outside this workspace's topology", blocked_res["error"])
+        self.assertNotIn("xyz", json.dumps(_resolve_qc(g_ctx, "untracked_secret.env")))
 
         # 2. compile_query_quickpack compiles only topology-tracked files
         marker = "<" * 7
         close_exe = ">" * 7 + " EXECUTE"
-        raw_probe = f"{marker} QUERY_CONTEXT\nvfs://alpha/tracked.py\nvfs://alpha/untracked_secret.env\n{close_exe}"
+        raw_probe = f"{marker} QUERY_CONTEXT\nvfs://alpha/tracked.py\nvfs://alpha/untracked_secret.env\nuntracked_secret.env\n{close_exe}"
         qp = _compile_qq(g_ctx, raw_probe)
         self.assertIsNotNone(qp)
         self.assertEqual(qp["files"], ["vfs://alpha/tracked.py"])

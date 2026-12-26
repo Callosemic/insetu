@@ -2,6 +2,7 @@ import ast
 import io
 import re
 import json
+import textwrap
 import tokenize
 import unicodedata
 from pathlib import Path
@@ -46,49 +47,100 @@ def _heading(text: str) -> str:
     return unicodedata.normalize("NFC", text.strip()).lower()
 
 
-def _symbol_slice(
-    uri: str,
-    content: str,
-    symbol: str,
-    heading_only: bool = False,
-    exact_code_only: bool = False,
-) -> Optional[Dict[str, Any]]:
-    """The symbol's own source. For code, RELOCATE takes an exact full-name match or a unique bare-name match, refusing
-    with full names and lines when several fit; in targets (`heading_only` or `exact_code_only`) only an exact full-name
-    match counts. Markdown keeps its own stricter heading lookup."""
-    sections = _markdown_sections(uri, content)
-    if sections is None:
-        if not content or not symbol:
-            return None
-        provider = get_language_provider(uri)
-        if not provider:
-            return None
-        matches = provider.extract_symbol_slices(uri, content, symbol)
-        if not matches:
-            return None
-        wanted = normalize_symbol_query(symbol)
-        exact = [m for m in matches if m.get("symbol") == wanted]
-        if heading_only or exact_code_only:
-            return exact[0] if len(exact) == 1 else None
-        if len(exact) == 1:
-            return exact[0]
-        candidates = exact if len(exact) > 1 else matches
-        if len(candidates) == 1:
-            return candidates[0]
-        listed = ", ".join(f"{m['symbol']} (lines {m['start_line']}-{m['end_line']})" for m in candidates)
-        raise ValueError(f"Symbol '{symbol}' matches {len(candidates)} parts in '{uri}'; specify the full name: {listed}")
+class AlreadyThere(Exception):
+    """A RELOCATE whose target already has what it would bring. A move only adds: which of the two stays is for whoever
+    wrote the patch to say, by deleting or renaming one of them first."""
+
+
+# Characters that str.splitlines() takes for a line end and Python's parser and an editor don't.
+_NOT_LINE_ENDS_RE = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _lines_of(content: str) -> List[str]:
+    """The file's lines, whatever its line ends (a doubled `\\r\\r\\n` is one)."""
+    return re.sub(r"\r+\n|\r", "\n", content).split("\n")
+
+
+def _countable(lines: List[str]) -> str:
+    """The text the language providers read, in which every way to count lines gives the same line numbers."""
+    return _NOT_LINE_ENDS_RE.sub("", "\n".join(lines))
+
+
+def _find_sections(sections: List[Dict[str, Any]], symbol: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """The sections the symbol names, and whether it is by [ID]: the first of whole heading (with or without its #s),
+    slug and [ID] that finds any. Of several, the #s choose when they were written."""
     bare = re.sub(r'^#{1,6}\s+', '', symbol.strip())
     if not bare:
-        return None
+        return [], False
     task = f"[{_heading(bare.strip('[]'))}]"
     tests = (lambda s: _heading(s["name"]) == _heading(symbol), lambda s: _heading(s["name"]) == _heading(bare),
              lambda s: s["slug"] == bare == slugify(bare), lambda s: _heading(s["name"]).startswith(task))
-    section = next((s for test in tests[:1 if heading_only else 4] for s in sections if test(s)), None)
-    if section is None:
+    for number, test in enumerate(tests):
+        found = [s for s in sections if test(s)]
+        if found:
+            same_level = [s for s in found if symbol.strip().startswith("#" * s["level"] + " ")]
+            return (same_level if len(found) > 1 and same_level else found), number == 3
+    return [], False
+
+
+def _source_part(uri: str, content: str, symbol: str) -> Optional[Dict[str, Any]]:
+    """The one part of the source the symbol names, as {names, start_line, end_line, by_id}, None when there is none.
+    `names` are the names it brings along: a heading, or for code its own name (a method's with and without its class)
+    and every other name its statement binds. Raises ValueError when several parts fit: which one is never guessed."""
+    sections = _markdown_sections(uri, content)
+    if sections is not None:
+        found, by_id = _find_sections(sections, symbol)
+        if len(found) > 1:
+            listed = ", ".join(f"'{s['signature']}' (lines {s['start_line']}-{s['end_line']})" for s in found)
+            by_level = " or write the #s of the one you mean" if len({s["level"] for s in found}) > 1 else ""
+            raise ValueError(f"'{symbol}' fits {len(found)} sections of '{uri}': {listed}. Give one of them another heading first{by_level}.")
+        return {**found[0], "names": [found[0]["name"]], "by_id": by_id} if found else None
+    provider = get_language_provider(uri)
+    matches = provider.extract_symbol_slices(uri, content, symbol) if provider and content else []
+    exact = [m for m in matches if m.get("symbol") == normalize_symbol_query(symbol)]
+    candidates = exact or matches
+    if len(candidates) > 1:
+        listed = ", ".join(f"{m['symbol']} (lines {m['start_line']}-{m['end_line']})" for m in candidates)
+        raise ValueError(f"Symbol '{symbol}' matches {len(candidates)} parts in '{uri}'; specify the full name: {listed}")
+    if not candidates:
         return None
-    start, end = section["start_line"], section["end_line"]
-    return {"heading": section["name"], "start_line": start, "end_line": end,
-            "source": "\n".join(content.replace("\r\n", "\n").splitlines()[start - 1:end])}
+    part, name = candidates[0], candidates[0]["symbol"]
+    return {**part, "names": list(dict.fromkeys([name, name.rpartition(".")[2], *_bound_names(uri, part["source"])])), "by_id": False}
+
+
+def _bound_names(uri: str, source: str) -> List[str]:
+    """The names a Python statement binds: moving `LOW` out of `LOW, HIGH = 1, 2` takes `HIGH` too."""
+    if Path(InSetuURI(uri).path or uri).suffix.lower() != ".py":
+        return []
+    try:
+        body = ast.parse(textwrap.dedent(source)).body
+    except SyntaxError:
+        return []
+    targets = [t for stmt in body for t in getattr(stmt, "targets", None) or [getattr(stmt, "target", None)] if t]
+    return [n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+
+
+def _has(uri: str, content: str, name: str) -> bool:
+    """Whether the file has a part of exactly this name: a section with this whole heading, or a definition. A method
+    counts under its class's name only (Rust's lookup doesn't know the owner, so there its bare name counts)."""
+    sections = _markdown_sections(uri, content)
+    if sections is not None:
+        return any(_heading(s["name"]) == _heading(name) for s in sections)
+    provider = get_language_provider(uri)
+    try:
+        return bool(provider and content) and any(m.get("symbol") == name for m in provider.extract_symbol_slices(uri, content, name))
+    except ValueError:  # a target that doesn't parse: the syntax check speaks for it
+        return False
+
+
+def _there_already(uri: str, content: str, part: Dict[str, Any]) -> str:
+    """The name under which the target already has what the part brings, "" when it doesn't."""
+    if part["by_id"]:  # moved by its [ID]: that ID under another title is the same section
+        own_id = _heading(part["names"][0]).partition("]")[0] + "]"
+        twin = next((s["name"] for s in _markdown_sections(uri, content) or [] if _heading(s["name"]).startswith(own_id)), "")
+        if twin:
+            return twin
+    return next((name for name in part["names"] if _has(uri, content, name)), "")
 
 
 def _close_headings(uri: str, content: str, symbol: str) -> List[str]:
@@ -98,154 +150,112 @@ def _close_headings(uri: str, content: str, symbol: str) -> List[str]:
             if wanted and (wanted in _heading(s["name"]) or s["slug"] == slugify(wanted))][:3]
 
 
-class WouldDeleteText(Exception):
-    """A RELOCATE that would delete what an earlier one of its patch moved in, or a section to put code there or the reverse."""
-
-
-def _squeeze(text: str) -> str:
-    return re.sub(r'\n{3,}', '\n\n', text)
-
-
-def _holds(text: str, part: str) -> bool:
-    """Whether the text has the part on whole lines, so `return 1` isn't found in `return 10`. Runs of blank lines don't
-    count: a move out of a file squeezes them."""
-    return re.search(rf"^[ \t]*{re.escape(_squeeze(part))}[ \t]*$", _squeeze(text), re.M) is not None
-
-
-def _refuse_lost_moves(target_uri: str, before: str, after: str, symbol: str, moved_in: List[str]) -> None:
-    """What an earlier move of the same patch put in the target is still there after this one."""
-    lost = next((text for text in moved_in if _holds(before, text) and not _holds(after, text)), None)
-    if lost is not None:
-        raise WouldDeleteText(
-            f"Moving '{symbol}' into '{target_uri}' would delete text of '{lost.splitlines()[0].strip()}', which an earlier move in this "
-            f"patch put there. Move '{symbol}' first, or give one of the two another name.")
+def _cut(lines: List[str], start_line: int, end_line: int) -> str:
+    """The file without those lines. Only the blank lines where they stood are joined; every other line stays as it is."""
+    before, after = lines[:start_line - 1], lines[end_line:]
+    gap = [0, 0]
+    for side, (part, end) in enumerate(((before, -1), (after, 0))):
+        while part and not part[end].strip():
+            part.pop(end)
+            gap[side] += 1
+    if not (before and after):
+        return "\n".join(before + [""] if before else after)
+    return "\n".join(before + [""] * max(gap) + after)
 
 
 def apply_ast_relocate_in_memory(
-    source_content: str,
-    target_content: Optional[str],
-    source_uri: str,
-    target_uri: str,
-    symbol: str,
-    comment: Optional[str] = None,
-    moved_in: Optional[List[str]] = None,
-) -> Tuple[bool, str, str, str]:
-    """
-    Moves a symbol, or a comma-separated list of them, whole or not at all: see `_relocate`. Raises WouldDeleteText for a
-    move that would delete other text. `moved_in` holds the texts the patch's earlier moves put in this target; this
-    one's are added when it succeeds.
-    """
-    texts = list(moved_in or [])
-    result = _relocate(source_content, target_content, source_uri, target_uri, symbol, comment, texts)
-    if result[0] and moved_in is not None:
-        moved_in[:] = texts
-    return result
-
-
-def _relocate(
     source_content: Optional[str],
     target_content: Optional[str],
     source_uri: str,
     target_uri: str,
     symbol: str,
-    comment: Optional[str],
-    moved_in: List[str],
+    comment: Optional[str] = None,
 ) -> Tuple[bool, str, str, str]:
     """
-    Byte-exact AST symbol cut-and-paste from source_content into target_content.
-    If target_content is None or empty, creates the new destination module content and
-    seeds its module docstring from the first sentence of `comment`.
-    Returns (ok, updated_source_content, updated_target_content, status_or_error).
+    Moves a symbol, for code also a comma-separated list of them, whole or not at all. In Markdown one move takes one
+    heading, commas included. A move only adds: raises AlreadyThere when the target has a part of that name.
+    Returns (ok, updated_source_content, updated_target_content, status_or_error); the status is `idempotent`, `success`,
+    or `success (with NAMES)` when a statement took other names along.
     """
+    unchanged = (source_content or "", target_content or "")
     if not symbol or not source_uri or not target_uri:
-        return False, source_content or "", target_content or "", "RELOCATE requires SYMBOL, FROM, and TO fields."
-
+        return False, *unchanged, "RELOCATE requires SYMBOL, FROM, and TO fields."
     if source_content is None:
-        return False, "", target_content or "", f"Source file '{source_uri}' not found."
-
-    # Support comma-separated multi-symbol relocation (e.g., SYMBOL: fn_a, fn_b, fn_c) atomically, unless the commas
-    # are a Markdown heading's own
-    if "," in symbol and not (_markdown_sections(source_uri, source_content) and _symbol_slice(source_uri, source_content, symbol)):
-        symbols_list = [s.strip() for s in symbol.split(",") if s.strip()]
-        cur_src = source_content
-        cur_dst = target_content
-        statuses = []
-        for single_sym in symbols_list:
-            ok_s, cur_src, cur_dst, st_s = _relocate(cur_src, cur_dst, source_uri, target_uri, single_sym, comment, moved_in)
-            if not ok_s:
-                if (_markdown_sections(source_uri, source_content) is not None and _markdown_sections(target_uri, target_content or "")
-                        and _symbol_slice(target_uri, target_content, symbol, heading_only=True)
-                        and not any(_symbol_slice(source_uri, source_content, s) for s in symbols_list)):
-                    return True, source_content, target_content, "idempotent"  # one heading with commas, already moved
-                return False, source_content, target_content or "", st_s
-            statuses.append(st_s)
-        final_status = "idempotent" if all(s == "idempotent" for s in statuses) else "success"
-        return True, cur_src, cur_dst or "", final_status
-
-    target_base = target_content or ""
-
-    try:
-        span = _symbol_slice(source_uri, source_content, symbol)
-    except ValueError as e:
-        return False, source_content, target_base, str(e)
-
-    if not span:
-        # Idempotency check: if symbol is already in target_content and absent from source_content
+        return False, *unchanged, f"Source file '{source_uri}' not found."
+    is_markdown = _markdown_sections(source_uri, "") is not None
+    wanted = [symbol] if is_markdown else [s.strip() for s in symbol.split(",") if s.strip()]
+    source, target, moved, brought = source_content, target_content or "", 0, []
+    for one in wanted:
         try:
-            already_in_target = _symbol_slice(target_uri, target_base, symbol, exact_code_only=True) if target_base else None
-        except ValueError:
-            already_in_target = None
-        if already_in_target:
-            return True, source_content, target_base, "idempotent"
-        close = _close_headings(source_uri, source_content, symbol)
+            result = _relocate_one(source, target, source_uri, target_uri, one, comment)
+        except ValueError as why:
+            return False, *unchanged, str(why)
+        if result:
+            source, target, names = result
+            moved += 1
+            brought += names
+    if not moved:
+        return True, *unchanged, "idempotent"
+    asked = {normalize_symbol_query(s).rpartition(".")[2] for s in wanted}
+    others = [name for name in brought if name not in asked and "." not in name] if not is_markdown else []
+    return True, source, target, f"success (with {', '.join(others)})" if others else "success"
+
+
+def _relocate_one(source_content: str, target_content: str, source_uri: str, target_uri: str, symbol: str,
+                  comment: Optional[str]) -> Optional[Tuple[str, str, List[str]]]:
+    """(source, target, the names moved) after the byte-exact cut and paste of one part, None when it was moved already.
+    An empty target gets a module docstring from the first sentence of `comment`."""
+    lines = _lines_of(source_content)
+    readable, target = _countable(lines), "\n".join(_lines_of(target_content))
+    readable_target = _countable(target.split("\n"))
+    part = _source_part(source_uri, readable, symbol)
+    if part is None:
+        is_markdown = _markdown_sections(source_uri, "") is not None
+        same_kind = is_markdown == (_markdown_sections(target_uri, "") is not None)
+        whole = re.sub(r'^#{1,6}\s+', '', symbol.strip()) if is_markdown else normalize_symbol_query(symbol)
+        if whole and same_kind and (_has(target_uri, readable_target, whole) or _has(target_uri, readable_target, symbol)):
+            return None
+        close = _close_headings(source_uri, readable, symbol)
         hint = f" Did you mean {' or '.join(repr(name) for name in close)}?" if close else ""
-        return False, source_content, target_base, f"Symbol '{symbol}' not found in source file '{source_uri}'.{hint}"
-
-    slice_text = span["source"]
-    start_line = span["start_line"]
-    end_line = span["end_line"]
-
-    src_lines = source_content.splitlines()
-    remaining_lines = src_lines[:start_line - 1] + src_lines[end_line:]
-    new_source = _squeeze("\n".join(remaining_lines)).strip()
-    if new_source:
-        new_source += "\n"
-
-    # Guard against duplicating the symbol if target already has it
-    try:
-        existing_in_target = _symbol_slice(target_uri, target_base, span.get("heading") or symbol, heading_only=True) if target_base else None
-    except ValueError:
-        existing_in_target = None
-
-    if existing_in_target:
-        if ("heading" in span) != ("heading" in existing_in_target):
-            raise WouldDeleteText(
-                f"'{target_uri}' already has '{symbol}', but of another kind: one is a Markdown section and the other is code, "
-                f"and moving it would replace what is there. Give one of the two another name first.")
-        t_lines = target_base.splitlines()
-        t_start = existing_in_target["start_line"]
-        t_end = existing_in_target["end_line"]
-        updated_t_lines = t_lines[:t_start - 1] + slice_text.splitlines() + t_lines[t_end:]
-        new_target = "\n".join(updated_t_lines).rstrip() + "\n"
-        _refuse_lost_moves(target_uri, target_base, new_target, symbol, moved_in)
+        moved = _find_sections(_markdown_sections(target_uri, readable_target) or [], symbol)[0] if is_markdown else []
+        if moved:  # by its [ID] or slug, which may be another section's: said, not taken for done
+            hint += f" '{target_uri}' has '{moved[0]['name']}': if that is the one, it was moved already."
+        if is_markdown and "," in symbol:
+            hint += " In Markdown one move takes one heading, commas included: send one RELOCATE for each."
+        raise ValueError(f"Symbol '{symbol}' not found in source file '{source_uri}'.{hint}")
+    twin = _there_already(target_uri, readable_target, part)
+    if twin:
+        raise AlreadyThere(f"'{target_uri}' already has '{twin}', and a move only adds, it never replaces. "
+                           "Delete the one there first, in a block above this one, or give one of the two another name.")
+    text = "\n".join(lines[part["start_line"] - 1:part["end_line"]]).strip()
+    if not target.strip():
+        new_target = _format_new_module_docstring(target_uri, comment) + text + "\n"
     else:
-        if target_base.strip():
-            insert_before_line = None
-            if Path(InSetuURI(target_uri).path or target_uri).suffix.lower() == ".py":
-                insert_before_line = PythonLanguageProvider.find_first_import_time_reference_line(target_base, symbol)
-            if insert_before_line is not None and insert_before_line > 1:
-                t_lines = target_base.splitlines()
-                before_chunk = "\n".join(t_lines[:insert_before_line - 1]).rstrip()
-                after_chunk = "\n".join(t_lines[insert_before_line - 1:]).lstrip("\n")
-                new_target = f"{before_chunk}\n\n\n{slice_text.strip()}\n\n\n{after_chunk}\n"
-            else:
-                new_target = target_base.rstrip() + "\n\n\n" + slice_text.strip() + "\n"
-        else:
-            header_doc = _format_new_module_docstring(target_uri, comment)
-            new_target = header_doc + slice_text.strip() + "\n"
+        t_lines = target.split("\n")
+        at = _first_use(target_uri, readable_target, part["names"], t_lines)
+        above, below = t_lines[:at], "\n".join(t_lines[at:]).strip("\n")
+        while above and not above[-1].strip():
+            above.pop()
+        new_target = "\n\n\n".join(chunk for chunk in ("\n".join(above), text, below) if chunk) + "\n"
+    return _cut(lines, part["start_line"], part["end_line"]), new_target, part["names"]
 
-    moved_in.append("\n".join(slice_text.splitlines()).strip())
-    return True, new_source, new_target, "success"
+
+def _first_use(uri: str, readable: str, names: List[str], lines: List[str]) -> int:
+    """How many of the target's lines go above what is moved in: all of them, but in Python only those above the first
+    statement that uses one of its names at import time, and above that statement's own comment."""
+    if Path(InSetuURI(uri).path or uri).suffix.lower() != ".py":
+        return len(lines)
+    uses = [PythonLanguageProvider.find_first_import_time_reference_line(readable, name) for name in names]
+    first = min((line - 1 for line in uses if line), default=len(lines))
+    if first == len(lines):
+        return first
+    margin = len(lines[first]) - len(lines[first].lstrip())
+    comments = {tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(readable).readline) if tok.type == tokenize.COMMENT
+                and tok.start[1] == margin and tok.line.lstrip().startswith("#")}
+    top = first
+    while top in comments:  # line numbers count from 1, so `top` is the line right above
+        top -= 1
+    return top or first  # a comment that opens the file is the file's
 
 
 def _rename_tokens_in_python(content: str, target_symbol: str, new_symbol: str) -> str:

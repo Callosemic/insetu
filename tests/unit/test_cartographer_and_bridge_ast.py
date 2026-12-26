@@ -769,8 +769,8 @@ class TestCartographerAndBridgeAst(unittest.TestCase):
         from insetu.core.bridge.bridge_fuzzy import (
             apply_block_in_memory as _apply_block,
             apply_json_patch_in_memory as _apply_jp,
-            apply_textedit_in_memory as _apply_te,
         )
+        from insetu.core.bridge.bridge_textedit import apply_textedit_in_memory as _apply_te
 
         base_doc = "---\ntitle: V1\n---\n\nHello world\n"
         tl_rt = FileTimeline("vfs://alpha/doc.md", base_doc)

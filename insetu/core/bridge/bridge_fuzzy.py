@@ -3,7 +3,7 @@ import difflib
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from insetu.core.utils_core import (
     dump_yaml_string,
     load_yaml_string,
@@ -495,58 +495,20 @@ def rebase_overlapping_block_in_memory(
     )
 
 
-def _find_soft_wrap_span(content: str, needle: str) -> Optional[Tuple[int, int]]:
-    """
-    Finds `needle` inside `content` where any run of horizontal whitespace or a single
-    soft-wrap newline in `needle` matches any run of horizontal whitespace or a single
-    newline in `content`.
-    """
-    if not needle:
-        return None
-    if needle in content:
-        idx = content.find(needle)
-        return idx, idx + len(needle)
-
-    tokens = [re.escape(tok) for tok in re.split(r'[ \t]*\r?\n[ \t]*|[ \t]+', needle.strip()) if tok]
-    if not tokens:
-        return None
-    pattern = r'(?:[ \t]*\r?\n[ \t]*|[ \t]+)'.join(tokens)
-    m = re.search(pattern, content)
-    if m:
-        return m.start(), m.end()
-    return None
-def apply_textedit_in_memory(content: str, block: Dict[str, Any], silent: bool = False) -> Tuple[bool, str, str]:
-    """
-    Applies a <<<<<<< TEXTEDIT inline prose diff block ({-delete}} / {{+insert}})
-    using exact or soft-wrap-normalized character span matching.
-    """
-    content_norm = (content or "").replace('\r\n', '\n')
-    search_str = normalize_patch_payload(block.get("search", ""), reference_content=content_norm)
-    replace_str = normalize_patch_payload(block.get("replace", ""), reference_content=content_norm)
-
-    if not search_str.strip():
-        return True, replace_str, "genesis"
-    if search_str == replace_str:
-        return True, content_norm, "no_op"
-
-    span = _find_soft_wrap_span(content_norm, search_str)
-    if span:
-        s_idx, e_idx = span
-        updated = content_norm[:s_idx] + replace_str + content_norm[e_idx:]
-        if updated == content_norm:
-            return True, content_norm, "idempotent"
-        return True, updated, "success"
-
-    # Idempotency check: if replace_str already exists contiguously
-    if replace_str.strip() and _find_soft_wrap_span(content_norm, replace_str):
-        return True, content_norm, "idempotent"
-
-    # Fallback to line-based apply_block_in_memory (marked _pre_normalized so macros are not expanded twice)
-    return apply_block_in_memory(
-        content_norm,
-        {"search": search_str, "replace": replace_str, "_pre_normalized": True},
-        silent=silent,
-    )
+def word_changes(old: List[str], new: List[str]) -> Iterator[Tuple[str, int, int, int, int]]:
+    """Difflib's opcodes between two lists of spaced words: whole lines are matched first, then the words between them."""
+    ends = []
+    for words in (old, new):
+        ends.append([n for n, word in enumerate(words) if n and "\n" in word] + [len(words)])
+    lines = [["".join(words[a:b]) for a, b in zip([0] + stops, stops)] for words, stops in zip((old, new), ends)]
+    at = [[0] + stops for stops in ends]
+    for tag, *span in difflib.SequenceMatcher(None, *lines, autojunk=False).get_opcodes():
+        i1, i2, j1, j2 = (at[n // 2][line] for n, line in enumerate(span))
+        if tag == "equal":
+            yield tag, i1, i2, j1, j2
+            continue
+        for part, a1, a2, b1, b2 in difflib.SequenceMatcher(None, old[i1:i2], new[j1:j2], autojunk=False).get_opcodes():
+            yield part, i1 + a1, i1 + a2, j1 + b1, j1 + b2
 
 
 _PATH_SEG_RE = re.compile(r'^([^\[\]]+)(?:\[([^=\]]+)=([^\]]+)\]|\[(\d+)\])?$')

@@ -16,13 +16,13 @@ from . import bridge_cache
 from .bridge_directives import DIRECTIVE_TYPES, apply_directive
 from .bridge_fuzzy import (
     apply_block_in_memory,
-    apply_textedit_in_memory,
     locate_closest_window,
     normalize_patch_payload,
     rebase_overlapping_block_in_memory,
 )
 from .bridge_resolve import BlockResolution, FileGroup, moved_away_match, moved_path_offer, resolve_block
 from .bridge_syntax import isolate_syntax_errors
+from .bridge_textedit import apply_textedit_in_memory
 from .bridge_transaction import BridgeTransaction
 
 _WAITING = ("auto_skipped", "needs_confirmation", "offer_deep_search", "failed")
@@ -36,6 +36,7 @@ def _new_patch_tel(tx: BridgeTransaction, group: FileGroup, block: Dict[str, Any
         "resolved_file": None,
         "disk_hash": None,
         "status": "pending",
+        "new_text_helps": False,  # only BridgeTransaction.defer says yes
         "resolution_type": None,
         "flags": [],
         "gate": None,
@@ -58,7 +59,15 @@ def apply_group(tx: BridgeTransaction, group: FileGroup) -> None:
     for b_idx, b in enumerate([dict(b) for b in group.blocks]):
         patch_tel = _new_patch_tel(tx, group, b)
         tx.count("total_patches")
-        if b.get("type", "exact") in DIRECTIVE_TYPES:
+        if b.get("malformed"):  # cut off or mistyped: only its author, or a repair, can finish it
+            patch_tel.update(status="failed", resolved_file=group.target_file, error_message=b["error"], available_actions=["deselect_patch"])
+            tx.defer(patch_tel, group.target_file, group.raw_target_file, b, b_idx, tx.tree.read(group.target_file) or "")
+            tx.report(patch_tel, "failed")
+        elif any(p.get("target_uri") == group.target_file and p["status"] == "needs_confirmation" for p in tx.telemetry["patches"]):
+            patch_tel.update(status="needs_confirmation", resolved_file=group.target_file, available_actions=["deselect_patch"],
+                             error_message=f"Waits for the move above, which brings '{group.target_file}' its new text.")
+            tx.report(patch_tel, "action_required")
+        elif b.get("type", "exact") in DIRECTIVE_TYPES:
             apply_directive(tx, group, b, b_idx, patch_tel, touched_in_group)
         else:
             _apply_text_block(tx, group, b, b_idx, patch_tel, touched_in_group)
@@ -67,6 +76,19 @@ def apply_group(tx: BridgeTransaction, group: FileGroup) -> None:
     isolate_syntax_errors(tx, touched_in_group)
     if file_eval_sig is not None:
         bridge_cache.store_file_result(tx, group, file_eval_sig, file_patch_start_idx, file_def_fail_start_idx, started)
+
+
+def report_unreached(tx: BridgeTransaction) -> None:
+    """The stages stopped at a file this caller may not read: the blocks with no answer yet get theirs."""
+    patches = tx.telemetry["patches"]
+    answered = {patch["patch_index"] for patch in patches if "cell_id" in patch}
+    refused_headers = {patch["original_file"] for patch in patches if "cell_id" not in patch}  # one answer for all their blocks
+    for raw_target_file, blocks in tx.groups:
+        for block in blocks:
+            if raw_target_file not in refused_headers and tx.patch_index_of(block) not in answered:
+                tel = _new_patch_tel(tx, FileGroup(raw_target_file, raw_target_file, blocks, {}), block)
+                tx.report({**tel, "resolved_file": raw_target_file, "status": "resolved"})
+    tx.telemetry["summary"]["total_patches"] = len(patches)
 
 
 def close_batch(tx: BridgeTransaction) -> None:
@@ -221,7 +243,8 @@ def _report_apply_failure(tx, group, b, b_idx, patch_tel, resolved_path, content
         # window shares genuine structural similarity (>= 0.65) and at least one non-trivial line match,
         # preventing single-brace coincidences from snapping onto unrelated code blocks.
         sim_ratio = win_info["similarity_ratio"]
-        can_snap_anchor = sim_ratio >= 0.65 and bool(actual_lines)
+        unclear = apply_stat == "unclear_indentation"
+        can_snap_anchor = sim_ratio >= 0.65 and bool(actual_lines) and not unclear
         anchor_b64 = (
             base64.b64encode(("\n".join(actual_lines)).encode('utf-8')).decode('utf-8')
             if can_snap_anchor
@@ -232,7 +255,10 @@ def _report_apply_failure(tx, group, b, b_idx, patch_tel, resolved_path, content
             "status": "needs_confirmation",
             "resolution_type": "anchor_failed",
             "error_message": (
-                "Search anchor failed to match existing file closely enough to snap automatically."
+                "The lines of this TEXTEDIT aren't indented as the file's are, so where its new line goes can't be told. "
+                "Send it again from the start of its first line, with the file's own indentation."
+                if unclear
+                else "Search anchor failed to match existing file closely enough to snap automatically."
                 if not can_snap_anchor
                 else "Search anchor failed to match existing file exactly."
             ),
@@ -242,13 +268,6 @@ def _report_apply_failure(tx, group, b, b_idx, patch_tel, resolved_path, content
         if can_snap_anchor:
             patch_tel["available_actions"].append("heal_anchor")
         patch_tel["available_actions"].extend(["deselect_patch", "offer_deep_search"])
-    tx.deferred_failures.append({
-        "filepath": resolved_path,
-        "raw_target_file": group.raw_target_file,
-        "block": b,
-        "block_index": b_idx,
-        "pre_buffer": content,
-        "patch_tel": patch_tel,
-    })
+    tx.defer(patch_tel, resolved_path, group.raw_target_file, b, b_idx, content)
     tx.report(patch_tel, "action_required")
     tx.ctx.emit_background('bridge_error', filepath=resolved_path, error_type='patch_failed', details=patch_tel["error_message"], file_content=content, patch_payload=json.dumps(b))

@@ -24,7 +24,7 @@ Provide all workspace file modifications and `QUERY_CONTEXT` probes exclusively 
 * **Genesis Patches:** To create a brand-new file, leave the `SEARCH` block empty and make the first sentence of its `COMMENT` a one-line description of the new file, which the Cartographer uses as the file's `CODE_INDEX.md` entry (`<<<<<<< SEARCH\n=======`).
 
 ### 2. Inline Prose & Comment Edits (`TEXTEDIT`)
-When updating Markdown prose, `CODE_INDEX.md` descriptions (an entry with no description has no `#` comment), or single-line text without repeating large multi-line blocks, use `<<<<<<< TEXTEDIT` with inline `{{-delete}}` and `{{+insert}}` markers:
+When updating Markdown prose, `CODE_INDEX.md` descriptions (an entry with no description has no `#` comment), or single-line text without repeating large multi-line blocks, use `<<<<<<< TEXTEDIT` with inline `{{-delete}}` and `{{+insert}}` markers. The text outside the markers must fit exactly one place in the file, so copy enough of the line, with its indentation:
 ```text
 <<<<<<< FILE: vfs://repo_name/CODE_INDEX.md
 <<<<<<< COMMENT
@@ -49,7 +49,7 @@ Promote synthesize_step to the thinking tier.
 
 When moving complete functions/classes between files or renaming identifiers across a codebase, prefer declarative AST blocks over manual `SEARCH/REPLACE` blocks to prevent transcription errors and save output tokens:
 
-* **AST Symbol Relocation (`RELOCATE`):** Performs a deterministic, byte-exact cut-and-paste of a class, method (`ClassName.method_name`), or function (including its decorators and leading docstring/JSDoc) from one file to another. When several parts share a name, `SYMBOL` must give the full one (e.g. `ClassName.method_name`). Pair with a small `SEARCH/REPLACE` block if `import` headers need updating:
+* **AST Symbol Relocation (`RELOCATE`):** Performs a deterministic, byte-exact cut-and-paste of a class, method (`ClassName.method_name`), or function (including its decorators and leading docstring/JSDoc) from one file to another. When several parts share a name, `SYMBOL` must give the full one (e.g. `ClassName.method_name`). In Markdown, `SYMBOL` is one heading, commas included, and its section moves with it. A move only adds: when `TO` already has that symbol or heading, the move is refused, so delete the old copy with a `SEARCH/REPLACE` block above it first. Pair with a small `SEARCH/REPLACE` block if `import` headers need updating:
 
 ```text
 <<<<<<< COMMENT
@@ -87,6 +87,7 @@ ADD: T2a | kind: verify | targets: vfs://repo/tests/test_mod.py | Verify edge ca
 ```
 
 ### 6. File Lifecycle Directives (`MOVE_FILE`, `ARCHIVE_FILE`, `DELETE_FILE`)
+A file never moves onto one that exists: delete that one first. A moved file keeps its descriptions, so its `COMMENT` only gives the reason.
 ```text
 <<<<<<< FILE: vfs://repo_name/path/to/old_file.py
 <<<<<<< COMMENT

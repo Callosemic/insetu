@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
 from insetu.core.languages import PythonLanguageProvider
-from .bridge_fuzzy import apply_block_in_memory, apply_textedit_in_memory, rebase_overlapping_block_in_memory
+from .bridge_fuzzy import apply_block_in_memory, rebase_overlapping_block_in_memory
+from .bridge_textedit import apply_textedit_in_memory
 from .bridge_transaction import BridgeTransaction
 
 try:
@@ -193,15 +194,7 @@ def isolate_syntax_errors(tx: BridgeTransaction, target_uris: Iterable[str]) -> 
                         pt["available_actions"].append(act_name)
                 tx.telemetry["can_commit"] = False
                 tx.telemetry["summary"]["action_required"] += 1
-                tx.deferred_failures.append({
-                    "filepath": res_fp,
-                    "raw_target_file": rec["raw_target_file"],
-                    "block": rec["block"],
-                    "block_index": rec.get("block_index", idx_rec),
-                    "pre_buffer": clean_running_buf,
-                    "post_buffer": cand_buf,
-                    "patch_tel": pt,
-                })
+                tx.defer(pt, res_fp, rec["raw_target_file"], rec["block"], rec.get("block_index", idx_rec), clean_running_buf, post_buffer=cand_buf)
                 tx.ctx.emit_background(
                     "bridge_error",
                     filepath=res_fp,

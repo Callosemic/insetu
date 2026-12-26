@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from insetu.core.sdk import UnresolvablePath, file_identity
 from insetu.core.topology.engine_topology import get_omniscient_workspace_files
 from insetu.core.utils_core import InSetuURI
-from .bridge_check import genesis_overwrite_gate, identity_checks
+from .bridge_check import genesis_overwrite_gate, identity_checks, not_text
 from .bridge_fuzzy import apply_block_in_memory, has_distinctive_anchor_line, is_effectively_identical
 from .bridge_transaction import BridgeTransaction
 from .parser import directive_raw_ends, folder_form_reason, inexact_file_uri_reason
@@ -59,8 +59,8 @@ def moved_away(tx: BridgeTransaction, uri: str) -> List[str]:
     """[the path, ..., where its file is now] when a move earlier in the batch took the file at `uri` away, else [].
     The moves are walked in patch order from the first one out of the path (each next one after the last), so a name
     reused and moved again doesn't lead to the wrong file; [] unless each name on the way, the start included, held
-    one file until the move took it on (not removed and refilled, nor written over whole by a new-file block or another
-    file moved onto it), and the end still holds it. A name only the patch's own move ever filled counts as one file.
+    one file until the move took it on (not removed and refilled, nor written over whole by a new-file block), and the
+    end still holds it. A name only the patch's own move ever filled counts as one file.
     Nothing is followed with it: it names what to offer."""
     chain, arrived = [identity_uri(tx, uri)], 0  # steps on the current name when the file got there
     for src, dst, src_steps, dst_steps in tx.tree.moves:  # one pass in order: a name visited again is walked again
@@ -168,6 +168,12 @@ def resolve_target(tx: BridgeTransaction, uri: str, allow_protected: bool = True
     if ident is None:
         return key, (f"Unresolvable path: {why}. Name the file with the exact URI of a mounted repository.", "unresolvable")
     return key, identity_checks(tx, key, ident, allow_protected=allow_protected)
+
+
+def resolve_end(tx: BridgeTransaction, uri: str, allow_protected: bool = True) -> Tuple[str, Optional[Tuple[str, str]]]:
+    """`resolve_target` for an end of a move, which is also refused when a file that isn't text is there."""
+    key, refusal = resolve_target(tx, uri, allow_protected=allow_protected)
+    return key, refusal or not_text(tx, key, identify(tx, uri)[0])
 
 
 class BlockResolution:

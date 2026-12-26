@@ -1,10 +1,15 @@
 """Standalone web-chat Quickpack compiler for pasted QUERY_CONTEXT slices and TEXT_SEARCH results."""
 
 import re
-import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.schemas import extract_query_context_blocks, extract_text_search_terms
+from insetu.core.gather.context_assemble import (
+    compile_ephemeral_quickpack,
+    new_quickpack_uri,
+    project_resource_lens,
+    readable_by_query,
+)
 from insetu.core.gather.text_search import compile_term_regex, execute_text_search
 from insetu.core.gather.rag_proximity import clamp_rag_files_to_topology, describe_unresolved_rag_path
 from insetu.core.languages import get_language_provider, normalize_symbol_query
@@ -124,6 +129,15 @@ def _resolve_search_repos(ctx, pinned_repos: Optional[List[str]]) -> List[str]:
     req = {str(r).strip() for r in pinned_repos if str(r or "").strip()}
     matched = [r for r in all_mounted if r in req]
     return matched if matched else all_mounted
+
+
+def _read_whole(ctx, uri: str) -> Optional[str]:
+    """The text at `uri`. A context file saved in several parts has none under its plain name, so its parts are read in order."""
+    text = ctx.vfs.read(uri)
+    if text is None and uri.startswith("ctx://"):
+        parts = [ctx.vfs.read(part) for part in ctx.get_manifest_files(target_key=uri) if part != uri]
+        text = "\n".join(parts) if parts and None not in parts else None
+    return text
 
 
 def _is_definition_line(term_re: re.Pattern, line_text: str, scope: Optional[Dict[str, Any]], lineno: int) -> bool:
@@ -306,12 +320,6 @@ def compile_query_quickpack_from_spec(
     base_uri: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Compiles (or heals) a standalone Quickpack from parsed QUERY_CONTEXT lines and TEXT_SEARCH terms."""
-    from .context_assemble import (
-        _compile_ephemeral_quickpack as _compile_ephemeral_qp,
-        _readable_by_query as _is_readable,
-        project_resource_lens as _project_lens,
-    )
-
     notes: List[str] = []
     asked_entries: List[Dict[str, Any]] = []
 
@@ -357,7 +365,7 @@ def compile_query_quickpack_from_spec(
         raw_path, sym_name, raw_label = entry["path"], entry["symbol"], entry["raw"]
         clamped = clamp_rag_files_to_topology(ctx, [raw_path], max_files=1, allow_genesis=False)
         resolved_fp = clamped[0] if clamped else ""
-        if not resolved_fp or not _is_readable(ctx, resolved_fp):
+        if not resolved_fp or not readable_by_query(ctx, resolved_fp):
             notes.append(describe_unresolved_rag_path(ctx, raw_label, prefix_label="Not found"))
             continue
         if raw_path.startswith("vfs://"):
@@ -368,7 +376,7 @@ def compile_query_quickpack_from_spec(
                 notes.append(f"- Path '{raw_path}' was not found; matched closest file '{resolved_fp}'.")
 
         if InSetuURI(resolved_fp).basename == "CODE_INDEX.md":
-            proj = _project_lens(ctx, resolved_fp, lens="full")
+            proj = project_resource_lens(ctx, resolved_fp, lens="full")
             body_txt = proj.get("content") or ""
             if not body_txt:
                 notes.append(f"- File is empty: {resolved_fp}")
@@ -385,7 +393,7 @@ def compile_query_quickpack_from_spec(
             })
             continue
 
-        raw_content = ctx.vfs.read(resolved_fp)
+        raw_content = _read_whole(ctx, resolved_fp)
         if raw_content is None:
             notes.append(f"- File not found: {raw_label}")
             continue
@@ -548,8 +556,8 @@ def compile_query_quickpack_from_spec(
     if not text_blocks:
         text_blocks = [""]
 
-    target_base_uri = base_uri or f"ctx://contexts/quickpack_{int(time.time())}_context.txt"
-    compiled_entry = _compile_ephemeral_qp(
+    target_base_uri = base_uri or new_quickpack_uri()
+    compiled_entry = compile_ephemeral_quickpack(
         ctx,
         target_base_uri,
         header_block,
@@ -579,7 +587,10 @@ def compile_query_quickpack(
     *,
     pinned_repos: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Compiles a standalone Quickpack from any QUERY_CONTEXT and/or TEXT_SEARCH blocks in `raw_text`."""
+    """Compiles a standalone Quickpack from any QUERY_CONTEXT and/or TEXT_SEARCH blocks in `raw_text`.
+    Raises ValueError when `pinned_repos` is anything but a list of names."""
+    if pinned_repos is not None and not (isinstance(pinned_repos, list) and all(isinstance(r, str) for r in pinned_repos)):
+        raise ValueError("pinned_repos must be a list of repository names.")
     raw_blocks = extract_query_context_blocks(raw_text)
     query_lines = _extract_query_lines_from_blocks(raw_blocks)
     search_terms = extract_text_search_terms(raw_text)

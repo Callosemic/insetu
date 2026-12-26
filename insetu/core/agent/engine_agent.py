@@ -324,7 +324,7 @@ AgentIngestReplyPayload = TypedDict("AgentIngestReplyPayload", {"session_id": st
 INGEST_REPLY_ROLES = frozenset({"assistant", "user"})
 
 
-@agent_bp.route('ingest_reply', methods=['POST'], request_schema=AgentIngestReplyPayload, risk="ui_only", docstring="[sync] Unified reply ingestion pipeline: compiles a standalone Quickpack for any <<<<<<< QUERY_CONTEXT blocks, strips Yomama patch/probe blocks, and records any conversational prose in chat_messages.")
+@agent_bp.route('ingest_reply', methods=['POST'], request_schema=AgentIngestReplyPayload, risk="ui_only", docstring="[sync] Unified reply ingestion pipeline: compiles a standalone Quickpack for any QUERY_CONTEXT and TEXT_SEARCH blocks, strips Yomama patch/probe blocks, and records any conversational prose in chat_messages.")
 def api_ingest_reply(ctx):
     data = ctx.payload or {}
     session_id = str(data.get("session_id") or "").strip()

@@ -26,8 +26,8 @@ def machine_confirmation_refusal(data: Dict[str, Any]) -> str:
     )
 
 
-def refuse_session_writes(telemetry: Dict[str, Any], workspace_id: str, written: List[str], dry_run: bool) -> None:
-    """Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write.
+def refuse_session_writes(telemetry: Dict[str, Any], workspace_id: str, written: List[str], dry_run: bool) -> str:
+    """The reason when the session rule refuses a file the transaction would write, else "".
     A candidate a person confirmed (only a person may: machine_confirmation_refusal) that is a read-only file of the
     session it was confirmed in goes ahead: read-only stops machines, not the person, and their pick counts as their
     okay (authorship §4; the owner's call 12-22). Its patch is flagged `read_only_okayed` and the answer says the file
@@ -45,5 +45,4 @@ def refuse_session_writes(telemetry: Dict[str, Any], workspace_id: str, written:
         names = ", ".join(f"'{fp}'" for fp in okayed)
         telemetry["warning"] = (f"{names} is read-only in session '{sid}'; it is written because you picked it, as your "
                                 "own change.")
-    if refusal:
-        telemetry.update({"can_commit": False, "status": "failed", "message": refusal, "error": refusal})
+    return refusal

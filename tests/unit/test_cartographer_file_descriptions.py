@@ -232,6 +232,22 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         self._remap()
         self.assertIn("# Hand-written description.", self._index_line("roundtrip.py"))
 
+    def test_a_moved_file_keeps_its_description_and_the_moves_comment_is_none(self):
+        self._write_index("├── old.py                          # Hand-written description.", "└── plain.py")
+        for name in ("old.py", "plain.py"):
+            (self.repo_dir / name).write_text("X = 1\n", encoding="utf-8")
+        self._remap()
+        marker, end = "<" * 7, ">" * 7
+        text = "\n".join(f"{marker} FILE: vfs://alpha/{src}\n{marker} COMMENT\nMakes room for the importer.\n{marker} MOVE_FILE\n"
+                         f"FROM: vfs://alpha/{src}\nTO: vfs://alpha/{dst}\n{end} EXECUTE"
+                         for src, dst in (("old.py", "middle.py"), ("middle.py", "new.py"), ("plain.py", "plainer.py")))
+        result = json.loads(execute_bridge_sync("default", {"text": text, "dry_run": False, "pinned_repos": ["ALL"]}))
+        self.assertEqual(result["status"], "committed", result)
+        sync_vfs_barrier("default")
+        self._remap()
+        self.assertIn("# Hand-written description.", self._index_line("new.py"))
+        self.assertNotIn("importer", (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8"))
+
     def test_description_a_person_removed_is_not_brought_back(self):
         (self.repo_dir / "trimmed.py").write_text("X = 1\n", encoding="utf-8")
         self._write_index("└── trimmed.py                      # Text the author later deletes.")

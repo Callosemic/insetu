@@ -63,6 +63,7 @@ export const FsStore = createExtensionStore('Fs', {
     activeBuffers: {}, // Maps canonical filepath -> buffer state for multi-projection editing
     shareTextCache: new Map(),
     shareCacheTimestamps: new Map(),
+    shareCacheVersions: new Map(), // the compiled version each cached text was read at
     reconcilingPaths: new Set(),
     savingPaths: new Set(),
     resavePaths: new Set(), // edited again while their save was in flight: saved once it settles (audit S6)
@@ -72,6 +73,7 @@ export const FsStore = createExtensionStore('Fs', {
         const st = FsStore.getState();
         st.shareTextCache?.clear();
         st.shareCacheTimestamps?.clear();
+        st.shareCacheVersions?.clear();
         st.savingPaths?.clear();
         if (st.autoSaveTimers) {
             st.autoSaveTimers.forEach(autoSaveTimer => clearTimeout(autoSaveTimer));
@@ -663,49 +665,53 @@ export function isMultiPartArtifact(filepathOrData, explicitChunks = null) {
 const MAX_SHARE_CACHE_ITEMS = 24;
 const SHARE_CACHE_TTL_MS = 3600 * 1000;
 
+/** The version the manifest gives a compiled artifact (or the artifact a part belongs to); an export keeps its name when it is compiled again. */
+function compiledVersion(filepath) {
+    const ctx = AppStore.getState().manifest?.ctx || {};
+    return (ctx[filepath] || ctx[filepath.replace(/_part\d+(\.\w+)$/, '$1')])?.meta?.content_hash || '';
+}
+
+/** Forgets one cached text with its time and version, or all of them. */
+function dropShareText(filepath = null) {
+    const { shareTextCache: cache, shareCacheTimestamps: tsMap, shareCacheVersions: versions } = FsStore.getState();
+    for (const held of [cache, tsMap, versions]) filepath ? held?.delete(filepath) : held?.clear();
+}
+
 export function cacheShareText(filepath, text) {
     if (!filepath || typeof text !== 'string') return;
-    const { shareTextCache: cache, shareCacheTimestamps: tsMap } = FsStore.getState();
+    const { shareTextCache: cache, shareCacheTimestamps: tsMap, shareCacheVersions: versions } = FsStore.getState();
     if (!cache) return;
     if (cache.has(filepath)) cache.delete(filepath);
     cache.set(filepath, text);
     tsMap?.set(filepath, Date.now());
+    versions?.set(filepath, compiledVersion(filepath));
     while (cache.size > MAX_SHARE_CACHE_ITEMS) {
         const oldestKey = cache.keys().next().value;
         if (!oldestKey) break;
-        cache.delete(oldestKey);
-        tsMap?.delete(oldestKey);
+        dropShareText(oldestKey);
     }
 }
 
 export function getCachedShareText(filepath) {
     if (!filepath) return null;
-    const { shareTextCache: cache, shareCacheTimestamps: tsMap } = FsStore.getState();
+    const { shareTextCache: cache, shareCacheTimestamps: tsMap, shareCacheVersions: versions } = FsStore.getState();
     if (!cache || !cache.has(filepath)) return null;
     const ts = tsMap?.get(filepath) || 0;
-    if (ts > 0 && (Date.now() - ts) > SHARE_CACHE_TTL_MS) {
-        cache.delete(filepath);
-        tsMap?.delete(filepath);
+    if ((ts > 0 && (Date.now() - ts) > SHARE_CACHE_TTL_MS) || versions?.get(filepath) !== compiledVersion(filepath)) {
+        dropShareText(filepath);
         return null;
     }
     return cache.get(filepath);
 }
 
 export function invalidateShareCache(filepath = null) {
-    const { shareTextCache: cache, shareCacheTimestamps: tsMap } = FsStore.getState();
+    const { shareTextCache: cache } = FsStore.getState();
     if (!cache) return;
-    if (!filepath) {
-        cache.clear();
-        tsMap?.clear();
-        return;
-    }
-    cache.delete(filepath);
-    tsMap?.delete(filepath);
-    if (filepath.startsWith('vfs://')) {
+    dropShareText(filepath);
+    if (filepath?.startsWith('vfs://')) {
         for (const k of Array.from(cache.keys())) {
             if (k.startsWith('ctx://contexts/') && !k.includes('/quickpack_') && !k.includes('/selection_')) {
-                cache.delete(k);
-                tsMap?.delete(k);
+                dropShareText(k);
             }
         }
     }

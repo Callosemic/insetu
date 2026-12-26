@@ -39,6 +39,7 @@ from .context_assemble import (
     ContextAssembleResponse,
     assemble_context_payload,
     heal_missing_ephemeral_quickpack,
+    new_quickpack_uri,
     resolve_query_context,
 )
 from .query_pack import compile_query_quickpack
@@ -780,7 +781,7 @@ def _pack_selection_worker(
                     text_blocks.append(f"{'='*60}\n>>>NEW FILE :: {filepath} | Selection\n{'='*60}\n\n[Error reading file: Not found]\n\n")
             except Exception as e:
                 text_blocks.append(f"{'='*60}\n>>>NEW FILE :: {filepath} | Selection\n{'='*60}\n\n[Error reading file: {str(e)}]\n\n")
-    base_uri = f"ctx://contexts/quickpack_{int(time.time())}_context.txt"
+    base_uri = new_quickpack_uri()
     manifest_entry = compile_context_payload(
         ctx.workspace_id,
         None,
@@ -823,7 +824,10 @@ def api_gather_context_query(ctx):
     d = ctx.payload or {}
     raw_q = str(d.get("raw_text") or d.get("query") or "").strip()
     if d.get("compile_quickpack"):
-        qp = compile_query_quickpack(ctx, raw_q, pinned_repos=d.get("pinned_repos"))
+        try:
+            qp = compile_query_quickpack(ctx, raw_q, pinned_repos=d.get("pinned_repos"))
+        except ValueError as exc:
+            return {"error": str(exc)}, 400
         return ({"status": "success", "quickpack": qp} if qp else ({"status": "empty", "quickpack": None, "error": "Nothing to send: no QUERY_CONTEXT line or TEXT_SEARCH term in the text brought anything."}, 404))
     return resolve_query_context(ctx, raw_q)
 
