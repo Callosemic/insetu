@@ -479,7 +479,7 @@ def stream_gemini(api_key: str, model: str, messages: list, system_prompt: str) 
         failed_mod, he = last_http_err
         err_body = ""
         try:
-            err_body = he.read().decode("utf-8", errors="replace")[:4000]  # past what the call's record keeps of it
+            err_body = he.read().decode("utf-8", errors="replace")  # whole: it is scrubbed before it is cut
         except Exception:
             pass
         detail = f" ({err_body})" if err_body else ""

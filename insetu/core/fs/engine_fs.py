@@ -16,6 +16,7 @@ from insetu.core.sdk import (NOT_A_FAULT, InSetuExtension, UnresolvablePath, VFS
                              file_identity, get_current_origin, hooks, is_protected_vfs_target)
 from insetu.core.fs.taken_names import MOVES, NEW_FILE, new_file_refusal, refuse_taken_names
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
+from insetu.core.system.security_io import markers_over_secrets
 from insetu.core.utils_core import (
     InSetuURI,
     get_repo_path,
@@ -768,6 +769,9 @@ def api_fs_save(ctx):
                         else f"OCC Conflict: File was modified externally. {saved}"
                     )
                     return {"error": reason}, 409
+        why = markers_over_secrets(ctx, {filepath: current_disk_content or ""}, {filepath: content}).get(filepath)
+        if why:
+            raise _refusal([{"filepath": filepath, "kind": "marker", "reason": f"'{filepath}' not saved: {why}"}])
         result = _save_new(ctx, filepath, content, base_content_fallback, data) if base_hash == NEW_FILE else ctx.vfs.save(filepath, content, data)
         if isinstance(result, dict) and result.get("protected") and result.get("status") != "accepted":
             # Held for confirmation (202), or refused: a failed smoke test (422) or a forbidden change (403).

@@ -1,7 +1,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict, Union
+from typing import Any, Callable, Dict, List, Optional, TypedDict, Union
 from insetu.core.sdk import (
     InSetuExtension,
     execution_frame,
@@ -18,6 +18,7 @@ from insetu.core.utils_core import (
 )
 from insetu.core.prompts.engine_prompts import read_prompt_with_cascade, resolve_prompt_text
 from insetu.core.prompts.prompt_uri import resolve_prompt_uri
+from insetu.core.system.security_io import secret_scrubber
 from insetu.core.topology.engine_topology import resolve_repo_code_index_uri
 
 
@@ -191,12 +192,13 @@ def _render_mcp_prompt(ctx, prompt_name: str, arguments: Optional[Dict[str, Any]
 
 def handle_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Evaluates a single MCP 2025-03-26 JSON-RPC 2.0 request or notification dictionary, over HTTP or stdio.
-    Every method runs as 'mcp': an MCP client is a machine, whatever it asks for."""
+    Every method runs as 'mcp': an MCP client is a machine, whatever it asks for. Its answers go to a model, so all are scrubbed."""
+    scrub = secret_scrubber(ctx)
     with execution_frame(workspace_id=getattr(ctx, "workspace_id", None), origin="mcp"):
-        return _dispatch_mcp_jsonrpc(ctx, rpc_payload)
+        return scrub(_dispatch_mcp_jsonrpc(ctx, rpc_payload, scrub))
 
 
-def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any], scrub: Callable[[Any], Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(rpc_payload, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
 
@@ -260,7 +262,7 @@ def _dispatch_mcp_jsonrpc(ctx, rpc_payload: Dict[str, Any]) -> Optional[Dict[str
                 tool_args["_method"] = "GET"  # its read, never the write ctx.call would choose for arguments
             try:
                 # ctx.call checks the method it dispatches: a human-only method of a listed capability is refused.
-                call_res = ctx.call(cap_id, wait=True, **tool_args)
+                call_res = scrub(ctx.call(cap_id, wait=True, **tool_args))  # before JSON escapes a secret's quotes
                 text_out = call_res if isinstance(call_res, str) else json.dumps(call_res, indent=2)
                 return {
                     "jsonrpc": "2.0",

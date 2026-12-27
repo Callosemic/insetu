@@ -85,7 +85,7 @@ const backendAdapter = new AkasaBackendAdapter({
     },
     shouldCacheGet: _shouldCacheGet,
     isOfflineCapable: (url) => {
-        if (url.includes('/search')) return false;
+        if (url.includes('/search') || url.includes('/bridge/scrub_prompt')) return false;  // an answer later is no use
         const extName = url.split('/api/')[1]?.split('/')[1] || '';
         const extManifest = window.ExtensionRegistry?.getExtension(extName);
         if (extManifest && extManifest.offline_mode) {

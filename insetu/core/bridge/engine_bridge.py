@@ -230,6 +230,15 @@ def bridge_sync(ctx):
         return {"error": f"Bridge Dispatch Error ({type(e).__name__}): {str(e)}"}, 500
 
 
+class BridgeScrubPromptPayload(TypedDict):
+    text: str
+
+
+@bridge_bp.route('scrub_prompt', methods=['POST'], audience='human', request_schema=BridgeScrubPromptPayload, mcp_expose=False, docstring="[sync] Returns a prompt a person is about to paste into a web chat, with stored secrets scrubbed as in every prompt insetu sends itself.")
+def api_bridge_scrub_prompt(ctx):
+    return {"text": ctx.scrub_secrets((ctx.payload or {}).get("text"))}
+
+
 class BridgeAstRelocatePayload(TypedDict, total=False):
     symbol: str
     source_uri: str

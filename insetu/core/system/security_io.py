@@ -1,4 +1,5 @@
 """Child process environment sanitization, outbound HTTP SSRF/byte-cap guard, and command attestations."""
+from collections import Counter
 import hashlib
 import http.client
 import ipaddress
@@ -7,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,7 +31,7 @@ _SECRET_ENV_NAME_RE = re.compile(
 )
 
 _FERNET_CIPHERTEXT_RE = re.compile(r'\bv1:[A-Za-z0-9_-]{32,}\b')
-_URL_QUERY_SECRET_RE = re.compile(r'(?i)([?&](?:token|key|api_key|access_token|secret)=)[^&\s"\'\)\]]+')
+_FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER = "[REDACTED_FERNET_CIPHERTEXT]", "[REDACTED_BOOT_TOKEN]", "[REDACTED_WORKSPACE_SECRET]"
 
 
 def collect_workspace_secrets(ctx) -> List[str]:
@@ -68,20 +69,66 @@ def collect_workspace_secrets(ctx) -> List[str]:
     return secrets_list
 
 
+def _boot_tokens() -> List[str]:
+    tokens = [os.environ.get(env_key, "").strip() for env_key in ("AKASA_BOOT_TOKEN", "INSETU_BOOT_TOKEN")]
+    return [token for token in tokens if len(token) >= 8]
+
+
 def scrub_outbound_secrets(text: str, secret_values: Optional[List[str]] = None) -> str:
-    """Scrubs Fernet ciphertext tokens, boot tokens, URL query tokens, and workspace secrets from strings (S5, S9)."""
+    """Scrubs insetu's own secrets from strings: stored values, their Fernet ciphertext and boot tokens (S5, S9). Never guesses at others."""
     if not text:
         return ""
-    scrubbed = _FERNET_CIPHERTEXT_RE.sub("[REDACTED_FERNET_CIPHERTEXT]", str(text))
-    scrubbed = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", scrubbed)
-    for env_key in ("AKASA_BOOT_TOKEN", "INSETU_BOOT_TOKEN"):
-        env_tok = os.environ.get(env_key, "").strip()
-        if env_tok and len(env_tok) >= 8 and env_tok in scrubbed:
-            scrubbed = scrubbed.replace(env_tok, "[REDACTED_BOOT_TOKEN]")
-    for sec in sorted(secret_values or [], key=len, reverse=True):  # one that is part of another would leave the rest of it
-        if sec and sec in scrubbed:
-            scrubbed = scrubbed.replace(sec, "[REDACTED_WORKSPACE_SECRET]")
+    scrubbed = _FERNET_CIPHERTEXT_RE.sub(_FERNET_MARKER, str(text))
+    for token in _boot_tokens():
+        scrubbed = scrubbed.replace(token, _BOOT_MARKER)
+    for sec in sorted(filter(None, secret_values or []), key=len, reverse=True):  # one that is part of another would leave the rest of it
+        scrubbed = scrubbed.replace(sec, _KEY_MARKER)
     return scrubbed
+
+
+def blank_markers(scrubbed: str) -> str:
+    """A scrubbed text with spaces, just as many, for each marker: what a search may count. The words in a marker aren't the text's own."""
+    for marker in (_FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER):
+        scrubbed = scrubbed.replace(marker, " " * len(marker))
+    return scrubbed
+
+
+def secret_scrubber(ctx) -> Callable[[Any], Any]:
+    """Scrubs what goes to a model, or comes back from a failed call: a text, or every text in a list or dict."""
+    secret_values = collect_workspace_secrets(ctx)
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return scrub_outbound_secrets(value, secret_values)
+        if isinstance(value, dict):
+            return {scrub(k): scrub(v) for k, v in value.items()}
+        return [scrub(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+    return scrub
+
+
+def markers_over_secrets(ctx, before: Dict[str, str], after: Dict[str, str]) -> Dict[str, str]:
+    """
+    {file: why} for a write that would put a scrub's marker where the secret it stands for is now. A model sees the marker
+    and never the secret, so what it writes back would lose it. `before` and `after` are all the write's files, by name.
+    """
+    markers = [marker for marker in (_FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER)
+               if sum(text.count(marker) for text in after.values()) > sum(text.count(marker) for text in before.values())]
+    if not markers:
+        return {}
+    secrets = {_KEY_MARKER: collect_workspace_secrets(ctx), _BOOT_MARKER: _boot_tokens()}
+
+    def found(texts: Dict[str, str]) -> Counter:
+        count = Counter((_FERNET_MARKER, value) for text in texts.values() for value in _FERNET_CIPHERTEXT_RE.findall(text))
+        for marker, values in secrets.items():
+            count.update({(marker, value): sum(text.count(value) for text in texts.values()) for value in values})
+        return count
+
+    gone = {marker for marker, _value in found(before) - found(after)}
+    return {fp: (f"this would add {marker} while the secret it stands for goes away. A model is shown that marker in place of a key or token, so "
+                 "it can't write the real one back. Leave that line out (a patch can use one block above it and one below). If you mean both, "
+                 "take two steps: first take the secret out, then add the marker.")
+            for marker in markers if marker in gone for fp, text in after.items() if text.count(marker) > before.get(fp, "").count(marker)}
 
 
 # Outbound HTTP (S4). Every fetch insetu makes goes through fetch_url(), or open_fetch_stream() for a streamed reply.

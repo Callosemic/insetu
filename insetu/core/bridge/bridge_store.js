@@ -653,7 +653,16 @@ export const BridgeStore = createExtensionStore('Bridge', {
             "", failedBlocksText, "", ...bufferSections, "",
             "Please output ONLY the repaired Yomama patch block(s) matching the exact lines in the file state above."
         ].join('\n');
-        await utils.copyRawText(promptText, "📋 Copied Web-Chat Repair Prompt!");
+        try {  // a web chat gets no stored key either; the copy starts within the click, which iOS asks for
+            await utils.copyTextFromPromise(async () => {
+                const { text } = await api.postJson('bridge/scrub_prompt', { text: promptText });
+                if (!text) throw new Error('no answer');
+                return text;
+            });
+            window.inSetu.ui?.setGlobalStatus?.("📋 Copied Web-Chat Repair Prompt!", 2000);
+        } catch (err) {
+            window.inSetu.ui?.setGlobalStatus?.(`❌ Repair prompt not copied: ${err.message}`, 4000, true);
+        }
     },
     isFileCreatedByBatch: (file, fileCells = null) => {
         const allCells = BridgeStore.getState().cells || [];

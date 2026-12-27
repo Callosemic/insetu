@@ -569,7 +569,7 @@ class InSetuContext(_BaseExtensionContext):
         return _utils_core.update_frontmatter(content, new_data)
 
     def scrub_secrets(self, text: Optional[str]) -> str:
-        """Scrubs Fernet tokens, boot tokens, URL query secrets, and workspace secrets from `text` (S9)."""
+        """Scrubs Fernet tokens, boot tokens and workspace secrets from `text` (S9)."""
         if not text:
             return ""
         import insetu.core.system.security_io as _sec_io

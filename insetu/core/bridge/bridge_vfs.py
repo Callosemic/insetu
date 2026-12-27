@@ -63,6 +63,7 @@ def _run_stages(tx: BridgeTransaction) -> None:
     bridge_check.close_checks(tx)
     bridge_commit.recheck_disk(tx)
     bridge_check.session_rule(tx)
+    bridge_check.marker_rule(tx)
     bridge_check.ask_protected(tx)
     bridge_commit.settle(tx)
 

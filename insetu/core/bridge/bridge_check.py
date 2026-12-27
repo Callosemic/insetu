@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 
 from insetu.core.protected_changes import would_refuse
 from insetu.core.sdk import is_protected_vfs_target
+from insetu.core.system.security_io import markers_over_secrets
 from insetu.core.utils_core import InSetuURI
 from .bridge_transaction import BridgeTransaction, compile_operations, op_files
 from .confirmations import refuse_session_writes
@@ -174,6 +175,18 @@ def session_rule(tx: BridgeTransaction) -> None:
     refusal = refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)
     if refusal:
         tx.refuse(refusal)
+
+
+def marker_rule(tx: BridgeTransaction) -> None:
+    """Refuses a patch that would write the scrub's marker over the key it stands for, in a dry run and live."""
+    if tx.telemetry.get("message"):  # an earlier rule already refused the batch
+        return
+    changed = {fp: tl for fp, tl in tx.tree.timelines.items() if tl.is_modified}
+    reasons = markers_over_secrets(tx.ctx, {fp: tl.baseline or "" for fp, tl in changed.items()},
+                                   {fp: tl.current or "" for fp, tl in changed.items()})
+    if reasons:
+        only_waiting(tx)  # nothing waits for a confirmation either
+        tx.refuse(f"Refused, so nothing in this patch is written: {'; '.join(f'{fp}: {why}' for fp, why in sorted(reasons.items()))}", reasons)
 
 
 def only_waiting(tx: BridgeTransaction, waiting: Iterable[str] = ()) -> None:

@@ -594,6 +594,7 @@ insetu/
 │   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
 │   │   │   │   ├── def close_checks(tx) # Orders the patches, records the files each one changed (`changed_files`: what a patch is judged by from here on, never the one file it is re...
 │   │   │   │   ├── def session_rule(tx) # Enforces session-wide read-only file constraints on a transaction before ledger commitment.
+│   │   │   │   ├── def marker_rule(tx) # Refuses a patch that would write the scrub's marker over the key it stands for, in a dry run and live.
 │   │   │   │   ├── def only_waiting(tx, waiting) # A protected change that wasn't handed to the handler, or that it didn't take, waits for no one: a patch with no file in `waiting` loses the...
 │   │   │   │   ├── def refused_delete(tx, uri) # Why a protected file's delete would be refused, asked before a person is asked to confirm it, else None.
 │   │   │   │   └── def ask_protected(tx) # Refuses an entire patch batch if it violates protection rules, adhering to ADR 0116.
@@ -696,6 +697,8 @@ insetu/
 │   │   │   │   ├── class PatchResolution(TypedDict) # Per-cell or per-file user resolution override schema (selected_uri, approved_gate).
 │   │   │   │   ├── class BridgeSyncPayload(TypedDict) # Request schema for dry-run or live bridge.sync patch transactions.
 │   │   │   │   ├── def bridge_sync(ctx) # Dispatches a Yomama sync task to the job queue for processing bridge transactions.
+│   │   │   │   ├── class BridgeScrubPromptPayload(TypedDict)
+│   │   │   │   ├── def api_bridge_scrub_prompt(ctx)
 │   │   │   │   ├── class BridgeAstRelocatePayload(TypedDict) # Request schema for AST symbol relocation between source and target files.
 │   │   │   │   ├── def bridge_ast_relocate(ctx) # Dispatches an in-memory or live AST symbol relocation transaction.
 │   │   │   │   ├── class BridgeAstRenamePayload(TypedDict) # Request schema for token-aware symbol renaming across a URI scope.
@@ -1346,6 +1349,9 @@ insetu/
 │   │   │   ├── security_io.py      # Child process environment sanitization, outbound HTTP SSRF/byte-cap guard, command attestations, and repeater secret vaulting.
 │   │   │   │   ├── def collect_workspace_secrets(ctx) # Collects decrypted/raw secret values from the tenant secrets.json vault for outbound scrubbing.
 │   │   │   │   ├── def scrub_outbound_secrets(text, secret_values) # Scrubs Fernet ciphertext tokens, boot tokens, and workspace secrets from outbound context strings.
+│   │   │   │   ├── def blank_markers(scrubbed) # A scrubbed text with spaces, just as many, for each marker: what a search may count.
+│   │   │   │   ├── def secret_scrubber(ctx) # Scrubs what goes to a model, or comes back from a failed call: a text, or every text in a list or dict.
+│   │   │   │   ├── def markers_over_secrets(ctx, before, after) # {file: why} for a write that would put a scrub's marker where the secret it stands for is now.
 │   │   │   │   ├── def get_approved_commands(workspace_id) # Returns the approved command signatures for workspace_id from host.json (P5).
 │   │   │   │   ├── def approve_command(workspace_id, kind, repo, command) # Records a person's approval of one exact command of a kind ('test', 'preview') for a repository.
 │   │   │   │   ├── def is_command_approved(workspace_id, kind, repo, command) # True only when the attestation store holds a person's approval of this exact command of this kind for this repository.
@@ -2437,6 +2443,33 @@ insetu/
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
         │   └── class TestMacroEscapes(unittest.TestCase) # The namespaced transport macro always expands, even in files that document it, and both bridges agree.
+        ├── test_model_secrets.py   # Tests for scrubbed model calls, contexts and MCP answers, and for markers in patches and saves.
+        │   ├── def conf(workspace) # alpha/conf.py, holding the stored key.
+        │   ├── def test_a_call_sends_no_stored_key(workspace, seed_api_llm_profile, driver)
+        │   ├── def test_a_second_try_sends_no_stored_key(workspace, seed_api_llm_profile) # A reply that doesn't fit its schema goes back to the model with what was wrong.
+        │   ├── def test_a_streamed_chat_sends_no_stored_key(workspace, seed_api_llm_profile, driver)
+        │   ├── def test_the_words_beside_a_recording_hold_no_stored_key(workspace, seed_api_llm_profile)
+        │   ├── def test_parts_of_a_message_are_scrubbed_too(workspace, seed_api_llm_profile) # A message's content can be a list of parts; numbers and nothing at all go as they are.
+        │   ├── def test_only_insetus_own_secrets_are_scrubbed(text, scrubbed) # Nothing is guessed from where it stands; and a text a caller has scrubbed already isn't changed on its way to the model.
+        │   ├── def test_a_compiled_context_holds_no_stored_key(conf) # Whole blocks are scrubbed, so a key where a large file is split leaves no piece.
+        │   ├── def test_an_mcp_answer_holds_no_stored_key(conf, method, params, secret)
+        │   ├── def test_a_failed_call_says_why_without_the_key(workspace, seed_api_llm_profile, driver, route)
+        │   ├── def test_a_long_answer_from_the_provider_is_cut_after_it_is_scrubbed(workspace, seed_api_llm_profile)
+        │   ├── def test_the_healer_sees_the_marker_and_cannot_write_it_over_the_key(conf, seed_api_llm_profile)
+        │   ├── def test_the_copied_repair_prompt_holds_no_stored_key(conf) # Copy Repair Prompt goes to a web chat: what it copies passes through insetu's own scrub first, and nothing is copied when that fails.
+        │   ├── def test_offline_the_repair_prompt_is_not_queued() # An answer that comes later is no use, and the text would wait in the browser unscrubbed.
+        │   ├── def test_a_patch_that_puts_the_marker_over_the_key_is_refused(conf, how, dry_run)
+        │   ├── def test_other_patches_to_such_a_file_go_in(conf, before, text, after) # A change beside the key, words about the marker, taking the key out, and putting it back.
+        │   ├── def test_only_the_files_that_take_the_marker_are_named(conf) # A marker that only moves along with its file isn't written over anything, and a file changed beside it isn't at fault.
+        │   ├── def test_a_refused_patch_to_a_protected_file_waits_for_no_one(conf)
+        │   ├── def test_an_earlier_refusal_keeps_its_own_reason(conf) # A machine with no session of a person's hears that, not what the file holds.
+        │   ├── def test_one_of_two_copies_of_the_key_is_enough(conf)
+        │   ├── def test_the_other_markers_are_held_back_the_same_way(conf, before, marker, monkeypatch) # Encrypted values and the session's own token are hidden from a model as stored keys are.
+        │   ├── def test_a_save_that_puts_the_marker_over_the_key_is_refused(conf, based)
+        │   ├── def test_a_refused_autosave_is_shown() # The editor saves while the person types; without a word they would lose what they type next.
+        │   ├── def test_a_merged_save_is_judged_by_what_it_would_write(conf) # The file changed meanwhile: the merge would bring in the marker.
+        │   ├── def test_a_save_begun_before_the_key_went_in_keeps_the_key(conf) # The editor still holds the marker; the key was put in meanwhile, and the merge keeps it.
+        │   └── def test_other_saves_of_such_a_file_go_in(conf, content)
         ├── test_new_files_js.py    # Tests what the page sends for a new file, and what happens to it when the server refuses it.
         │   ├── def test_every_screen_that_makes_a_file_says_that_there_was_none()
         │   ├── def test_a_refused_new_file_keeps_its_window_and_text_open()
@@ -2691,6 +2724,10 @@ insetu/
         │   ├── def test_outline_of_one_long_line_holds_no_piece_of_a_secret(workspace) # A Markdown outline is cut at 48000 characters, inside a line when that is its first.
         │   ├── def test_code_index_excerpt_holds_no_piece_of_a_secret(workspace) # The part of CODE_INDEX.md around a file is cut at a number of characters.
         │   ├── def test_search_snippets_hold_no_piece_of_a_secret(workspace) # A snippet runs from 30 characters before the first hit to 70 after it.
+        │   ├── def test_a_search_counts_only_what_is_left_after_the_scrub(workspace, query) # A term that stands only inside a secret, only in the marker put in its place, or only in both ("rk"), is no hit in the text.
+        │   ├── def test_a_search_counts_every_term_and_shows_the_first_hit(workspace) # The marker holds the word "secret" too, but the snippet stands around the one in the text.
+        │   ├── def test_a_search_finds_a_marker_that_a_document_writes_out_itself(workspace)
+        │   ├── def test_a_search_scrubs_only_files_with_a_hit_in_their_text(workspace) # Every search reads every document, and scrubbing one takes longer than looking through it.
         │   ├── def test_symbol_source_in_the_upkeep_audit_holds_no_piece_of_a_secret(workspace) # The source of a symbol with an outdated comment is cut at 1500 characters.
         │   ├── def test_attached_documents_and_shard_names_hold_no_piece_of_a_secret(workspace, seed_api_llm_profile) # An attached document is cut at 24000 characters for the prompt, a shard's item at 48 for the trace.
         │   ├── def test_trimmed_failure_message_holds_no_piece_of_a_secret(workspace) # The summary of a run that goes to a model keeps 2000 characters of a message.

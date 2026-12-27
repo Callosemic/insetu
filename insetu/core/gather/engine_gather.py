@@ -31,7 +31,7 @@ from insetu.core.utils_core import (
     BucketAddress,
     InSetuURI,
 )
-from insetu.core.system.security_io import collect_workspace_secrets, scrub_outbound_secrets
+from insetu.core.system.security_io import blank_markers, collect_workspace_secrets, scrub_outbound_secrets, secret_scrubber
 from insetu.core.topology.engine_topology import is_conflict_artifact_path, resolve_file_bucket
 from .blueprint import GATHER_SETTINGS_SCHEMA, VFS_INDEX_SCHEMA, gather_bp
 from . import text_search  # registers gather.text_search route on gather_bp
@@ -115,6 +115,8 @@ def compile_context_payload(workspace_id, output_dir, base_uri, header_block, te
     ctx = gather_bp.get_context(workspace_id)
     if max_kb is None:
         max_kb = ctx.settings.get("max_context_size_kb", 0)
+    scrub = secret_scrubber(ctx)  # a context is made for a model; whole blocks, before one is split
+    header_block, text_blocks = scrub(header_block), scrub(list(text_blocks))
 
     content_hash = ""
     if not is_ephemeral:
@@ -284,20 +286,18 @@ def hook_vfs_search(workspace_id=None, query=None, **kwargs):
             if content is None: continue
 
             content_lower = content.lower()
-            score = 0
-            snippet = ""
             file_lower = filepath.lower()
-
-            for term in terms:
-                if term in file_lower: score += 2
-                if term in content_lower: score += 1
-
-            if score > 0:
+            in_text = [t for t in terms if t in content_lower]
+            scrubbed = searched = snippet = ""
+            if in_text:  # scrubbing takes longer than looking, so only a file with a hit is scrubbed
                 scrubbed = scrub_outbound_secrets(content, secret_values)
-                scrubbed_lower = scrubbed.lower()
-                first_term = next((t for t in terms if t in scrubbed_lower), None)
-                if first_term:
-                    idx = scrubbed_lower.find(first_term)
+                searched = (blank_markers(scrubbed) if scrubbed != content else scrubbed).lower()
+                in_text = [t for t in in_text if t in searched]
+
+            score = 2 * sum(t in file_lower for t in terms) + len(in_text)
+            if score > 0:
+                if in_text:
+                    idx = searched.find(in_text[0])
                     start = max(0, idx - 30)
                     end = min(len(scrubbed), idx + 70)
                     snippet = scrubbed[start:end].replace('\n', ' ').strip()

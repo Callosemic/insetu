@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TypedDict, List, Dict, Any, Optional, Union, Tuple
 from flask import Response, stream_with_context
 from insetu.core.sdk import InSetuExtension, SettingsManager, slugify
+from insetu.core.system.security_io import secret_scrubber
 from insetu.core.utils_core import (
     get_domain_cache_path,
     load_json_config,
@@ -303,6 +304,10 @@ def api_llm_resolve_target(ctx):
     ctx_len = get_model_context_length(ctx.workspace_id, target.get("model") or "")
     return build_resolve_target_diagnostics(target, context_length=ctx_len)
 
+def _failure_words(scrub, err: Any) -> str:
+    """What a failed call says to its caller: scrubbed, then cut, since a provider can answer with a whole page."""
+    return scrub(str(err))[:4000]
+
 def validate_output_schema(raw_text: str, output_schema: Union[str, Dict[str, Any]]) -> Tuple[bool, Any, str]:
     """
     Universal Output Schema Bouncer:
@@ -317,12 +322,13 @@ def validate_output_schema(raw_text: str, output_schema: Union[str, Dict[str, An
 @llm_bp.route('complete', methods=['POST'], request_schema=ChatCompletionPayload, docstring="[sync] Executes a complete LLM inference turn with semantic tier routing, configuration profile resolution, and optional output_schema bouncer validation.")
 def api_llm_complete(ctx):
     data = ctx.payload or {}
-    messages = list(data.get("messages") or [])
-    system_prompt = str(data.get("system") or "")
+    scrub = secret_scrubber(ctx)
+    messages = list(scrub(data.get("messages") or []))
+    system_prompt = scrub(str(data.get("system") or ""))
     tier = data.get("tier") or "standard"
     profile_id = data.get("profile_id")
     output_schema = data.get("output_schema")
-    decision_questions = data.get("decision_questions") if isinstance(data.get("decision_questions"), dict) else None
+    decision_questions = scrub(data["decision_questions"]) if isinstance(data.get("decision_questions"), dict) else None
     max_retries = max(1, int(data.get("max_retries") or 3))
     raw_caller_tag = str(data.get("caller_tag") or "").strip()
     enforce_llm_call_origin(ctx, raw_caller_tag)
@@ -412,7 +418,7 @@ def api_llm_complete(ctx):
             partial_resp = str(getattr(err, "partial_text", "") or "")
             status_val = err_ending if err_ending else "http_error"
             _record_llm_telemetry(status_val, attempt + 1, partial_resp, str(err), ended_str=err_ending)
-            return {"error": str(err)}, 500
+            return {"error": _failure_words(scrub, err)}, 500
         last_ended = str(getattr(resp_text, "ended", "") or "")
         full_response = str(resp_text or "")
         if not output_schema:
@@ -446,16 +452,16 @@ def api_llm_complete(ctx):
                 "attempts": attempt + 1,
             }
         last_error = schema_err
-        working_messages.append({"role": "assistant", "content": full_response})
+        working_messages.append({"role": "assistant", "content": scrub(full_response)})
         working_messages.append({
             "role": "user",
-            "content": f"[SCHEMA VALIDATION ERROR]: {schema_err}\nPlease correct your output format and respond again.",
+            "content": scrub(f"[SCHEMA VALIDATION ERROR]: {schema_err}\nPlease correct your output format and respond again."),
         })
 
     _record_llm_telemetry("schema_failed", max_retries, full_response, last_error, ended_str=last_ended)
     return {
-        "error": f"Output schema validation failed after {max_retries} attempts: {last_error}",
-        "text": full_response,
+        "error": _failure_words(scrub, f"Output schema validation failed after {max_retries} attempts: {last_error}"),
+        "text": scrub(full_response),
     }, 422
 
 class AudioTranscribePayload(TypedDict, total=False):
@@ -466,8 +472,9 @@ class AudioTranscribePayload(TypedDict, total=False):
 def api_llm_transcribe(ctx):
     data = ctx.payload or {}
     audio_b64 = str(data.get("audio_base64") or "").strip()
-    mime_type = str(data.get("mime_type") or "audio/webm").strip()
-    prompt_hint = str(data.get("prompt") or "Transcribe the spoken developer instruction accurately.").strip()
+    scrub = secret_scrubber(ctx)
+    mime_type = scrub(str(data.get("mime_type") or "audio/webm").strip())
+    prompt_hint = scrub(str(data.get("prompt") or "Transcribe the spoken developer instruction accurately.").strip())
     if not audio_b64:
         return {"error": "audio_base64 is required."}, 400
 
@@ -481,7 +488,7 @@ def api_llm_transcribe(ctx):
         prompt_hint=prompt_hint,
     )
     if err is not None:
-        return {"error": err}, status_code
+        return {"error": _failure_words(scrub, err)}, status_code
     return {"status": "success", "text": transcript, "provider": target["provider"]}
 @llm_bp.route('chat/completions', methods=['POST'], request_schema=ChatCompletionPayload, docstring="Streams LLM inference utilizing the active cognitive profile and compute pool.")
 def api_chat_completions(ctx):
@@ -490,8 +497,9 @@ def api_chat_completions(ctx):
         enforce_llm_call_origin(ctx, str(data.get("caller_tag") or "").strip())
     except LLMOriginAttributionError as exc:
         return {"error": str(exc)}, 400
-    messages = data.get("messages", [])
-    system_prompt = data.get("system", "")
+    scrub = secret_scrubber(ctx)
+    messages = scrub(data.get("messages", []))
+    system_prompt = scrub(data.get("system", ""))
     try:
         target = resolve_tier_execution_target(ctx, tier=data.get("tier"), profile_id=data.get("profile_id"))
     except ValueError as exc:
@@ -505,7 +513,8 @@ def api_chat_completions(ctx):
     if provider in ("anthropic", "gemini", "decisions") and not api_key:
         return {"error": f"API key is missing for endpoint '{endpoint_id}' ({provider}). Please configure your Compute Pool in OS Settings."}, 400
 
-    def _strip_internal_sse_metadata(raw_stream):
+    def _public_sse(raw_stream):
+        """The driver's stream without its internal keys, and with its error's words scrubbed."""
         for sse_line in raw_stream:
             if sse_line.startswith("data: "):
                 data_str = sse_line[6:].strip()
@@ -515,8 +524,8 @@ def api_chat_completions(ctx):
                     except json.JSONDecodeError:
                         yield sse_line
                         continue
-                    if isinstance(obj, dict) and ("ended" in obj or "ending" in obj):
-                        clean_obj = {k: v for k, v in obj.items() if k not in ("ended", "ending")}
+                    if isinstance(obj, dict) and any(k in obj for k in ("ended", "ending", "error")):
+                        clean_obj = {k: _failure_words(scrub, v) if k == "error" else v for k, v in obj.items() if k not in ("ended", "ending")}
                         if clean_obj:
                             yield f"data: {json.dumps(clean_obj)}\n\n"
                         continue
@@ -526,17 +535,17 @@ def api_chat_completions(ctx):
         if target["is_decision_model"]:
             text_out, err = _run_decisions_inference(base_url, api_key, model, messages, system_prompt, data.get("output_schema"))
             if err:
-                yield f"data: {json.dumps({'error': err})}\n\n"
+                yield f"data: {json.dumps({'error': _failure_words(scrub, err)})}\n\n"
             elif text_out:
                 yield f"data: {json.dumps({'text': text_out})}\n\n"
         elif provider == "anthropic":
-            yield from _strip_internal_sse_metadata(_stream_anthropic(api_key, model, messages, system_prompt))
+            yield from _public_sse(_stream_anthropic(api_key, model, messages, system_prompt))
         elif provider == "gemini":
-            yield from _strip_internal_sse_metadata(_stream_gemini(api_key, model, messages, system_prompt))
+            yield from _public_sse(_stream_gemini(api_key, model, messages, system_prompt))
         elif provider in ("openai_compatible", "openrouter"):
-            yield from _strip_internal_sse_metadata(_stream_openai_compatible(base_url, api_key, model, messages, system_prompt))
+            yield from _public_sse(_stream_openai_compatible(base_url, api_key, model, messages, system_prompt))
         elif provider == "claude_cli":
-            yield from _strip_internal_sse_metadata(_stream_claude_cli(model, messages, system_prompt))
+            yield from _public_sse(_stream_claude_cli(model, messages, system_prompt))
         else:
             yield f"data: {json.dumps({'error': f'Unknown provider: {provider}'})}\n\n"
 

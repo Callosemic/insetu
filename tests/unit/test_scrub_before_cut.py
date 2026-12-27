@@ -19,6 +19,7 @@ from insetu.core.agent.session_ledger import append_session_message, mark_messag
 from insetu.core.agent.session_views import compact_session_history
 from insetu.core.agent import working_set
 from insetu.core.gather.context_assemble import project_resource_lens
+from insetu.core.gather import engine_gather
 from insetu.core.gather.engine_gather import gather_bp
 from insetu.core.gather.rag_proximity import expand_scouted_working_set_targets, ingest_scout_inspect_files
 from insetu.core.sdk import execution_frame, sync_vfs_barrier
@@ -221,6 +222,47 @@ def test_search_snippets_hold_no_piece_of_a_secret(workspace):
         hits = ctx.emit_merge_list("vfs_search", query="deploy")
     assert any("deploy it" in hit["snippet"] for hit in hits)
     assert piece_in(hits) == ""
+
+
+@pytest.mark.parametrize("query", [SECRET.lower(), SECRET[:3].lower(), f"key={SECRET[:6].lower()}", "rk", "redacted_workspace_secret"])
+def test_a_search_counts_only_what_is_left_after_the_scrub(workspace, query):
+    """A term that stands only inside a secret, only in the marker put in its place, or only in both ("rk"), is no hit in the text."""
+    ctx = gather_bp.get_context("default")
+    uri = _add_file(workspace, "guide.md", f"Deploy it with key={SECRET} on Mondays.\n")
+    with patch.object(type(ctx), "expand_selection", lambda self, items: [uri]):
+        assert ctx.emit_merge_list("vfs_search", query=query) == []
+        both = ctx.emit_merge_list("vfs_search", query=f"{query} mondays guide")
+    assert [(hit["path"], hit["score"]) for hit in both] == [(uri, 3)]  # 2 for the name, 1 for "mondays"
+    assert "Mondays" in both[0]["snippet"]
+
+
+def test_a_search_counts_every_term_and_shows_the_first_hit(workspace):
+    """The marker holds the word "secret" too, but the snippet stands around the one in the text."""
+    ctx = gather_bp.get_context("default")
+    text = f"key={SECRET} and then, a good way behind it, the secret of Mondays, which is kept with care by all who know of it, and by a few who do not."
+    uri = _add_file(workspace, "guide-notes.md", text)
+    with patch.object(type(ctx), "expand_selection", lambda self, items: [uri]):
+        hits = ctx.emit_merge_list("vfs_search", query="secret care care rk guide notes notes")
+    at = text.index("secret of")
+    assert hits == [{"path": uri, "score": 3 * 2 + 3, "snippet": text[at - 30:at + 70].strip()}]
+
+
+def test_a_search_finds_a_marker_that_a_document_writes_out_itself(workspace):
+    ctx = gather_bp.get_context("default")
+    uri = _add_file(workspace, "guide.md", "A key reads [REDACTED_WORKSPACE_SECRET] there.\n")
+    with patch.object(type(ctx), "expand_selection", lambda self, items: [uri]):
+        assert [hit["score"] for hit in ctx.emit_merge_list("vfs_search", query="redacted_workspace_secret")] == [1]
+
+
+def test_a_search_scrubs_only_files_with_a_hit_in_their_text(workspace):
+    """Every search reads every document, and scrubbing one takes longer than looking through it."""
+    ctx = gather_bp.get_context("default")
+    uris = [_add_file(workspace, name, text) for name, text in (("hit.md", "deploy\n"), ("miss.md", "nothing\n"), ("deploy.md", "only its name\n"))]
+    with patch.object(type(ctx), "expand_selection", lambda self, items: uris), \
+            patch.object(engine_gather, "scrub_outbound_secrets", wraps=engine_gather.scrub_outbound_secrets) as scrub:
+        hits = ctx.emit_merge_list("vfs_search", query="deploy")
+    assert {hit["path"]: (hit["score"], hit["snippet"]) for hit in hits} == {uris[0]: (1, "deploy"), uris[2]: (2, "")}
+    assert [call.args[0] for call in scrub.call_args_list] == ["deploy\n"]
 
 
 def test_symbol_source_in_the_upkeep_audit_holds_no_piece_of_a_secret(workspace):

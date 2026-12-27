@@ -384,6 +384,8 @@ export async function saveBufferFile(filepath, autoSave = false) {
     } catch (saveErr) {
         if (String(saveErr?.message || '').includes('OCC Conflict')) {
             setTimeout(() => reconcileBufferWithDisk(normPath, true), 50);
+        } else if (autoSave) {  // a save by hand says it itself; a refused autosave has to, or the next edits are lost unseen
+            window.inSetu.ui?.setGlobalStatus?.(`❌ Not saved: ${saveErr.message}`, 10000, true);
         }
     } finally {
         savingSet.delete(normPath);

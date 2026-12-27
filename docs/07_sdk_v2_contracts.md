@@ -55,7 +55,7 @@ Route handlers (`@my_ext_bp.route('path', methods=['POST'], risk='ui_only'|'exec
 * **`ctx.iter_shared_mount_files(domain, exts=None)`** *(Method)*: Traverses virtual mount trees for a specified domain across authorized publisher workspaces, yielding `(target_ws, ws_uri)`.
 * **`ctx.get_manifest_files(target_key)`** *(Method)*: SSOT helper to extract polymorphic lists of files or chunks from the active manifest.
 * **`ctx.expand_selection(items)`** *(Method)*: SSOT helper to expand polymorphic selection payloads (files, folders, virtual URIs) into deduplicated physical/logical paths.
-* **`ctx.scrub_secrets(text)`** *(Method)*: Scrubs Fernet ciphertext tokens, boot tokens, URL query secret parameters, and decrypted workspace/daemon secret values from outbound or diagnostic strings (`S9`).
+* **`ctx.scrub_secrets(text)`** *(Method)*: Scrubs Fernet ciphertext tokens, boot tokens, and decrypted workspace/daemon secret values from outbound or diagnostic strings (`S9`).
 * **`ctx.call(capability_name, **kwargs)`** *(Method)*: In-process capability dispatcher executing registered `@route` endpoints across blueprints and returning native dictionaries without HTTP transport overhead.
 * **`ctx.emit(event_name, **kwargs)`** *(Method)*: Emits a synchronous event, automatically injecting the tenant workspace ID.
 * **`ctx.emit_background(event_name, **kwargs)`** *(Method)*: Emits a background event, automatically injecting the tenant workspace ID.
