@@ -70,7 +70,7 @@ def _move(ctx, src_uri: str, dst_uri: str) -> Tuple[Dict[str, Any], int]:
     """Queues one move, unless its new name is taken."""
     with MOVES:
         refused: List[Dict[str, Any]] = []
-        refuse_taken_names(ctx, [{"action": "move", "filepath": src_uri, "dest_path": dst_uri}], refused)
+        refuse_taken_names(ctx, [{"filepath": src_uri, "dest_path": dst_uri}], refused)
         if refused:
             raise _refusal(refused)
         res, code = ctx.vfs.move(src_uri, dst_uri)
@@ -510,7 +510,7 @@ class BulkMutationItem(TypedDict, total=False):
 
 class FileBulkPayload(TypedDict):
     operations: List[BulkMutationItem]
-@fs_bp.route('bulk', methods=['POST'], request_schema=FileBulkPayload, docstring="[sync] Executes a batch of VFS file or directory mutations (move, archive, delete) in a single atomic operation.")
+@fs_bp.route('bulk', methods=['POST'], request_schema=FileBulkPayload, docstring="[sync] Executes a batch of VFS file or directory mutations: moves and archives, or deletes, never both. Send the moves first, and the deletes once every move is done.")
 def api_fs_bulk(ctx):
     workspace_id = ctx.workspace_id
     try:
@@ -519,8 +519,13 @@ def api_fs_bulk(ctx):
         if not raw_ops or not isinstance(raw_ops, list):
             return {"error": "A non-empty 'operations' list is required"}, 400
 
+        kinds = {(item.get("action") or "").strip().lower() for item in raw_ops}
+        deletes = "delete" in kinds
+        if deletes and len(kinds) > 1:  # a move that isn't done leaves its file, and a delete could be of it
+            raise VFSWriteRefused({"status": "error", "message": "A batch that deletes can do nothing else, so nothing was done. "
+                                                                 "Send the deletes on their own, once everything else is done."}, status_code=400)
+
         normalized_ops, refused = [], []
-        moves = sum((item.get("action") or "").strip().lower() in ("move", "archive") for item in raw_ops)
         for item in raw_ops:
             act = (item.get("action") or "").strip().lower()
             fp = (item.get("filepath") or "").strip()
@@ -549,8 +554,6 @@ def api_fs_bulk(ctx):
                             "dest_path": dst_uri,
                             "is_dir": bool(item.get("is_dir"))
                         })
-                    else:
-                        moves -= 1  # onto itself: nothing to do
             elif act == "archive":
                 normalized_ops.append({
                     "action": "move",
@@ -558,8 +561,9 @@ def api_fs_bulk(ctx):
                     "dest_path": _archived(src_uri_obj),
                     "is_dir": bool(item.get("is_dir"))
                 })
-        with MOVES if moves else contextlib.nullcontext():
-            normalized_ops = refuse_taken_names(ctx, normalized_ops, refused, moves)
+        with contextlib.nullcontext() if deletes else MOVES:
+            if not deletes:
+                normalized_ops = refuse_taken_names(ctx, normalized_ops, refused)
             if not normalized_ops:
                 if refused:
                     raise _refusal(refused)

@@ -10,11 +10,10 @@ from insetu.core.sdk import (FileIdentity, UnresolvablePath, VFSWriteRefused, au
 MOVES = threading.Lock()  # one request's moves at a time are checked and queued, so two can't both find a name free
 
 
-def refuse_taken_names(ctx, operations: List[Dict[str, Any]], refused: List[Dict[str, Any]], moves: int = 1) -> List[Dict[str, Any]]:
-    """The moves and deletes of a batch that may go on; the others are added to `refused`. A name is taken by what is there now, even if
-    the batch moves it away (that may fail), and by an earlier move of the batch. When any of the `moves` that the batch asked for isn't
-    done, no delete of it is: it could be of the file that stayed. Call this, and queue what is left, under MOVES."""
-    if get_current_origin() == "public" or not moves:
+def refuse_taken_names(ctx, operations: List[Dict[str, Any]], refused: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The moves of a batch that may go on; the others are added to `refused`. A name is taken by what is there now, even if the batch
+    moves it away (that may fail), and by an earlier move of the batch. Call this, and queue what is left, under MOVES."""
+    if get_current_origin() == "public" or not operations:
         return operations  # the VFS refuses a public write itself
     try:
         ctx.sync_vfs_barrier()  # a write still queued takes or frees a name too
@@ -25,10 +24,14 @@ def refuse_taken_names(ctx, operations: List[Dict[str, Any]], refused: List[Dict
     landed: Dict[str, str] = {}  # what each earlier move takes: its new place, and where its file or folder is on disk now
     above: Set[str] = set()  # the folders those places are in
     for op in operations:
-        found = _places(ctx, op["filepath"], op["dest_path"]) if op["action"] == "move" else None
-        if found and (found[0] == found[1] or not found[0].contains(found[1])):  # a folder can't go into itself: the VFS skips it
+        found = _places(ctx, op["filepath"], op["dest_path"])
+        if found:
             src, dest = found
             authorize_vfs_write(src, dest)  # who may not write there hears that, not what exists
+            if src != dest and src.contains(dest):  # the VFS would skip it, and the rest of the batch with it
+                refused.append({"filepath": op["filepath"], "kind": "inside_itself",
+                                "reason": f"'{op['filepath']}' was not moved: '{op['dest_path']}' is inside it."})
+                continue
             taken = os.path.exists(_on_disk(dest, landed)) or dest in above or has_pending_vfs_write(dest.real)  # queued since the wait
             if taken and dest.real != src.real:  # its own name in another case is free
                 refused.append({"filepath": op["filepath"], "kind": "taken",
@@ -36,13 +39,8 @@ def refuse_taken_names(ctx, operations: List[Dict[str, Any]], refused: List[Dict
                 continue
             landed[dest] = _on_disk(src, landed)
             above.update(folder.as_posix() for folder in Path(dest).parents)
-            moves -= 1
         left.append(op)
-    if not moves:
-        return left
-    refused += [{"filepath": op["filepath"], "kind": "not_moved", "reason": f"'{op['filepath']}' was not deleted: a move in the same batch was not done."}
-                for op in left if op["action"] == "delete"]
-    return [op for op in left if op["action"] != "delete"]
+    return left
 
 
 def _places(ctx, src: str, dest: str) -> Optional[Tuple[FileIdentity, FileIdentity]]:

@@ -1,5 +1,4 @@
 """A move or an archive only adds: a name that is already taken is refused, and both files stay as they were."""
-import shutil
 import tempfile
 import threading
 import time
@@ -89,35 +88,25 @@ class TestATakenNameIsRefused(RefusedWriteCase):
         self.assertIn(f"'{ONE}' was not moved", resp.get_json()["message"])
         self.assertEqual(self._found(), {"one/same.md": "new", "one/archived/archived/same.md": "old"})
 
-    def test_nothing_is_deleted_when_a_move_of_the_batch_is_not_done(self):
-        """The delete could be of the file that stayed."""
-        delete = lambda uri: {"action": "delete", "filepath": uri}  # noqa: E731
+    def test_a_batch_that_moves_and_deletes_is_refused_whole(self):
+        """A move that isn't done leaves its file where it was, and the delete could be of that file."""
+        self._write(one="mine", two="doomed")
+        delete = {"action": "delete", "filepath": TWO}
         for name, operations in (
-            ("its folder", [move(ONE, TAKEN), delete("vfs://alpha/one")]),
-            ("the file, listed first", [delete(ONE), move(ONE, TAKEN)]),
-            ("its folder under a new name", [move(ONE, TAKEN), move("vfs://alpha/one", "vfs://alpha/five"), delete("vfs://alpha/five")]),
-            ("a move the VFS refuses", [move(ONE, MOUNTED), delete(ONE)]),
-            ("a move onto a template", [move(ONE, "vfs://alpha/core/.templates/x.py"), delete(ONE)]),
-            ("a folder into itself", [move("vfs://alpha/one", "vfs://alpha/one/deep"), delete("vfs://alpha/one")]),
-            ("a file used as a folder", [move(TWO, "vfs://alpha/four"), move(ONE, "vfs://alpha/four/same.md"), delete(ONE)]),
+            ("a move first", [move(ONE, TAKEN), delete]),
+            ("an archive last", [delete, {"action": "archive", "filepath": ONE}]),
+            ("in other letters", [move(ONE, TAKEN), {**delete, "action": " Delete "}]),
+            ("a move onto itself", [move(ONE, ONE), delete]),
+            ("an action it doesn't know", [{**move(ONE, TAKEN), "action": "rename"}, delete]),
         ):
             with self.subTest(name):
-                self._write(one="new", two="second", three="old")
-                body = self._send("bulk", {"operations": operations}).get_json()
-                self.assertIn("was not deleted: a move in the same batch was not done", body.get("error") or body["message"])
-                kept = {p.read_text() for p in self.repo_dir.rglob("*") if p.is_file() and ".git" not in p.parts}
-                self.assertLessEqual({"new", "second", "old"}, kept)
-                for folder in ("one", "two", "three", "four", "five"):
-                    path = self.repo_dir / folder
-                    shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+                self._assert_refused(self._send("bulk", {"operations": operations}), "Send the deletes on their own", status=400)
 
-    def test_a_move_onto_itself_holds_nothing_back(self):
-        self._write(one="mine", two="doomed")
-        self._send("bulk", {"operations": [move(ONE, ONE), {"action": "delete", "filepath": TWO}]})
-        self.assertEqual(self._found(), {"one/same.md": "mine"})
-        self._write(two="kept", three="old")
-        self._send("bulk", {"operations": [move(ONE, ONE), move(ONE, TAKEN), {"action": "delete", "filepath": TWO}]})
-        self.assertIn("two/same.md", self._found(), "the other move wasn't done")
+    def test_a_move_through_a_file_that_the_batch_puts_there_is_refused(self):
+        self._write(one="first", two="second")
+        resp = self._send("bulk", {"operations": [move(TWO, "vfs://alpha/four"), move(ONE, "vfs://alpha/four/same.md")]})
+        self.assertEqual([r["filepath"] for r in resp.get_json()["refused"]], [ONE])
+        self.assertEqual(((self.repo_dir / "four").read_text(), self._found()), ("second", {"one/same.md": "first"}))
 
     def test_a_batch_of_deletes_waits_for_nothing(self):
         self._write(one="mine")
@@ -133,6 +122,14 @@ class TestATakenNameIsRefused(RefusedWriteCase):
         self.assertEqual([r["filepath"] for r in resp.get_json()["refused"]], [TWO])
         self.assertEqual(self._found(), {"three/same.md": "first", "two/same.md": "second"})
         self.assertEqual((self.repo_dir / "three" / "other.md").read_text(), "third")
+
+    def test_a_folder_moved_into_itself_is_named_and_the_rest_goes_on(self):
+        """The VFS accepts it, and then skips it with everything that follows it in the batch."""
+        self._write(one="first", two="second", archived="old")
+        self._assert_refused(self._send("archive", {"filepath": "vfs://alpha/archived"}), "'vfs://alpha/archived/archived' is inside it")
+        resp = self._send("bulk", {"operations": [move("vfs://alpha/one", "vfs://alpha/one/deep"), move("vfs://alpha/two", "vfs://alpha/two2/deep")]})
+        self.assertIn("'vfs://alpha/one' was not moved: 'vfs://alpha/one/deep' is inside it", resp.get_json()["message"])
+        self.assertEqual(self._found(), {"one/same.md": "first", "two2/deep/same.md": "second", "archived/same.md": "old"})
 
     def test_a_folder_moved_twice_by_the_batch_still_brings_the_names_in_it(self):
         self._write(one="first", two="second")
@@ -194,6 +191,8 @@ class TestATakenNameIsRefused(RefusedWriteCase):
         self._write(one="new")
         with patch.object(ExtensionContext, "sync_vfs_barrier", side_effect=TimeoutError):
             self._assert_refused(self._send("move", {"filepath": ONE, "dest_path": TAKEN}), "Try again in a moment", status=429)
+            nothing = self._send("bulk", {"operations": [move(ONE, ONE)]})
+        self.assertEqual(nothing.status_code, 400, "with nothing to move it doesn't wait")
 
     def test_two_requests_at_once_cannot_both_take_a_name(self):
         identity = taken_names.file_identity

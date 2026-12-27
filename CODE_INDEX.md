@@ -900,7 +900,7 @@ insetu/
 │   │   │   │   ├── function syncVirtualBuffer(virtualUri, fullText = null) # Updates or closes an in-memory virtual editor buffer.
 │   │   │   │   └── function preCacheFiles(filepaths = [], { label = 'selec...) # Warms specified VFS files into the offline IndexedDB cache and updates telemetry.
 │   │   │   └── taken_names.py      # A move or an archive onto a taken name is refused, never replacing what is there.
-│   │   │       └── def refuse_taken_names(ctx, operations, refused, moves) # The moves and deletes of a batch that may go on; the others are added to `refused`.
+│   │   │       └── def refuse_taken_names(ctx, operations, refused) # The moves of a batch that may go on; the others are added to `refused`.
 │   │   ├── gather/                 # RAG Context compiler and manifest synchronizer.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── blueprint.py        # Shared gather_bp InSetuExtension blueprint, VFS_INDEX_SCHEMA, and GATHER_SETTINGS_SCHEMA for insetu.core.gather.
@@ -2264,6 +2264,7 @@ insetu/
         ├── test_bulk_actions_js.py # What bulk move, archive and delete send, and what the browser says by the server's answer.
         │   ├── def test_a_bulk_move_or_archive_that_was_taken_whole_counts_every_item(done, answer) # Verifies UI feedback for successful bulk move or archive operations involving multiple items.
         │   ├── def test_a_bulk_action_sends_each_item_and_marks_what_leaves_and_arrives(done, action, arriving) # The file list shows a queued change by these marks.
+        │   ├── def test_a_move_and_a_delete_queued_offline_stay_two_requests() # The server refuses a batch that does both.
         │   ├── def test_a_bulk_move_or_archive_done_in_part_names_the_rest(done) # Checks that bulk operations report partial success and correctly identify refused items.
         │   └── def test_a_file_that_landed_on_a_refused_ones_place_does_not_count_for_it(done) # Another item's new place can be the refused item's own path.
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.

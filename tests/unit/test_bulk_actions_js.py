@@ -67,6 +67,20 @@ def test_a_bulk_action_sends_each_item_and_marks_what_leaves_and_arrives(done, a
     assert (shown["leaving"], shown["arriving"]) == ([NOTES, SRC], arriving)
 
 
+def test_a_move_and_a_delete_queued_offline_stay_two_requests():
+    """The server refuses a batch that does both. A queued request replaces an earlier one that has the same key."""
+    shown = _after({"job_id": "offline_queue"}, [(NOTES, False), (SRC, True)], """
+shown.sent = [];
+Date.now = () => 1;  // both in one moment
+const answered = window.inSetu.api.post;
+window.inSetu.api.post = (route, { operations }, { collapseKey }) => { shown.sent.push([collapseKey, operations.map(op => op.action)]); return answered(); };
+for (const id of ['vfs-archive', 'vfs-delete']) await window.ExtensionRegistry.getEntityActions('file', files[0]).find(a => a.id === id).bulkAction(files);
+""")
+    (first, moves), (second, deletes) = shown["sent"]
+    assert (moves, deletes) == (["archive"] * 2, ["delete"] * 2)
+    assert first != second
+
+
 @pytest.mark.parametrize("done", MOVES)
 def test_a_bulk_move_or_archive_done_in_part_names_the_rest(done):
     answer = {"status": "accepted", "message": PARTLY + REFUSED, "mutations": _relocated(NOTES), "refused": [{"filepath": PROTECTED, "kind": "protected"}]}
