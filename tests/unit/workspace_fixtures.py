@@ -69,16 +69,20 @@ def build_test_workspace(tmp_path, target_repos: Optional[List[Dict[str, Any]]] 
 @contextlib.contextmanager
 def own_topology_events():
     """Empties the file changes made inside it when it ends. Topology gathers changes for half a second before it starts
-    a job, so the last ones of a test would otherwise start it in the next test's workspace."""
+    a job, so the last ones of a test would otherwise start it in the next test's workspace. A run already under way is
+    waited for: it would go on while the next test sets its workspace up, and leave that test an empty configuration."""
     queued, events = engine_topology._TOPOLOGY_RAM_QUEUE, []
 
     def _put(item):
         events.append(item[-1])
         queued.put(item)
-    with patch.object(queued, "put_nowait", _put):
-        yield
-    for event in events:
-        event.clear()
+    try:
+        with patch.object(queued, "put_nowait", _put):
+            yield
+    finally:
+        with engine_topology._TOPOLOGY_RUN_LOCK:
+            for event in events:
+                event.clear()
 
 
 class FakeSSEResponse:

@@ -358,6 +358,20 @@ def test_topology_changes_left_by_a_test_start_no_job_in_the_next(agent_workspac
     assert "vfs://alpha/next.py" in resolved and "vfs://alpha/left.py" not in resolved
 
 
+def test_a_topology_run_under_way_when_a_test_ends_is_waited_for(agent_workspace, monkeypatch):
+    started, finished = threading.Event(), threading.Event()
+
+    def _slow_run(_ws, _origin, _events):
+        started.set()
+        threading.Event().wait(0.3)
+        finished.set()
+    monkeypatch.setattr(_engine_topology, "_resolve_folded_events", _slow_run)
+    with own_topology_events():
+        _engine_topology.buffer_topology_events([{"filepath": "vfs://alpha/late.py"}], workspace_id="default")
+        assert started.wait(10)
+    assert finished.is_set()
+
+
 def test_topology_worker_under_the_suite_does_not_wait(agent_workspace, monkeypatch):
     assert _settle_order(monkeypatch) == [0, "read"]
 

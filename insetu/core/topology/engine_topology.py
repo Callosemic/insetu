@@ -446,13 +446,12 @@ def clamp_uris_to_topology(
     return out
 _TOPOLOGY_RAM_QUEUE = queue.Queue()
 _TOPOLOGY_SLEW_THREAD = None
+_TOPOLOGY_RUN_LOCK = threading.Lock()  # held while a gathered batch is folded and handed to its job
 _IGNORED_CTX_VOLUMES = frozenset({"contexts", "diffs"})
 def _topology_slew_limiter_loop():
     while True:
         try:
-            # Block until at least one event arrives
-            first_item = _TOPOLOGY_RAM_QUEUE.get()
-            pending = [first_item]
+            pending = [_TOPOLOGY_RAM_QUEUE.get()]  # blocks until at least one event arrives
 
             # Micro-slew: wait 500ms to absorb I/O storms
             time.sleep(0.5)
@@ -461,15 +460,16 @@ def _topology_slew_limiter_loop():
 
             # This loop serves every writer, so it holds no origin of its own: each run of one writer's events, in
             # the order they came, is folded and resolved under that writer's origin.
-            active_ws_ids = set(get_all_workspace_ids())
-            for ws_id, origin, baggage, events in _writer_runs(pending):
-                if (ws_id or "default") not in active_ws_ids:
-                    continue
-                folded = fold_vfs_events(events)
-                if not folded:
-                    continue
-                with execution_frame(workspace_id=ws_id, origin=origin, baggage=baggage):
-                    _resolve_folded_events(ws_id, origin, folded)
+            with _TOPOLOGY_RUN_LOCK:
+                active_ws_ids = set(get_all_workspace_ids())
+                for ws_id, origin, baggage, events in _writer_runs(pending):
+                    if (ws_id or "default") not in active_ws_ids:
+                        continue
+                    folded = fold_vfs_events(events)
+                    if not folded:
+                        continue
+                    with execution_frame(workspace_id=ws_id, origin=origin, baggage=baggage):
+                        _resolve_folded_events(ws_id, origin, folded)
         except Exception as e:
             print(f"⚠️ [Topology Slew] Worker loop error: {e}")
             try:
