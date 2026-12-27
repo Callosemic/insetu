@@ -42,7 +42,7 @@ def _is_banned_bridge_target(uri: InSetuURI, norm_target: str, extra_protected_s
     base_lower = (uri.basename or "").lower()
     norm_lower = norm_target.replace("\\", "/").lower()
     parts_lower = [p.lower() for p in norm_lower.split("/") if p]
-    # Workspace extensions (.insetu/extensions/) may be written here: a machine's write waits for a person (12-22), and
+    # Workspace extensions (ctx://extensions) may be written here: a machine's write waits for a person (12-22), and
     # insetu only runs files a person approved (S8).
     if base_lower in _BANNED_CONTROL_PLANE_FILENAMES or ".git" in parts_lower or base_lower == ".env" or base_lower.startswith(".env."):
         return f"Security Guardrail: Control-plane and credential file '{uri}' cannot be modified via the Yomama Bridge."

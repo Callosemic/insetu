@@ -21,8 +21,9 @@ deleted through this flow.
 A person's own save from the Files editor (origin 'ui') is not held: it is written at once, behind the same smoke
 test and last-good copy. Saves from anywhere else, including MCP calls to the same route, are held.
 
-The prompt and routine folders (ctx://prompts, ctx://routines, INSETU_PROTECTED_VOLUMES) are protected volumes: akasa
-sends only a machine's or the upkeep's write there to this handler, so a person's writes never reach it.
+The prompt, routine and workspace extension folders (ctx://prompts, ctx://routines, ctx://extensions,
+INSETU_PROTECTED_VOLUMES) are protected volumes: akasa sends only a machine's or the upkeep's write there to this
+handler, so a person's writes never reach it.
 
 Every step is a line in the protected-change audit log (insetu/core/protected_audit.py).
 """
@@ -45,9 +46,11 @@ import insetu.core.protected_audit as _protected_audit
 import insetu.recovery_check as _recovery_check
 from insetu.core.sdk import (
     INSETU_CONTROL_STORE_NAMES,
+    UnresolvablePath,
     VFSTransaction,
     execute_binary,
     execute_confirmed_protected_write,
+    file_identity,
     get_all_workspace_ids,
     get_current_origin,
     get_tenant_control_dir,
@@ -105,8 +108,8 @@ def _package_modules() -> Tuple[Path, ...]:
 
 
 def configuration_folders(workspace_id: str) -> List[str]:
-    """The folders whose files a machine only proposes, besides the two protected volumes (ctx://prompts,
-    ctx://routines), for every workspace, not only the one writing (a machine in one workspace could write another's):
+    """The folders whose files a machine only proposes, besides the protected volumes (INSETU_PROTECTED_VOLUMES),
+    for every workspace, not only the one writing (a machine in one workspace could write another's):
     each workspace's two volume folders, its own extensions folder whole (its code is loaded, and the loader reads any
     module's prompts and routines there; the owner's call 12-22), the legacy folders a mount migrates into the volumes
     or the routine loader still reads, each package module's built-in templates whether or not they exist yet, and the
@@ -166,9 +169,19 @@ def _file_name(filepath: str) -> str:
     return PurePosixPath(str(filepath).replace("\\", "/")).name
 
 
-def recovery_kind(filepath: str) -> Optional[str]:
-    """'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None (other protected paths)."""
-    return _recovery_check.KIND_BY_FILENAME.get(_file_name(filepath))
+def recovery_kind(filepath: str, workspace_id: str = "default", is_absolute: bool = False) -> Optional[str]:
+    """'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None: another protected path, or a file of
+    that name that is really inside a .insetu/ folder (an extension may hold a cli.py), whatever volume names it. A smoke
+    test runs the file, and extension code runs only once a person approved it."""
+    kind = _recovery_check.KIND_BY_FILENAME.get(_file_name(filepath))
+    if kind:
+        try:
+            real = file_identity(filepath, workspace_id, is_absolute_artifact=is_absolute).real
+        except UnresolvablePath:
+            return kind
+        if ".insetu" in PurePosixPath(real).parts:
+            return None
+    return kind
 
 
 def smoke_test(kind: str, workspace_id: str, filepath: str, content: str, is_absolute: bool = False) -> Tuple[bool, str]:
@@ -212,7 +225,7 @@ def _guarded_write(change: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], int
     workspace_id, filepath = change["workspace_id"], change["filepath"]
     is_absolute = bool(change.get("is_absolute"))
     content = change.get("content")
-    kind = recovery_kind(filepath)
+    kind = recovery_kind(filepath, workspace_id, is_absolute)
     if kind and content is None:
         _protected_audit.audit("write_refused", change, reason="recovery files are not deleted through this flow")
         return {"status": "error", "error": f"'{filepath}' is on the recovery path and cannot be deleted here."}, 409
@@ -330,13 +343,13 @@ def count_pending() -> int:
     return len(list(folder.glob("pc_*.json"))) if folder.is_dir() else 0
 
 
-def _refused_outright(action: str, filepath: str, dest_path: Optional[str] = None) -> Optional[str]:
+def _refused_outright(action: str, filepath: str, dest_path: Optional[str], workspace_id: str, is_absolute: bool = False) -> Optional[str]:
     """Why the handler never takes this change, whatever is waiting, else None."""
     if _names_control_store(filepath, dest_path):
         return "insetu's own records (approvals, pending changes, the audit log, last-good copies) are written only by insetu itself."
     if action == "move":
         return "Protected files cannot be moved or renamed. Change them in place; the change waits for your confirmation."
-    if action == "delete" and recovery_kind(filepath):
+    if action == "delete" and recovery_kind(filepath, workspace_id, is_absolute):
         return f"'{filepath}' is on the recovery path and cannot be deleted."
     return None
 
@@ -359,7 +372,7 @@ def would_refuse(workspace_id: str, operations: List[Dict[str, Any]]) -> Dict[st
     new: List[Tuple[str, str, str]] = []
     for op in operations:
         action, filepath = op.get("action") or "save", str(op.get("filepath") or "")
-        reason = _refused_outright(action, filepath, op.get("dest_path"))
+        reason = _refused_outright(action, filepath, op.get("dest_path"), workspace_id)
         content = None if action == "delete" else str(op.get("content") or "")
         current = None if reason else _read_text(workspace_id, filepath, False)
         if not reason and content is None and current is None:
@@ -386,7 +399,8 @@ def handle_protected_write(request: Dict[str, Any]) -> Tuple[Dict[str, Any], int
     data = dict(request.get("data") or {})
     origin = request.get("origin")
     source = data.get(SOURCE_KEY)
-    refused = _refused_outright(action, filepath, request.get("dest_path"))
+    refused = _refused_outright(action, filepath, request.get("dest_path"), request.get("workspace_id") or "default",
+                                bool(data.get("is_absolute_artifact")))
     if refused:
         return _refusal(refused)
     content = None if action == "delete" else str(request.get("content") or "")

@@ -178,6 +178,8 @@ def scan_workspace_extensions(reserved_names=None, with_contents: bool = False) 
         if item.startswith((".", "__")) or not WORKSPACE_EXTENSION_NAME_PATTERN.match(item) or not (cand.is_dir() or cand.is_symlink()):
             continue
         snap = snapshot_workspace_extension(cand, with_contents=with_contents)
+        if not snap["files"] and not snap["error"]:
+            continue  # an empty folder: what is left once a patch has deleted an extension's files
         entry = describe_workspace_extension(item, snap, approvals.get(item), reserved=item in reserved_names)
         entry["dir"] = cand.as_posix()
         if with_contents and entry["status"] == "approved":
@@ -353,7 +355,10 @@ def _workspace_extensions_report():
     loaded = getattr(_current_app, "_loaded_workspace_extensions", {})
     quarantined = getattr(_current_app, "_quarantined_modules", {})
     report = []
-    for name, entry in scan_workspace_extensions().items():
+    found = scan_workspace_extensions()
+    for name in sorted(loaded.keys() - found.keys()):
+        found[name] = {"id": name, "fingerprint": None, "files": [], "status": "invalid", "reason": "Its files are gone; it runs until the next restart."}
+    for name, entry in found.items():
         entry.pop("dir", None)
         entry["loaded"] = name in loaded
         entry["running_fingerprint"] = loaded.get(name)

@@ -110,6 +110,12 @@ SYSTEM_SETTINGS_SCHEMA = [
     }
 ]
 
+
+def _workspace_extensions_folder() -> str:
+    from insetu.core.system.ext_manager import get_workspace_extensions_root as _get_workspace_extensions_root
+    return _get_workspace_extensions_root().as_posix()
+
+
 system_bp = InSetuExtension(
     'system', __name__,
     title="Core OS",
@@ -126,7 +132,10 @@ system_bp = InSetuExtension(
             # P13 Sprint 3 the volume resolved to data/system/; the first mount moves anything written there.
             'domain': 'settings',
             'legacy_dirs': ['settings', 'data/system'],
-        }
+        },
+        # The folder workspace extensions load from (.insetu/extensions/), the same one in every workspace. A machine's
+        # write there waits for a person (INSETU_PROTECTED_VOLUMES), and insetu runs only files a person approved.
+        'extensions': {'tier': 'control', 'scheme': 'ctx', 'path_key': 'extensions_dir', 'folder': _workspace_extensions_folder},
     },
 )
 __depends__ = []

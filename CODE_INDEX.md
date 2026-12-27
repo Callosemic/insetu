@@ -1114,10 +1114,10 @@ insetu/
 │   │   │   └── def reset_boot_audit() # Forgets the boot check's result, and any check still running (reset_kernel_state).
 │   │   ├── protected_changes.py    # Pending protected changes (S8): a change to a protected file waits here until a person confirms or discards it.
 │   │   │   ├── def install()       # Makes the session rule part of akasa's VFS write gate; called once at boot (app.py).
-│   │   │   ├── def configuration_folders(workspace_id) # The folders whose files a machine only proposes, besides the two protected volumes (ctx://prompts, ctx://routines), for every workspace, not...
+│   │   │   ├── def configuration_folders(workspace_id) # The folders whose files a machine only proposes, besides the protected volumes (INSETU_PROTECTED_VOLUMES), for every workspace, not...
 │   │   │   ├── def pending_dir()   # <control dir>/pending_changes/, one JSON record per pending change.
 │   │   │   ├── def last_good_dir() # <control dir>/recovery/last_good/: the most recent version of each recovery file that passed its smoke test.
-│   │   │   ├── def recovery_kind(filepath) # 'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None (other protected paths).
+│   │   │   ├── def recovery_kind(filepath, workspace_id, is_absolute) # 'cli', 'lifeboat' or 'credentials' for a protected recovery file, else None: another protected path, or a file of that name that is really i...
 │   │   │   ├── def smoke_test(kind, workspace_id, filepath, content, ...) # Checks a version of a recovery file in a subprocess, in an empty temporary directory.
 │   │   │   ├── def content_hash(content) # The hash a person confirms: SHA-256 of the UTF-8 text, or DELETE for a delete.
 │   │   │   ├── def count_pending() # Number of pending protected changes, read from disk without waiting for queued writes.
@@ -3074,6 +3074,10 @@ insetu/
         │   └── class TestWave1Ratchets(unittest.TestCase) # Enforces Wave 1 A4 fitness ratchets, including banned imports, membrane boundaries, and module size limits.
         ├── test_workspace_extension_approval.py # Tests that .insetu/extensions/ code loads and is served only while its files match a person's approval, and that only a person can approve.
         │   └── class TestWorkspaceExtensionApproval(unittest.TestCase) # Only approved, unchanged workspace extensions are imported or served; only a person approves.
+        ├── test_workspace_extensions_volume.py # Tests that ctx://extensions reaches the workspace's extensions folder, and that a machine's write there waits for a person.
+        │   ├── class TestAPersonWritesThere(_ExtensionsCase)
+        │   ├── class TestAMachineWaits(_ExtensionsCase)
+        │   └── class TestReadsAndPlaces(_ExtensionsCase)
         ├── test_workspace_mounts.py # Unit tests for InterWorkspaceVFSDriver, ws:// read-only write barriers, and cross-workspace event broadcasting.
         │   └── class TestWorkspaceMounts(unittest.TestCase) # Tests InterWorkspaceVFS security, cross-workspace write barriers, and event broadcasting.
         ├── test_workspace_swap_fsm.py # Behavioral unit tests for the synchronous workspace swap FSM and Bound-Scope StoreRegistry hydration.

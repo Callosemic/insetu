@@ -174,7 +174,7 @@ INSETU_PROTECTED_VFS_TARGETS = (
     ("", "conftest.py"), ("tests", "run_unit_tests.py"), ("", "pyproject.toml"),
     (".insetu-data/settings", "testing.md"), (".insetu-data/settings.local", "testing.md"),
 ) + tuple((".insetu", name) for name in INSETU_CONTROL_STORE_NAMES)
-INSETU_PROTECTED_VOLUMES = ("ctx://prompts", "ctx://routines")  # 12-22: a machine only proposes changes here
+INSETU_PROTECTED_VOLUMES = ("ctx://prompts", "ctx://routines", "ctx://extensions")  # 12-22: a machine only proposes changes here
 
 _REGISTERED_EXTENSION_INSTANCES: List["InSetuExtension"] = []
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -673,14 +673,14 @@ class InSetuExtension(AkasaExtension):
                 )
             seen[key] = vol_name
     def _resolve_volume_dir(self, workspace_id: str, vol_name: str, vol_spec: Dict[str, Any]) -> str:
-        """SSOT for volume placement: <control>/<tier>/<domain>[/<subdir>], where domain is the spec's 'domain' or the extension's name."""
+        """SSOT for volume placement: <control>/<tier>/<domain>[/<subdir>], where domain is the spec's 'domain' or the extension's name.
+        A spec's 'folder' (a function, with the tier 'control') names a folder that lies elsewhere instead; it isn't made here."""
+        if vol_spec.get("folder"):
+            return vol_spec["folder"]()
         tier = vol_spec.get("tier", "data")
         domain_folder = str(vol_spec.get("domain") or self.name)
-        base = (
-            _utils_core.get_domain_cache_path(workspace_id, domain_folder)
-            if tier == "cache"
-            else _utils_core.get_domain_data_path(workspace_id, domain_folder)
-        )
+        domain_path = _utils_core.get_domain_cache_path if tier == "cache" else _utils_core.get_domain_data_path
+        base = domain_path(workspace_id, domain_folder)
         subdir = str(vol_spec.get("subdir") or "").strip("/")
         if not subdir:
             return base

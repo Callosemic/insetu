@@ -11,7 +11,7 @@ each path's identity (akasa's: `==` and `contains`, never a spelling):
   the host's own upkeep ('system').
 - Protected (rule 4): a protected path is left to akasa's protected-change handler, which holds it for a person or
   refuses it. It is judged path by path: one protected path never exempts the rest of a write. akasa sends a
-  machine's write in a protected volume (ctx://prompts, ctx://routines) to the same handler, after this rule.
+  machine's write in a protected volume (INSETU_PROTECTED_VOLUMES) to the same handler, after this rule.
 - No session (rule 5): any other origin (a missing one included) writes a workspace file only inside a write session
   that a person's turn opened (`open_write_session`). A machine can't open one, so MCP and scheduled runs write no
   workspace file. The host's upkeep skips this rule. "Workspace file" means any path outside the real control folders

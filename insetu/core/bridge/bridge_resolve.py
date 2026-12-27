@@ -252,7 +252,8 @@ def resolve_genesis(r: BlockResolution) -> None:
         return
     tx, uri, target_file, norm_target = r.tx, r.group.uri, r.group.target_file, r.group.norm_target
     explicit_repo = uri.repo if uri.repo else (uri.path.partition('/')[0] if '/' in uri.path else None)
-    if explicit_repo in tx.allowed_repos:
+    # A new extension file has no repository: ctx://extensions names its one folder, so there is nothing to guess.
+    if explicit_repo in tx.allowed_repos or (uri.scheme, uri.volume) == ("ctx", "extensions"):
         r.settle(target_file, "genesis")
         genesis_overwrite_gate(tx, r.block.get("id"), target_file, r.patch_tel, target_file)
         return
