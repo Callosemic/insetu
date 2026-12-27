@@ -29,6 +29,7 @@ from insetu.core.sdk import (
     validate_session_id,
     write_scratch_files,
 )
+from insetu.core.system.security_io import collect_workspace_secrets
 from insetu.core.utils_core import get_repo_path, get_sister_repos
 from .run_ledger import (
     TESTING_SCHEMA,
@@ -665,7 +666,7 @@ def api_testing_run_text(ctx, run_id):
     if not rec:
         return {"error": "not_found"}, 404
     hydrated = _hydrate_run_dict(ctx, rec)
-    return {"text": render_run_text(hydrated, comparison=hydrated.get("comparison"))}
+    return {"text": render_run_text(hydrated, comparison=hydrated.get("comparison"), secret_values=collect_workspace_secrets(ctx))}
 
 
 @testing_bp.worker("run_task")
@@ -747,7 +748,7 @@ def _background_test_run(
             exit_code = -9
 
         xml_text, xml_truncated = _read_bounded_via_gate(xml_path, ctx.workspace_id, max_total_bytes=MAX_XML_READ_BYTES)
-        out_tail = _read_tail_via_gate(log_path, ctx.workspace_id, tail_bytes=8000)
+        out_tail = _read_tail_via_gate(log_path, ctx.workspace_id, ctx.scrub_secrets, tail_bytes=8000)
         res = classify_run_result(
             exit_code=exit_code,
             xml_text=xml_text,

@@ -167,7 +167,7 @@ def entry_snapshot(ctx, read: PromptRead, data: Dict[str, Any]) -> Tuple[Dict[st
     }
     title = ""
     if pre_s_row and str(pre_s_row.get("title") or "").startswith("New Conversation"):
-        title = synthesize_session_title(read.clean or read.raw)
+        title = synthesize_session_title(ctx.scrub_secrets(read.clean or read.raw))
     return snapshot, title
 
 

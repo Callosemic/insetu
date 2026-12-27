@@ -2066,7 +2066,7 @@ def api_topology_audit_upkeep(ctx):
                         "current_comment": r["comment"],
                         "body_hash": r["body_hash"],
                         "verified_hash": r["verified_hash"],
-                        "source_slice": (slice_info or {}).get("source", "")[:1500],
+                        "source_slice": ctx.scrub_secrets((slice_info or {}).get("source", ""))[:1500],
                     })
                     _add_target(fp)
         except Exception:

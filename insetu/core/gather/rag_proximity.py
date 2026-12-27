@@ -218,12 +218,12 @@ def ingest_scout_inspect_files(
             continue
         if is_prose_fn(u):
             clean_u = re.sub(r'^---\r?\n[\s\S]*?\r?\n---\r?\n', '', raw_u, count=1)
-            blocks.append(f"=== INSPECTED DOCUMENT: {u} ===\n{prioritize_document_sections(user_prompt, clean_u)}")
+            blocks.append(f"=== INSPECTED DOCUMENT: {u} ===\n{prioritize_document_sections(user_prompt, ctx.scrub_secrets(clean_u))}")
             inspected_docs.append(u)
         else:
             prov = get_language_provider(u)
-            sliced_u = prov.slice_interface(u, raw_u) if prov else raw_u[:6000]
-            blocks.append(f"=== INSPECTED INTERFACE: {u} ===\n{sliced_u[:12000]}")
+            sliced_u = ctx.scrub_secrets(prov.slice_interface(u, raw_u) if prov else raw_u)
+            blocks.append(f"=== INSPECTED INTERFACE: {u} ===\n{sliced_u[:12000 if prov else 6000]}")
     envelope.attached_docs_content = "\n\n".join(b for b in blocks if b)
     if inspected_docs:
         envelope.apply_working_set_delta(slice_uris=inspected_docs, source="scout_hop2")
@@ -320,7 +320,7 @@ def expand_scouted_working_set_targets(
     elif raw_scout_tasks:
         discovered_plan = _norm_plan_dict(
             raw_scout_tasks,
-            title=f"Plan: {user_prompt[:48]}",
+            title=f"Plan: {ctx.scrub_secrets(user_prompt)[:48]}",
             source_uri=plan_source_uri,
             plan_filepath=existing_plan.get("plan_filepath", "") if existing_plan else "",
             is_ephemeral=not bool(existing_plan and existing_plan.get("plan_filepath")),
@@ -709,7 +709,7 @@ def slice_code_index_for_blast_radius(
         if kept_lines:
             joined = "\n".join(kept_lines)
             if len(joined) > max_chars:
-                joined = joined[:max_chars] + "\n... [neighborhood index truncated]"
+                joined = ctx.scrub_secrets(joined)[:max_chars] + "\n... [neighborhood index truncated]"
             out_sections.append(
                 f"=== TIER 1 NEIGHBORHOOD CODE_INDEX SUBSET (Outline Lens): {idx_uri} ===\n{joined}\n"
             )

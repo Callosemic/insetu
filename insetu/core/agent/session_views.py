@@ -6,9 +6,10 @@ import uuid
 
 from insetu.core.agent import session_ledger
 from insetu.core.agent.session_json import heal_session_row_in_memory
-from insetu.core.agent.working_set import build_message_receipt
+from insetu.core.agent.working_set import build_message_receipt, scrubbed_message_receipt
 from insetu.core.gather.rag_proximity import build_context_file_metrics
 from insetu.core.llm.llm_telemetry import resolve_session_budget_state
+from insetu.core.system.security_io import collect_workspace_secrets, scrub_outbound_secrets
 from insetu.core.topology.engine_topology import discover_constitution_files
 from insetu.core.utils_core import InSetuURI
 
@@ -187,6 +188,11 @@ def compact_session_history(
     if not rows:
         return [], existing_summary, {"compacted_up_to_seq": watermark_seq, "blocks": blocks}
 
+    secret_values = collect_workspace_secrets(ctx)
+
+    def _scrub(text: str) -> str:
+        return scrub_outbound_secrets(text, secret_values)
+
     norm_msgs: List[Dict[str, Any]] = []
     for idx, r in enumerate(rows):
         if r.get("role") == "event" or (r.get("superseded_by") or ""):
@@ -198,7 +204,7 @@ def compact_session_history(
         mid = str(r.get("message_id") or f"msg_{seq_val}")
         role = str(r.get("role") or "user")
         tx_id = str(r.get("transaction_id") or "")
-        rcpt = str(r.get("receipt") or "").strip() or build_message_receipt(role, content_clean, tx_id)
+        rcpt = scrubbed_message_receipt(r, _scrub)
         norm_msgs.append({"message_id": mid, "seq": seq_val, "role": role, "content": content_clean, "receipt": rcpt, "transaction_id": tx_id})
 
     total_len = len(norm_msgs)
@@ -233,10 +239,10 @@ def compact_session_history(
         blocks.append({"summary_id": sum_id, "seq_range": [seq_start, seq_end], "message_ids": msg_ids, "mode": compaction_mode, "summary_text": block_summary_text})
         watermark_seq = seq_end
 
-    updated_summary = "\n".join(
+    updated_summary = _scrub("\n".join(
         f"[Turns {b.get('seq_range', [0, 0])[0]}..{b.get('seq_range', [0, 0])[1]} · {', '.join((b.get('message_ids') or [])[:4])}]: {b.get('summary_text', '')}"
         for b in blocks if b.get("summary_text")
-    ).strip()[-6000:] or existing_summary
+    ).strip())[-6000:] or existing_summary
     warm_receipts = [f"[Turn #{m['seq']} · {m['message_id']} ({m['role']})]: {m['receipt']}" for m in warm_slice]
     compacted_history: List[Dict[str, str]] = []
     prefix_parts = []

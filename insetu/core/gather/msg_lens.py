@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Tuple
 
+from insetu.core.agent.working_set import scrubbed_message_receipt
 from insetu.core.llm.llm_telemetry import select_session_llm_calls, select_turn_llm_calls
 from insetu.core.sdk import InSetuURI
 
@@ -63,10 +64,14 @@ def project_session_msg_lens(
     from insetu.core.agent import session_ledger as _session_ledger
     msg_rows = _session_ledger.list_live_session_messages(ctx, session_id, include_events=False)
     secrets_list = collect_secrets_fn(ctx)
+
+    def _receipt(message: Dict[str, Any]) -> str:
+        return scrubbed_message_receipt(message, lambda text: scrub_fn(text, secrets_list))
+
     if clean_lens == "outline":
         lines = [f"=== SESSION OUTLINE: {s_row.get('title') or session_id} ({len(msg_rows)} message(s)) ==="]
         for m in msg_rows:
-            lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} ({m.get('role')})]: {m.get('receipt') or (m.get('content') or '')[:120]}")
+            lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} ({m.get('role')})]: {_receipt(m)}")
         return build_proj_fn(f"msg://{session_id}", "outline", "outline", scrub_fn("\n".join(lines), secrets_list))
     lines = [
         "============================================================",
@@ -115,7 +120,7 @@ def project_session_msg_lens(
         )
         pill = snap.get("command_pill") or (f"/{snap['mode']}" if snap.get("mode") else "")
         lines.append(f"\n[Turn #{m.get('seq')} · {m['message_id']} · {str(m.get('role') or '').upper()}{(' ' + pill) if pill else ''}]")
-        lines.append(f"  Receipt: {m.get('receipt') or (m.get('content') or '')[:200]}")
+        lines.append(f"  Receipt: {_receipt(m)}")
         ws_snap = snap.get("working_set") or []
         if ws_snap:
             pinned_cnt = sum(1 for w in ws_snap if isinstance(w, dict) and w.get("tier") == "pinned")
@@ -131,7 +136,7 @@ def project_session_msg_lens(
     if rewound:
         lines.append(f"\n=== REWOUND TURNS ({len(rewound)} message(s), superseded; full dossiers at msg://<message_id>#telemetry) ===")
         for m in rewound:
-            lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} · {str(m.get('role') or '').upper()} · superseded by {m['superseded_by']}]: {m.get('receipt') or (m.get('content') or '')[:160]}")
+            lines.append(f"  - [Turn #{m.get('seq')} · {m['message_id']} · {str(m.get('role') or '').upper()} · superseded by {m['superseded_by']}]: {_receipt(m)}")
 
     if isinstance(cp_obj, dict) and cp_obj.get("status"):
         lines.append(f"\n=== ACTIVE PAUSED CHECKPOINT ({cp_obj.get('status')}) ===")

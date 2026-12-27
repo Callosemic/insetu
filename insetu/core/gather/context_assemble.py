@@ -20,6 +20,7 @@ from insetu.core.languages import get_language_provider
 from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent.expressions import vault_if_oversized
 from insetu.core.agent.routine_grammar import is_prose_document_uri
+from insetu.core.agent.working_set import scrubbed_message_receipt
 from .msg_lens import parse_message_uri, project_session_msg_lens as _project_session_msg_lens, project_turn_dossier as _project_turn_dossier
 from .rag_proximity import (
     DECAY_LAMBDA, assemble_blast_radius, clamp_rag_files_to_topology, describe_unresolved_rag_path,
@@ -62,6 +63,11 @@ def _project_code_index_filename_tree(ctx, canon_uri: str) -> str:
     return f"=== {canon_uri} (FILENAME-ONLY OUTLINE TREE) ===\n" + "\n".join(file_lines) + "\n"
 
 
+def _text_to_shorten(ctx, uri: str, text: str) -> str:
+    """Source code is sliced at whole lines and has to parse first; any other text may be cut anywhere, so it is scrubbed while whole."""
+    return ctx.scrub_secrets(text) if get_language_provider(uri) is None or is_prose_document_uri(uri) else text
+
+
 def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[str, Any]:
     """Projects any URI-addressed context artifact (`vfs://`, `ctx://`, `msg://`, `mddb://`) through `full`, `diff`, `slice`, `outline`, or `genesis`."""
     clean_uri = str(uri or "").strip()
@@ -93,10 +99,9 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
                     collect_workspace_secrets(ctx),
                 )
             elif clean_lens == "slice":
-                text_out = scrub_outbound_secrets(
-                    f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')}){sup_tag}]: {rk.get('receipt') or (rk.get('content') or '')[:180]}",
-                    collect_workspace_secrets(ctx),
-                )
+                secret_values = collect_workspace_secrets(ctx)
+                receipt = scrubbed_message_receipt(rk, lambda text: scrub_outbound_secrets(text, secret_values))
+                text_out = f"[Turn #{rk.get('seq')} · {rk['message_id']} ({rk.get('role')}){sup_tag}]: {receipt}"
             elif clean_lens == "diff" and rk.get("transaction_id"):
                 diff_res = ctx.call("bridge.turn_diff", transaction_ids=[t for t in str(rk["transaction_id"]).split(",") if t], wait=True)
                 raw_diff = diff_res.get("diff_text", "") if isinstance(diff_res, dict) else str(diff_res or "")
@@ -141,7 +146,7 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
             for sib in clamp_uris_to_topology(ctx.workspace_id, [parent_dir], expand_dirs=True)[:3]:
                 sib_txt = ctx.vfs.read(sib)
                 if sib_txt:
-                    prov = get_language_provider(sib)
+                    prov, sib_txt = get_language_provider(sib), _text_to_shorten(ctx, sib, sib_txt)
                     sib_notes.append(f"--- Sibling Interface ({sib}) ---\n{prov.slice_interface(sib, sib_txt) if prov else sib_txt[:600]}")
         genesis_body = (
             f"[NEW FILE TO CREATE — GENESIS TARGET: {canon_uri}]\n"
@@ -156,13 +161,14 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
 
     if clean_lens == "slice":
         prov, req_syms, truncated = get_language_provider(canon_uri), params.get("requested_symbols"), False
+        text = _text_to_shorten(ctx, canon_uri, raw_text)
         if prov:
             try:
-                sliced = prov.slice_interface(canon_uri, raw_text, requested_symbols=req_syms) if req_syms else prov.slice_interface(canon_uri, raw_text)
+                sliced = prov.slice_interface(canon_uri, text, requested_symbols=req_syms) if req_syms else prov.slice_interface(canon_uri, text)
             except TypeError:
-                sliced = prov.slice_interface(canon_uri, raw_text)
+                sliced = prov.slice_interface(canon_uri, text)
         else:
-            sliced, truncated = raw_text[:2000], len(raw_text) > 2000
+            sliced, truncated = text[:2000], len(raw_text) > 2000
         return _build_projection_dict(canon_uri, "slice", "slice", sliced, truncated=truncated, source_sha256=raw_src_sha)
 
     if clean_lens == "diff" and params.get("base_text") is not None:

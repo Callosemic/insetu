@@ -377,12 +377,7 @@ class ClientErrorPayload(TypedDict, total=False):
 def api_dev_client_error(ctx):
     """Records a client-side JavaScript error into the system_errors ledger for mobile debugging."""
     data = ctx.payload or {}
-    source = str(data.get("source") or "Browser:JS").strip()[:120]
-    error_type = str(data.get("error_type") or "JSError").strip()[:120]
-    message = str(data.get("message") or "").strip()[:4000]
-    tb = str(data.get("traceback") or "").strip()[:8000]
-    payload_str = str(data.get("payload") or "").strip()[:4000]
-    if not message:
+    if not str(data.get("message") or "").strip():
         return {"status": "skipped"}, 200
     recent = ctx.db.execute(
         "SELECT COUNT(*) FROM system_errors WHERE source LIKE 'Browser:%' AND timestamp >= ?",
@@ -390,7 +385,9 @@ def api_dev_client_error(ctx):
     ).fetchone()[0]
     if recent >= CLIENT_ERRORS_PER_MINUTE:
         return {"status": "throttled"}, 200
-    log_system_error(ctx, source=source, error_type=error_type, message=message, traceback=tb, payload=payload_str)
+    limits = {"source": 120, "error_type": 120, "message": 4000, "traceback": 8000, "payload": 4000}
+    given = {"source": "Browser:JS", "error_type": "JSError", **{field: text for field, text in data.items() if text}}
+    log_system_error(ctx, **{field: ctx.scrub_secrets(given.get(field)).strip()[:limit] for field, limit in limits.items()})
     return {"status": "success"}
 
 

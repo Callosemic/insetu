@@ -252,7 +252,7 @@ def _execute_declarative_routine_body(
     attached_docs_snippets = []
     for doc_fp in envelope.all_context_files:
         if is_prose_document_uri(doc_fp):
-            doc_txt = ctx.vfs.read(doc_fp)
+            doc_txt = ctx.scrub_secrets(ctx.vfs.read(doc_fp))
             if doc_txt:
                 focused_doc_txt = _prioritize_document_sections(user_prompt, doc_txt)
                 attached_docs_snippets.append(f"=== ATTACHED DOCUMENT: {doc_fp} ===\n{focused_doc_txt[:24000]}")

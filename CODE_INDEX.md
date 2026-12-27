@@ -540,6 +540,7 @@ insetu/
 │   │   │       ├── def resolve_active_run_pins(base_ws, final_plan) # Returns run pins active for `final_plan`; releases all old run pins when the run ends or its plan source changes (including to or from '').
 │   │   │       ├── def reconcile_working_set_ttl(existing_ws) # Single Source of Truth for Session Working-Set Lifecycle (5-turn TTL decay and eviction).
 │   │   │       ├── def build_message_receipt(role, content, transaction_id, committed_files) # Synthesizes a deterministic 1-line micro-receipt for a canonical chat_messages row.
+│   │   │       ├── def scrubbed_message_receipt(message, scrub) # A chat_messages row's receipt for text that leaves the workspace: its excerpt is taken from the scrubbed message, not from the stored receip...
 │   │   │       └── def capture_turn_context_hashes(ctx, uris, limit) # Records the content hash of each file a turn worked with, as it stood when the turn ended.
 │   │   ├── attestations.py         # The attestation store (S8): one place for every grant a person makes that stays in force.
 │   │   │   ├── class AttestationRefused(PermissionError) # Raised when code running for a model, an MCP client or a routine tries to record an approval.
@@ -1406,7 +1407,7 @@ insetu/
 │   │   │   │   └── def sweep_old_unpinned_runs(ctx, repo, keep) # Keeps the newest finished unpinned runs per repo and command and deletes ctx://test_runs/ copies before dropping rows.
 │   │   │   ├── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
 │   │   │   │   ├── def read_bounded_via_gate(path, workspace_id, max_total_bytes) # Reads a file in chunks via read_file_range, returning content and a truncation status if over the limit.
-│   │   │   │   ├── def read_tail_via_gate(path, workspace_id, tail_bytes) # Reads the final bytes of a file via read_file_range.
+│   │   │   │   ├── def read_tail_via_gate(path, workspace_id, scrub, tail_bytes) # Reads the whole lines in the trailing tail_bytes of a log file, through read_file_range, and scrubs them.
 │   │   │   │   ├── def register_attested_test_scripts(workspace_id) # Re-registers approved test command entry scripts as protected VFS targets on boot.
 │   │   │   │   ├── def extract_patch_repos(patch_text, sister_repos) # D2: Extracts target repositories from patch FILE headers, refusing ctx://-only or non-sister repos.
 │   │   │   │   ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations, marking which tier each came from.
@@ -1419,7 +1420,7 @@ insetu/
 │   │   │   │   ├── def classify_run_result() # Classifies a test run outcome into TestDiagnosticSchema (single XML parse).
 │   │   │   │   ├── def compare_runs(baseline_result, current_result) # Compares current run against baseline (newly_failing, fixed, still_failing, added, removed).
 │   │   │   │   ├── def mark_expected_failures(current_result, expected_failures) # Marks expected failures as failed_as_expected, passed_unexpectedly, or failed_unexpectedly.
-│   │   │   │   ├── def render_run_text(run_record, comparison) # Renders a copy-ready text summary for a model: every failure, each message trimmed to its first lines.
+│   │   │   │   ├── def render_run_text(run_record, comparison, secret_values) # Renders a copy-ready text summary for a model: every failure, each message scrubbed and trimmed to its first lines.
 │   │   │   │   └── def apply_patch_to_scratch(ctx, patch_text, repos, scratch_root) # Evaluates patch via bridge dry-run (no healing, no live writes) and materializes into a job-owned scratch copy that outlives the longest run.
 │   │   │   ├── testing.js          # Tests tab component (<insetu-core-testing>) and declarative 'testing' ExtensionRegistry registration.
 │   │   │   │   └── class InSetuCoreTesting # Tests tab view with repo/pinned/partial filters, a profile picker, approval prompt, and the selected run's comparison and log opened in place of its card.
@@ -2675,6 +2676,28 @@ insetu/
         │   ├── def test_run_pin_target_upgrades_scout_source_and_stays_full_over_ceiling(agent_workspace) # I-4: A run pin that is also the active step's target upgrades scout_hop1/auto to run_pin (preserving user_pinned/constitution) and stays ful...
         │   ├── def test_engine_agent_hydrates_and_rewinds_ctx_and_vfs_run_pins_guard(agent_workspace) # Guard (Row 8): engine_agent.py preserves both ctx:// and vfs:// run pins in rewind snapshots and when hydrating run_pinned_files into routine_inputs.
         │   └── def test_expand_scouted_records_run_pins_on_targetless_and_completed_plans(agent_workspace, case) # Third Review Item 1: expand_scouted_working_set_targets records run_pinned_files even when the active step has no targets/reads or all tasks...
+        ├── test_scrub_before_cut.py # Tests that shortened text is scrubbed while it is whole, for messages, files, prompts, test runs and browser errors.
+        │   ├── def piece_in(text)  # The longest piece of SECRET that stands in `text`, from four characters up.
+        │   ├── def straddling(limit, before) # One line in which the first `limit` characters end halfway through SECRET.
+        │   ├── def workspace(tmp_path) # One repo ('alpha') and SECRET in the workspace's vault, as a person.
+        │   ├── def test_message_previews_hold_no_piece_of_a_secret(workspace, stored) # The session's outline and overview (rewound turns included) and a message's slice, for a message with its receipt and an older one without.
+        │   ├── def test_receipt_of_a_message(message, receipt) # Whatever a stored receipt holds beside the message's first line stays, scrubbed; one that isn't the message's own is only scrubbed.
+        │   ├── def test_history_sent_to_a_model_holds_no_piece_of_a_secret(workspace) # Older turns go along as receipts: the last eight as they are, those before in a summary, which a model may write.
+        │   ├── def test_a_stored_summary_is_scrubbed_before_its_start_is_cut_off(workspace) # Only the summary's last 6000 characters go along.
+        │   ├── def test_titles_made_from_a_prompt_hold_no_piece_of_a_secret(workspace) # A new conversation's title and a scouted plan's title are the prompt's first characters.
+        │   ├── def test_file_excerpts_hold_no_piece_of_a_secret(workspace) # A file no language provider knows is cut by length: at 2000 characters as a slice, at 600 beside a new file, at 6000 for a scout.
+        │   ├── def test_long_interface_for_a_scout_holds_no_piece_of_a_secret(workspace) # A sliced interface is cut at 12000 characters.
+        │   ├── def test_document_without_headings_holds_no_piece_of_a_secret(workspace) # A scout gets the first 24000 characters of a long document that has no outline.
+        │   ├── def test_outline_of_one_long_line_holds_no_piece_of_a_secret(workspace) # A Markdown outline is cut at 48000 characters, inside a line when that is its first.
+        │   ├── def test_code_index_excerpt_holds_no_piece_of_a_secret(workspace) # The part of CODE_INDEX.md around a file is cut at a number of characters.
+        │   ├── def test_search_snippets_hold_no_piece_of_a_secret(workspace) # A snippet runs from 30 characters before the first hit to 70 after it.
+        │   ├── def test_symbol_source_in_the_upkeep_audit_holds_no_piece_of_a_secret(workspace) # The source of a symbol with an outdated comment is cut at 1500 characters.
+        │   ├── def test_attached_documents_and_shard_names_hold_no_piece_of_a_secret(workspace, seed_api_llm_profile) # An attached document is cut at 24000 characters for the prompt, a shard's item at 48 for the trace.
+        │   ├── def test_trimmed_failure_message_holds_no_piece_of_a_secret(workspace) # The summary of a run that goes to a model keeps 2000 characters of a message.
+        │   ├── def test_run_read_from_its_log_holds_no_piece_of_a_secret(workspace) # Without a JUnit file, a failure's name is a log line's first 80 characters and its traceback the first 1000 of the end.
+        │   ├── def test_log_tail_starts_at_a_whole_line(workspace) # The end of a log begins after the first line break, so its first line isn't the rest of a secret, and is scrubbed.
+        │   ├── def test_log_tail_of_one_line_holds_no_piece_of_a_secret(workspace, letter, last) # One line that fills the end of a log loses its beginning; the secret stands around each place where that cuts.
+        │   └── def test_browser_errors_are_stored_without_a_piece_of_a_secret(workspace) # Each field has its own limit; a report with only a message gets the usual source and type.
         ├── test_sdk_improvements.py # Unit tests for ctx.create_entity_file, declarative volume migrations, and worker contract fitness rules.
         │   └── class TestSdkImprovements(unittest.TestCase) # Tests core SDK utilities including VFS operations, capability dispatch, and agent execution logic.
         ├── test_session_attribution.py # Unit, fitness, and JS behavioral tests for Sprint A2.11 session attribution and LLM gateway origin enforcement.

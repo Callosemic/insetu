@@ -250,7 +250,7 @@ def execute_llm_dag_node(
             elapsed_ms=int((time.time() - node_t0) * 1000),
             summary=f"Fan-out ({len(items_to_map)} shards)",
             children=[
-                {"id": f"{nid}[{idx_m}]", "type": "llm", "tier": tier, "status": "completed", "summary": f"Shard {idx_m + 1}: {str(it_m)[:48]}"}
+                {"id": f"{nid}[{idx_m}]", "type": "llm", "tier": tier, "status": "completed", "summary": f"Shard {idx_m + 1}: {_scrub_outbound_secrets(str(it_m), secret_values)[:48]}"}
                 for idx_m, it_m in enumerate(items_to_map[:12])
             ],
         )

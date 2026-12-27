@@ -31,6 +31,7 @@ from insetu.core.utils_core import (
     BucketAddress,
     InSetuURI,
 )
+from insetu.core.system.security_io import collect_workspace_secrets, scrub_outbound_secrets
 from insetu.core.topology.engine_topology import is_conflict_artifact_path, resolve_file_bucket
 from .blueprint import GATHER_SETTINGS_SCHEMA, VFS_INDEX_SCHEMA, gather_bp
 from . import text_search  # registers gather.text_search route on gather_bp
@@ -276,6 +277,7 @@ def hook_vfs_search(workspace_id=None, query=None, **kwargs):
         if filepath.lower().endswith('.md'):
             md_files.add(filepath)
     results = []
+    secret_values = collect_workspace_secrets(ctx)
     for filepath in md_files:
         try:
             content = ctx.vfs.read(filepath)
@@ -291,12 +293,14 @@ def hook_vfs_search(workspace_id=None, query=None, **kwargs):
                 if term in content_lower: score += 1
 
             if score > 0:
-                first_term = next((t for t in terms if t in content_lower), None)
+                scrubbed = scrub_outbound_secrets(content, secret_values)
+                scrubbed_lower = scrubbed.lower()
+                first_term = next((t for t in terms if t in scrubbed_lower), None)
                 if first_term:
-                    idx = content_lower.find(first_term)
+                    idx = scrubbed_lower.find(first_term)
                     start = max(0, idx - 30)
-                    end = min(len(content), idx + 70)
-                    snippet = content[start:end].replace('\n', ' ').strip()
+                    end = min(len(scrubbed), idx + 70)
+                    snippet = scrubbed[start:end].replace('\n', ' ').strip()
                 results.append({"path": filepath, "score": score, "snippet": snippet})
         except Exception:
             pass

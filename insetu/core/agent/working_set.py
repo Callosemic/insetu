@@ -1,6 +1,6 @@
 """Pure working-set TTL lifecycle, message micro-receipt synthesis, and point-in-time context hash capture."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from insetu.core.agent.schemas.plan import normalize_plan_uris
 from insetu.core.agent.step_state import first_open_plan_task
@@ -194,6 +194,10 @@ def reconcile_working_set_ttl(
     ]
 
 
+def _receipt_excerpt(content: str) -> str:
+    return next((ln.strip() for ln in (content or "").splitlines() if ln.strip()), "")[:180]
+
+
 def build_message_receipt(
     role: str,
     content: str,
@@ -201,10 +205,24 @@ def build_message_receipt(
     committed_files: Optional[List[str]] = None,
 ) -> str:
     """Synthesizes a deterministic 1-line micro-receipt for a canonical chat_messages row."""
-    first_line = next((ln.strip() for ln in (content or "").splitlines() if ln.strip()), "")[:180]
+    first_line = _receipt_excerpt(content)
     tx_part = f" [tx: {transaction_id}]" if transaction_id else ""
     files_part = f" [files: {', '.join(InSetuURI(f).basename for f in committed_files[:4])}]" if committed_files else ""
     return f"{first_line}{tx_part}{files_part}".strip()
+
+
+def scrubbed_message_receipt(message: Dict[str, Any], scrub: Callable[[str], str]) -> str:
+    """
+    A chat_messages row's receipt for text that leaves the workspace: its excerpt is taken from the scrubbed message,
+    not from the stored receipt, because only a whole secret is recognized.
+    """
+    content, stored = str(message.get("content") or ""), str(message.get("receipt") or "").strip()
+    if not stored:
+        return build_message_receipt(str(message.get("role") or ""), scrub(content), message.get("transaction_id"))
+    excerpt = _receipt_excerpt(content).rstrip()
+    if not stored.startswith(excerpt):
+        return scrub(stored)
+    return f"{_receipt_excerpt(scrub(content)).rstrip()}{scrub(stored[len(excerpt):])}".strip()
 
 
 def capture_turn_context_hashes(ctx, uris: List[str], limit: int = 64) -> Dict[str, Optional[str]]:

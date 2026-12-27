@@ -1,7 +1,7 @@
 """Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison."""
 import shlex
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from insetu.core.agent.schemas import strip_query_context_directives
 from insetu.core.agent.schemas.diagnostics import TestDiagnosticSchema, parse_junit_xml, parse_test_tail_output
@@ -17,6 +17,7 @@ from insetu.core.sdk import (
     register_protected_vfs_targets,
     write_scratch_files,
 )
+from insetu.core.system.security_io import scrub_outbound_secrets
 from insetu.core.utils_core import InSetuURI, get_repo_path, get_sister_repos, get_workspace_physics, parse_frontmatter
 
 SCRATCH_EXCLUDE_NAMES = (
@@ -57,15 +58,27 @@ def read_bounded_via_gate(path: str, workspace_id: str, max_total_bytes: int = M
     return "".join(parts), False
 
 
-def read_tail_via_gate(path: str, workspace_id: str, tail_bytes: int = 8000) -> str:
-    """Reads the trailing tail_bytes of a log file through read_file_range."""
+_LONGER_THAN_A_SECRET = 4096  # bytes
+
+
+def read_tail_via_gate(path: str, workspace_id: str, scrub: Callable[[str], str], tail_bytes: int = 8000) -> str:
+    """
+    Reads the whole lines in the trailing tail_bytes of a log file, through read_file_range, and scrubs them. When one
+    line fills them, its beginning is left out after that: more of it than a secret is long, since it may open with the
+    end of one.
+    """
     try:
         _, _, total = read_file_range(path, workspace_id=workspace_id, offset=0, max_bytes=1)
         if total <= 0:
             return ""
         start = max(0, total - tail_bytes)
-        txt, _, _ = read_file_range(path, workspace_id=workspace_id, offset=start, max_bytes=tail_bytes + 64)
-        return txt
+        if start == 0:
+            return scrub(read_file_range(path, workspace_id=workspace_id, offset=0, max_bytes=tail_bytes + 64)[0])
+        txt, _, _ = read_file_range(path, workspace_id=workspace_id, offset=start - 1, max_bytes=tail_bytes + 65)
+        whole_lines = txt.partition("\n")[2]
+        if whole_lines.strip():
+            return scrub(whole_lines)
+        return scrub(txt).encode("utf-8")[_LONGER_THAN_A_SECRET:].decode("utf-8", errors="ignore")
     except (PermissionError, FileNotFoundError):
         return ""
 
@@ -390,8 +403,8 @@ def _trim_failure_message(message: str, max_lines: int = 12, max_chars: int = 20
     return message
 
 
-def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, Any]] = None) -> str:
-    """Renders a copy-ready text summary for a model: every failure, each message trimmed to its first lines."""
+def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, Any]] = None, secret_values: Optional[List[str]] = None) -> str:
+    """Renders a copy-ready text summary for a model: every failure, each message scrubbed and trimmed to its first lines."""
     res = run_record.get("result") or {}
     failures = list(res.get("failures") or [])
     lines = [
@@ -404,7 +417,7 @@ def render_run_text(run_record: Dict[str, Any], comparison: Optional[Dict[str, A
             f"{len(comparison.get('fixed', []))} fixed, {len(comparison.get('still_failing', []))} still failing"
         )
     for item in failures:
-        lines.append(f"- {item.get('test_id', 'test')}: {_trim_failure_message(str(item.get('message') or ''))}")
+        lines.append(f"- {item.get('test_id', 'test')}: {_trim_failure_message(scrub_outbound_secrets(str(item.get('message') or ''), secret_values))}")
     if run_record.get("log_path"):
         lines.append(f"Log: {run_record['log_path']}")
     return "\n".join(lines)
