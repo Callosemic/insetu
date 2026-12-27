@@ -1,3 +1,5 @@
+import { NEW_FILE } from '/static/extensions/system/insetu_sdk.js';
+
 /**
  * When the offline outbox is sent (audit S2).
  *
@@ -39,19 +41,21 @@ const SENT_AGAIN = new Set([401, 408, 429]);
 /** The status of a delete that was not sent ("failed dependency"): it is with the failed ones, to retry or discard. */
 export const NOT_SENT = 424;
 
-/** 'move' or 'delete' for a queued request that does that to files, else null. A bulk request does one of them, never both. */
+/** 'move', 'new' (a new file) or 'delete' for a request that does that to files, else null. A bulk request does one, never two. */
 function fileEffect(path, body) {
-    const route = /\/fs\/(move|archive|delete|bulk)$/.exec(path)?.[1];
+    const route = /\/fs\/(move|archive|delete|bulk|save)$/.exec(path)?.[1];
+    if (route === 'save') return JSON.parse(body).base_hash === NEW_FILE ? 'new' : null;
     if (route === 'bulk') return JSON.parse(body).operations?.some(op => op.action === 'delete') ? 'delete' : 'move';
     return route ? (route === 'delete' ? 'delete' : 'move') : null;
 }
 
 /** Wraps the drain's sender. A move that the server refuses, or does in part, leaves a file in its old place, and a delete
- * queued behind it in that workspace could be of that file, say with the folder it was to leave. So those deletes are not
- * sent: each goes to the failed ones, for the person. The times they were queued at are kept in localStorage, because the
- * drain may stop before it reaches them. One that the person retries, or queues later, has a new time, so it goes out.
- * `onKept(count, reason)` tells the person. */
-export function keepDeletesBehindRefusedMoves(send, { getQueued, onKept }) {
+ * queued behind it in that workspace could be of that file, say with the folder it was to leave. A new file is refused where
+ * another has the name, and a delete behind it could be of that other one. So those deletes are not sent: each goes to the
+ * failed ones, for the person. The times they were queued at are kept in localStorage, because the drain may stop before it
+ * reaches them. One that the person retries, or queues later, has a new time, so it goes out. `onRefused(deletes, reason,
+ * newFile)` tells the person: how many deletes were kept, and of a new file (its path) always, because they saw it saved. */
+export function keepDeletesBehindRefusedMoves(send, { getQueued, onRefused }) {
     return async (path, options, scopeId) => {
         const effect = fileEffect(path, options.body);
         const key = `insetu_kept_deletes_${scopeId}`;
@@ -61,18 +65,34 @@ export function keepDeletesBehindRefusedMoves(send, { getQueued, onKept }) {
             if (!row || kept.includes(row.timestamp)) return new Response('{}', { status: NOT_SENT });
         }
         const res = await send(path, options, scopeId);
-        if (effect !== 'move') return res;
+        if (effect !== 'move' && effect !== 'new') return res;
         const answer = await res.clone().json().catch(() => null);
         const refused = res.status >= 400 && res.status < 500 && !SENT_AGAIN.has(res.status);
         if (refused || answer?.refused?.length) {
             const queued = await getQueued(scopeId);
-            // The move itself is still in there. An error stops the drain, and the move is sent again later.
+            // The refused request itself is still in there. An error stops the drain, and it is sent again later.
             if (!queued.length) throw new Error("The queue can't be read.");
             const deletes = queued.filter(r => fileEffect(r.path, r.bodyString) === 'delete').map(r => r.timestamp);
             localStorage.setItem(key, JSON.stringify(deletes));
-            if (deletes.length) onKept(deletes.length, answer?.error || answer?.message || `HTTP ${res.status}`);
+            const newFile = effect === 'new' ? JSON.parse(options.body).filepath : null;
+            if (deletes.length || newFile) onRefused(deletes.length, answer?.error || answer?.message || `HTTP ${res.status}`, newFile);
         }
         return res;
+    };
+}
+
+/** Wraps the sending of a request at once. With the app online, a move or a new file can still wait in the queue: the server
+ * failed on it, or the queue hasn't gone out yet. A delete sent past it could take a file, as above, so it is queued behind it
+ * with `enqueue`. Cut off from the server, every request is queued anyway. */
+export function holdDeletesBehindWaitingMoves(send, { isCutOff, getQueued, enqueue }) {
+    return async (path, method, body, options, scopeId) => {
+        const held = !isCutOff() && fileEffect(path, body) === 'delete'
+            && (await getQueued(scopeId)).some(r => ['move', 'new'].includes(fileEffect(r.path, r.bodyString)));
+        if (!held) return send(path, method, body, options, scopeId);
+        const res = await enqueue(path, method, body, options, scopeId);
+        if (!res.ok) return res;
+        const message = 'Not deleted yet: a move or a new file is still waiting to be sent, and the delete goes out after it.';
+        return new Response(JSON.stringify({ ...await res.json(), message, delete_waits: true }), { status: res.status });
     };
 }
 

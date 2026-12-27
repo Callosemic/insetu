@@ -1,4 +1,4 @@
-"""A move or an archive only adds: a name that is already taken is refused, and both files stay as they were."""
+"""A move, an archive or a new file only adds: a name that is already taken is refused, and what is there stays as it was."""
 import tempfile
 import threading
 import time
@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from akasa import vfs, vfs_guard, vfs_identity
+from akasa.vfs_view import evict_vfs_cache
 
 from insetu.core import protected_changes
 from insetu.core.fs import taken_names
@@ -23,6 +24,11 @@ PICTURE = b"\x89PNG\xff\x00"  # not text, so the VFS can't show it before it is 
 
 def move(src, dest):
     return {"action": "move", "filepath": src, "dest_path": dest}
+
+
+def new_file(uri, content="new"):
+    """The save of a file that wasn't there when the person wrote it."""
+    return {"filepath": uri, "content": content, "base_hash": "absent"}
 
 
 class TestATakenNameIsRefused(RefusedWriteCase):
@@ -167,8 +173,7 @@ class TestATakenNameIsRefused(RefusedWriteCase):
         self.assertEqual(resp.status_code, 403, resp.get_json())
         self.assertEqual(self._found(), {"three/same.md": PICTURE.decode("latin-1"), "two/same.md": "second"})
 
-    def test_a_name_a_save_takes_while_the_move_waits_is_refused(self):
-        self._write(two="second")
+    def test_a_name_a_save_takes_while_the_move_or_new_file_waits_is_refused(self):
         wait, commit = ExtensionContext.sync_vfs_barrier, vfs._commit_save
 
         def wait_then_save(ctx):
@@ -176,9 +181,13 @@ class TestATakenNameIsRefused(RefusedWriteCase):
             VFSTransaction("default").save(TAKEN, "saved")
         with patch.object(vfs, "_commit_save", lambda *args, **more: (time.sleep(0.3), commit(*args, **more))[1]), \
                 patch.object(ExtensionContext, "sync_vfs_barrier", wait_then_save):
-            resp = self._send("move", {"filepath": TWO, "dest_path": TAKEN})
-        self.assertEqual(resp.status_code, 403, resp.get_json())
-        self.assertEqual(self._found(), {"three/same.md": "saved", "two/same.md": "second"})
+            for route, payload in (("move", {"filepath": TWO, "dest_path": TAKEN}), ("save", new_file(TAKEN))):
+                with self.subTest(route):
+                    self._path(TAKEN).unlink(missing_ok=True)
+                    self._write(two="second")
+                    resp = self._send(route, payload)
+                    self.assertEqual(resp.status_code, 403, resp.get_json())
+                    self.assertEqual(self._found(), {"three/same.md": "saved", "two/same.md": "second"})
 
     def test_a_name_a_queued_delete_is_about_to_free_can_be_used(self):
         self._write(one="kept", two="second", three="old")
@@ -242,6 +251,88 @@ class TestATakenNameIsRefused(RefusedWriteCase):
                     self._assert_nothing_changed()
         body = self._send("move", {"filepath": PROTECTED, "dest_path": TAKEN}).get_json()
         self.assertIn("Protected files cannot be moved", body["error"], "a protected file that would be moved")
+
+    def test_a_new_file_never_replaces_what_is_there(self):
+        for name, there in (("a text", "old"), ("a picture", PICTURE), ("an empty file", "")):
+            with self.subTest(name):
+                self._write(three=there)
+                before = self._found()
+                self._assert_refused(self._send("save", new_file(TAKEN)), f"'{TAKEN}' was not saved: it already exists")
+                self.assertEqual(self._found(), before)
+        self._assert_refused(self._send("save", new_file("vfs://alpha/three")), "is a folder", status=400)
+
+    def test_a_new_file_sent_again_is_not_refused_for_itself(self):
+        """The offline queue sends it again when the answer was lost, with what was typed since. `base_content` is its first text."""
+        first = "one\r\ntwo\rtwo and a half"
+        for name, again in (("as it was", first), ("with more typed", first + "\r\nthree")):
+            with self.subTest(name):
+                self._send("save", {**new_file(TAKEN, first), "base_content": first})
+                evict_vfs_cache(str(self._path(TAKEN)))  # as after a restart: the file is read with other line ends
+                for _ in range(2):
+                    resp = self._send("save", {**new_file(TAKEN, again), "base_content": first})
+                    self.assertEqual((resp.status_code, self._found()), (200, {"three/same.md": again}))
+                self._path(TAKEN).unlink()
+
+    def test_a_save_that_means_to_replace_still_does(self):
+        self._write(three="old")
+        self._send("save", {"filepath": TAKEN, "content": "whatever was there"})
+        opened = self._send("save", {"filepath": TAKEN, "content": "opened"}).get_json()["base_hash"]
+        with taken_names.MOVES, patch.object(ExtensionContext, "sync_vfs_barrier", side_effect=TimeoutError):  # and it waits for nothing
+            resp = self._send("save", {"filepath": TAKEN, "content": "edited", "base_hash": opened})
+        self.assertEqual((resp.status_code, self._found()), (200, {"three/same.md": "edited"}))
+
+    def test_a_new_file_can_have_the_name_a_queued_move_leaves_but_not_the_one_it_takes(self):
+        self._write(one=PICTURE)
+        with self._queued(lambda vfs: vfs.move(ONE, TAKEN)):
+            refused = self._send("save", new_file(TAKEN))
+        with self._queued(lambda vfs: vfs.move(TAKEN, TWO)):
+            saved = self._send("save", new_file(TAKEN))
+        self.assertEqual((refused.status_code, saved.status_code), (403, 200))
+        self.assertEqual(self._found(), {"two/same.md": PICTURE.decode("latin-1"), "three/same.md": "new"})
+
+    def test_a_new_file_that_waits_too_long_for_earlier_writes_can_be_tried_again(self):
+        with patch.object(ExtensionContext, "sync_vfs_barrier", side_effect=TimeoutError):
+            self._assert_refused(self._send("save", new_file(TAKEN)), "so nothing was saved. Try again in a moment", status=429)
+
+    def test_a_new_file_and_a_move_at_once_cannot_both_take_a_name(self):
+        self._write(one="mine")
+        looked, moved = threading.Event(), []
+        pending = taken_names.has_pending_vfs_write
+
+        def look_slowly(path):
+            found = pending(path)
+            looked.set()
+            time.sleep(0.2)
+            return found
+        mover = threading.Thread(target=lambda: (looked.wait(5), moved.append(self._send("move", {"filepath": ONE, "dest_path": TAKEN}).status_code)))
+        with patch.object(taken_names, "has_pending_vfs_write", look_slowly):
+            mover.start()
+            saved = self._send("save", new_file(TAKEN)).status_code
+            mover.join()
+        self.assertEqual((saved, moved), (200, [403]))
+        self.assertEqual(self._found(), {"one/same.md": "mine", "three/same.md": "new"})
+
+    def test_a_new_file_the_vfs_refuses_keeps_its_reason(self):
+        self._write(three="old")
+        mounted = Path(InSetuURI(MOUNTED).resolve("default"))
+        mounted.parent.mkdir(parents=True, exist_ok=True)
+        mounted.write_text("another workspace's")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        Path(outside.name, "same.md").write_text("on the host")
+        self._path("vfs://alpha/out").symlink_to(outside.name)
+        for name, uri, origin, reason in (
+            ("a link out of the repository", "vfs://alpha/out/same.md", "ui", "leads out of its volume"),
+            ("a public visitor", TAKEN, "public", "Public routes are strictly read-only"),
+            ("a machine with no session", TAKEN, "agent", "only inside an agent session"),
+            ("another workspace's mount", MOUNTED, "ui", "strictly read-only"),
+            ("a repository that isn't mounted", "vfs://nowhere/same.md", "ui", "does not resolve"),
+            ("a file used as a folder", TAKEN + "/deep.md", "ui", "does not resolve"),
+            ("a name that is too long", "vfs://alpha/" + "x" * 300, "ui", "does not resolve"),
+        ):
+            with self.subTest(name):
+                self.assertIn(reason, self._send("save", new_file(uri), origin=origin).get_json()["error"])
+                self._assert_nothing_changed()
 
     @contextmanager
     def _queued(self, writes):

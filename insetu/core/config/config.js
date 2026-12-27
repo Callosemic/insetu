@@ -1,7 +1,7 @@
 // config.js - Core OS Workspace Configuration Editor
 import { html } from 'lit';
 import { AppStore } from '/static/extensions/system/store.js';
-import { InSetuElement, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
+import { InSetuElement, NEW_FILE, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
 function _pollUntilDaemonReady() {
     const check = async () => {
         try {
@@ -201,7 +201,8 @@ export class InSetuExtConfig extends InSetuElement {
                 const targetPath = `vfs://${repo.repo_dir}/.gitkeep`;
                 await window.inSetu.sys.executeWorkspaceMutation('fs/save', {
                     filepath: targetPath,
-                    content: ''
+                    content: '',
+                    base_hash: NEW_FILE
                 }, { silent: true });
             } catch (e) {
                 console.warn("Failed to create directory for new repository:", e);

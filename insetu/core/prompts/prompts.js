@@ -1,6 +1,6 @@
 // prompts.js - Tier 2 Core Prompt Library & Virtual Module Templates
 import { html } from 'lit';
-import { createExtensionStore, InSetuElement, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
+import { createExtensionStore, InSetuElement, NEW_FILE, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {} };
 const AppStore = window.inSetu.stores.App;
 const syncPromptsState = window.inSetu.utils.coalescedAsync(async (forceRewarm = false) => {
@@ -378,7 +378,8 @@ window.ExtensionRegistry.registerExtension('prompts', {
                 const relDest = new window.inSetu.utils.InSetuURI(destUri).relativePath || destUri;
                 await window.inSetu.sys.executeWorkspaceMutation('fs/save', {
                     filepath: destUri,
-                    content: text
+                    content: text,
+                    base_hash: NEW_FILE
                 }, {
                     successMessage: `Imported prompt to ${relDest}`
                 });

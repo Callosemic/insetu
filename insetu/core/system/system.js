@@ -1302,12 +1302,12 @@ export async function executeWorkspaceMutation(path, payload, options = {}) {
             const toastStore = window.inSetu?.stores?.Toast || window.Sutram?.stores?.Toast;
             if (toastStore && typeof toastStore.getState === 'function') {
                 const isQueuedOffline = data && data.job_id === 'offline_queue';
-                const isNotAllDone = data?.status === 'pending_confirmation' || Boolean(data?.refused?.length || data?.protected?.length);
+                const isNotAllDone = data?.status === 'pending_confirmation' || Boolean(data?.refused?.length || data?.protected?.length || data?.delete_waits);
                 const UriCls = window.inSetu?.utils?.InSetuURI;
                 const targetName = (payload?.filepath && UriCls) ? new UriCls(payload.filepath).basename : '';
                 let toastMsg = (typeof options.successMessage === 'function' ? options.successMessage(data) : options.successMessage) || '';
                 if (!toastMsg) {
-                    if (isQueuedOffline) {
+                    if (isQueuedOffline && !isNotAllDone) {
                         toastMsg = `Queued offline: ${targetName || cleanPath}`;
                     } else if (cleanPath === 'fs/save') {
                         toastMsg = `Saved ${targetName || 'file'}`;

@@ -153,7 +153,7 @@ def test_only_the_deletes_of_that_workspace_are_kept_and_another_page_keeps_them
     out = _run_node("""
 const { keepDeletesBehindRefusedMoves } = await import('/static/extensions/system/outbox_sync.js');
 const queued = [{ path: '/api/one/fs/move', bodyString: '{}', timestamp: 4 }, { path: '/api/one/fs/delete', bodyString: '{}', timestamp: 5 }];
-const page = () => keepDeletesBehindRefusedMoves(async () => new Response('null', { status: 403 }), { getQueued: async () => queued, onKept: () => {} });
+const page = () => keepDeletesBehindRefusedMoves(async () => new Response('null', { status: 403 }), { getQueued: async () => queued, onRefused: () => {} });
 await page()('/api/one/fs/move', { body: '{}' }, 'one');
 assert.equal(localStorage.getItem('insetu_kept_deletes_one'), '[5]', 'where every page of the browser sees it');
 assert.equal((await page()('/api/two/fs/delete', { body: '{}' }, 'two')).status, 403, 'sent');
@@ -167,7 +167,7 @@ def test_nothing_goes_out_unseen_when_the_queue_cannot_be_read():
     """sutram answers with no rows then."""
     out = _run_node("""
 const { keepDeletesBehindRefusedMoves } = await import('/static/extensions/system/outbox_sync.js');
-const send = keepDeletesBehindRefusedMoves(async () => new Response('{}', { status: 403 }), { getQueued: async () => [], onKept: () => {} });
+const send = keepDeletesBehindRefusedMoves(async () => new Response('{}', { status: 403 }), { getQueued: async () => [], onRefused: () => {} });
 await assert.rejects(send('/api/one/fs/move', { body: '{}' }, 'one'), 'the drain stops at the move');
 localStorage.setItem('insetu_kept_deletes_one', '[5]');
 assert.equal((await send('/api/one/fs/delete', { body: '{}' }, 'one')).status, 424);
@@ -198,7 +198,7 @@ window.inSetu.utils.formatDate = () => '';
 page.deadLetters = [424, 403].map(error_status => ({ method: 'POST', path: '/api/default/fs/delete', error_status }));
 const text = (part) => Array.isArray(part) ? part.map(text).join('') : part?.strings ? part.strings.map((s, i) => s + text(part.values[i])).join('') : String(part ?? '');
 const [kept, refused] = text(page.render()).match(/fs.delete [(][^)]*[)]/g);
-assert.equal(kept, 'fs/delete (not sent: a move before it was not done)');
+assert.equal(kept, 'fs/delete (not sent: a move or new file before it was not done)');
 assert.equal(refused, 'fs/delete (HTTP 403)');
 console.log('ok');
 """)

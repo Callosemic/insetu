@@ -6,10 +6,11 @@ import {
     registerBackendAdapter,
     NetworkHysteresisManager,
     OutboxReconciler,
-    InSetuURI
+    InSetuURI,
+    NEW_FILE
 } from '/static/extensions/system/insetu_sdk.js';
 import { AppStore } from '/static/extensions/system/store.js';
-import { createOutboxSync, keepDeletesBehindRefusedMoves, rebaseKeptSave } from '/static/extensions/system/outbox_sync.js';
+import { createOutboxSync, holdDeletesBehindWaitingMoves, keepDeletesBehindRefusedMoves, rebaseKeptSave } from '/static/extensions/system/outbox_sync.js';
 
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {} };
 const _telemetryChannel = new BroadcastChannel('insetu_telemetry');
@@ -160,6 +161,14 @@ backendAdapter._writeStoredToken = (token) => {
         window.inSetu.stores.App.setState({ authToken: token });
     }
 };
+
+// Every delete the page asks for passes here, before sutram sends or queues it. The queue itself goes out through fetchRaw.
+const _offline = backendAdapter.offlineProvider;
+_offline.executeMutation = holdDeletesBehindWaitingMoves(_offline.executeMutation.bind(_offline), {
+    isCutOff: () => _offline.checkOfflineState() && navigator.onLine === false,
+    getQueued: (scopeId) => SutramDB.getOutboxItems(scopeId),
+    enqueue: _offline._handleOfflineQueue.bind(_offline)
+});
 
 registerBackendAdapter(backendAdapter);
 
@@ -584,11 +593,16 @@ window.addEventListener('sutram-outbox-item-synced', async (e) => {
 
 const networkManager = new NetworkHysteresisManager(null, 3, { adapter: backendAdapter });
 let lastCacheCheck = 0;
-const _sayDeletesWereKept = (count, reason) => {
-    const text = `The server refused a queued move, or part of it: ${String(reason).replace(/\.?$/, '.')} ${count === 1 ? '1 delete queued after it was' : `${count} deletes queued after it were`} `
-        + 'not sent, because a file may still be in its old place. What was not sent waits under Offline, Ledger, to retry or discard.';
+const _onRefused = (deletes, reason, newFile) => {
+    const kept = deletes === 1 ? '1 delete queued after it was' : `${deletes} deletes queued after it were`;
+    const [what, because, waits] = newFile ? ['new file', 'that could delete another file', 'All of it waits']
+        : ['move, or part of it', 'a file may still be in its old place', 'What was not sent waits'];
+    const text = `The server refused a queued ${what}: ${String(reason).replace(/\.?$/, '.')} `
+        + `${deletes ? `${kept} not sent, because ${because}. ${waits}` : 'It waits'} under Offline, Ledger, to retry or discard.`;
     window.inSetu.stores.Toast.getState().addToast(text, 'warning', 15000);
     window.inSetu.offlineLog?.(text, 'warning');
+    const Fs = window.inSetu.stores.Fs?.getState();  // still open, it stays a new file: saved on its old base, it would be merged into the other
+    if (newFile && Fs?.activeBuffers[newFile]) Fs.updateBuffer(newFile, { baseHash: NEW_FILE });
 };
 // Outbox sending: after reconnecting, and also whenever the app is online with edits still queued (outbox_sync.js).
 const attemptReconciliation = createOutboxSync({
@@ -610,7 +624,7 @@ const attemptReconciliation = createOutboxSync({
             } catch (e) {}
         }
         return res;
-    }, { getQueued: (scopeId) => SutramDB.getOutboxItems(scopeId), onKept: _sayDeletesWereKept }), { rebaseKeptRow: rebaseKeptSave }),
+    }, { getQueued: (scopeId) => SutramDB.getOutboxItems(scopeId), onRefused: _onRefused }), { rebaseKeptRow: rebaseKeptSave }),
     onReconciled: (ws) => {
         if (window.inSetu.ui?.setGlobalStatus) window.inSetu.ui.setGlobalStatus('✅ System Synced', 3000);
         // Clear the ephemeral tracking sets once the queue is fully drained and notify pop-out peers

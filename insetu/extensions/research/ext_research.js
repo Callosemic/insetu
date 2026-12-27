@@ -1,5 +1,5 @@
 import { html } from 'lit';
-import { createExtensionStore, InSetuElement, bindStoreInput, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
+import { createExtensionStore, InSetuElement, NEW_FILE, bindStoreInput, sharedStyles } from '/static/extensions/system/insetu_sdk.js';
 
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {} };
 const AppStore = window.inSetu.stores.App;
@@ -104,7 +104,7 @@ export const ResearchStore = createExtensionStore('Research', {
             const rawFp = targetDir + slug + '.md';
             const filepath = window.inSetu.vfs?.normalizeVfsURI ? window.inSetu.vfs.normalizeVfsURI(rawFp) : rawFp;
 
-            const success = await window.inSetu.sys.executeWorkspaceMutation('fs/save', { filepath, content: item.raw_markdown }, { silent: true });
+            const success = await window.inSetu.sys.executeWorkspaceMutation('fs/save', { filepath, content: item.raw_markdown, base_hash: NEW_FILE }, { silent: true });
             if (!success) {
                 if (window.inSetu.ui?.setGlobalStatus) window.inSetu.ui.setGlobalStatus("❌ Failed to write Markdown to disk.", 4000, true);
                 return false;

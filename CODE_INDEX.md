@@ -899,7 +899,8 @@ insetu/
 │   │   │   │   ├── function preWarmShareArtifact(baseFile, chunks = null, isFS =...) # Fetches and caches shared file artifacts concurrently to reduce latency for subsequent access.
 │   │   │   │   ├── function syncVirtualBuffer(virtualUri, fullText = null) # Updates or closes an in-memory virtual editor buffer.
 │   │   │   │   └── function preCacheFiles(filepaths = [], { label = 'selec...) # Warms specified VFS files into the offline IndexedDB cache and updates telemetry.
-│   │   │   └── taken_names.py      # A move or an archive onto a taken name is refused, never replacing what is there.
+│   │   │   └── taken_names.py      # A move, an archive or a new file onto a taken name is refused, never replacing what is there.
+│   │   │       ├── def new_file_refusal(ctx, filepath, texts) # Why a new file can't have this name, or None.
 │   │   │       └── def refuse_taken_names(ctx, operations, refused) # The moves of a batch that may go on; the others are added to `refused`.
 │   │   ├── gather/                 # RAG Context compiler and manifest synchronizer.
 │   │   │   ├── __init__.py         # Module initialization.
@@ -1329,8 +1330,9 @@ insetu/
 │   │   │   │   └── def build_system_openapi_spec(app) # Generates a real-time OpenAPI 3.0 specification dictionary from mounted SDK routes on `app`.
 │   │   │   ├── outbox_sync.js      # When the offline outbox is sent (audit S2): after reconnecting and whenever the app is online with edits queued.
 │   │   │   │   ├── function rebaseKeptSave(keptBody, sentBody, response) # sutram's rebaseKeptRow hook for fs/save: a kept save starts from what landed, never overwriting a server merge.
-│   │   │   │   ├── function fileEffect(path, body) # 'move' or 'delete' for a queued request that does that to files, else null.
-│   │   │   │   ├── function keepDeletesBehindRefusedMoves(send, { getQueued, onKept }) # Wraps the drain's sender.
+│   │   │   │   ├── function fileEffect(path, body) # 'move', 'new' (a new file) or 'delete' for a request that does that to files, else null.
+│   │   │   │   ├── function keepDeletesBehindRefusedMoves(send, { getQueued, onRefused }) # Wraps the drain's sender.
+│   │   │   │   ├── function holdDeletesBehindWaitingMoves(send, { isCutOff, getQueued, enq...) # Wraps the sending of a request at once.
 │   │   │   │   └── function createOutboxSync({ getState, setState, activeWork...) # Returns attemptReconciliation(): call it on the browser's online event and on every maintenance tick.
 │   │   │   ├── protected_routes.py # The human-only routes for pending protected changes (list, confirm, discard), split out of engine_system.py.
 │   │   │   │   ├── class ProtectedChangeConfirmPayload(TypedDict) # change_id and the result_hash of the content the person reviewed.
@@ -2346,6 +2348,7 @@ insetu/
         │   └── class TestTicketAndSkillRefusedWrites(RefusedWriteCase) # The tracker's and skills' routes answer every Exception with a 500, a refusal aside.
         ├── test_fs_taken_names.py  # The four routes, batches, queued writes, two requests at once, letter case, and what a refusal tells.
         │   ├── def move(src, dest) # Returns a dictionary defining a move action between a source and a destination file path.
+        │   ├── def new_file(uri, content) # The save of a file that wasn't there when the person wrote it.
         │   └── class TestATakenNameIsRefused(RefusedWriteCase) # Tests that VFS name collisions and protected folder rules correctly result in refusal across various patch scenarios.
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
         │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
@@ -2423,6 +2426,15 @@ insetu/
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
         │   └── class TestMacroEscapes(unittest.TestCase) # The namespaced transport macro always expands, even in files that document it, and both bridges agree.
+        ├── test_new_files_js.py    # Tests what the page sends for a new file, and what happens to it when the server refuses it.
+        │   ├── def test_every_screen_that_makes_a_file_says_that_there_was_none()
+        │   ├── def test_a_refused_new_file_keeps_its_window_and_text_open()
+        │   ├── def test_text_typed_while_a_new_file_waits_in_the_queue_is_still_a_new_file()
+        │   ├── def test_a_new_file_does_not_take_the_place_of_a_save_that_waits() # The queue keeps one save per file, and the base of the first: the new text would replace the file without asking.
+        │   ├── def test_a_new_file_does_not_take_the_name_of_an_open_file() # The open file's next save would take its place in the queue, and its text would be gone.
+        │   ├── def test_a_delete_behind_a_refused_new_file_is_kept_for_the_person() # It would delete the file that has the name.
+        │   ├── def test_a_refused_new_file_that_is_still_open_stays_a_new_file() # On the base of the file that has the name, its next save would be merged into that file, or replace it.
+        │   └── def test_the_person_is_told_when_a_new_file_from_the_queue_is_refused() # They saw it saved.
         ├── test_offline_refused_moves_js.py # Tests that deletes queued offline behind a refused move are kept for the person, and that everything else goes out.
         │   ├── def test_a_delete_queued_behind_a_refused_move_is_kept_for_the_person()
         │   ├── def test_an_archive_and_bulk_requests_count_as_moves_and_deletes_too()
@@ -2970,6 +2982,14 @@ insetu/
         │   └── class TestVfsThreeWayMerge(unittest.TestCase) # Tests OCC-based three-way text merging, ancestor ring buffers, and conflict fallback files.
         ├── test_view_activated_ban.py # Synthetic tests for LEGACY_VIEW_ACTIVATED_BAN: flags a handler and a call, allows the new hook and mentions in comments.
         │   └── class TestViewActivatedBan(unittest.TestCase) # Tests that LEGACY_VIEW_ACTIVATED_BAN flags prohibited handlers and calls while allowing new hooks.
+        ├── test_waiting_moves_js.py # Tests that a delete waits behind a move or new file that is still in the offline queue, and what the person reads.
+        │   ├── def test_a_delete_waits_behind_a_queued_move_and_goes_out_after_it()
+        │   ├── def test_the_delete_is_kept_for_the_person_when_that_move_is_refused()
+        │   ├── def test_a_delete_waits_from_the_moment_the_app_is_online_until_the_move_is_answered() # In the seconds before the queue goes out, and while the move is on its way.
+        │   ├── def test_archives_new_files_and_bulk_requests_count_too()
+        │   ├── def test_nothing_else_waits() # Other requests go out at once past a waiting move, and a delete does where no move waits.
+        │   ├── def test_a_delete_that_cannot_be_queued_is_not_said_to_wait()
+        │   └── def test_the_person_reads_that_the_delete_waits() # Nothing says "Deleted", in the message or in the status bar.
         ├── test_wave1_ratchets.py  # Wave 1 line-count ratchets and re-export contract tests for the System & Core Utils decomposition.
         │   └── class TestWave1Ratchets(unittest.TestCase) # Enforces Wave 1 A4 fitness ratchets, including banned imports, membrane boundaries, and module size limits.
         ├── test_workspace_extension_approval.py # Tests that .insetu/extensions/ code loads and is served only while its files match a person's approval, and that only a person can approve.

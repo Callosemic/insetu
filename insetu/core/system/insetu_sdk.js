@@ -35,6 +35,8 @@ const INSETU_RESERVED_PREFIXES = Object.freeze([
     'wordcount_', 'nodes.', 'inputs.', 'global.', 'item.', 'loop.', 'include_prompt:', 'include_prompt?:', 'ymm:', 'sys.'
 ]);
 
+/** The `base_hash` of an fs/save that makes a file: the server refuses it where the name is taken by another text. */
+export const NEW_FILE = 'absent';
 export function extractTemplateVariables(text, options = {}) {
     return _sutramExtractTemplateVariables(text, {
         reservedMacros: INSETU_RESERVED_MACROS,
@@ -705,7 +707,7 @@ window.ExtensionRegistry.registerExtension('system', {
                         const filepath = window.inSetu?.vfs?.normalizeVfsURI ? window.inSetu.vfs.normalizeVfsURI(rawTarget) : rawTarget;
 
                         if (window.inSetu.sys) {
-                            await window.inSetu.sys.executeWorkspaceMutation('fs/save', { filepath, content: data.textContent });
+                            await window.inSetu.sys.executeWorkspaceMutation('fs/save', { filepath, content: data.textContent, base_hash: NEW_FILE });
                             if (window.inSetu.ui.setGlobalStatus) window.inSetu.ui.setGlobalStatus('✅ Saved to ' + filepath, 3000);
                         }
                     });

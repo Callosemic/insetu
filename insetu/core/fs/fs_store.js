@@ -1,7 +1,7 @@
 /**
  * Core VFS Buffer State Store (FsStore), OCC 3-way buffer reconciliation, auto-save, and hydration helpers (God-Objects Wave 3.1).
  */
-import { createExtensionStore } from '/static/extensions/system/insetu_sdk.js';
+import { createExtensionStore, NEW_FILE, SutramDB } from '/static/extensions/system/insetu_sdk.js';
 import { resolveEditorMode } from '/static/extensions/system/components/ui_editor.js';
 import { AppStore } from '/static/extensions/system/store.js';
 
@@ -408,6 +408,9 @@ export async function reconcileBufferWithDisk(filepath, forceBaselineSync = fals
     const startBaseHash = curBuf.baseHash || null;
     recSet.add(normPath);
     try {
+        // A new file, waiting in the queue or refused, follows no other file that has its name: on that one's base, its next save would replace it.
+        if (startBaseHash === NEW_FILE || (await SutramDB.getOutboxItems(window.inSetu.utils.getActiveWorkspace()))
+            .some(row => row.collapseKey === `vfs:save:${normPath}` && JSON.parse(row.bodyString).base_hash === NEW_FILE)) return;
         const r = await window.inSetu.api.get(`fs/fetch?file=${encodeURIComponent(normPath)}&t=${Date.now()}`, {
             headers: { 'Cache-Control': 'no-cache' }
         });

@@ -14,7 +14,7 @@ import werkzeug.utils
 from flask import request, send_file
 from insetu.core.sdk import (NOT_A_FAULT, InSetuExtension, UnresolvablePath, VFSWriteRefused, authorize_vfs_read, authorize_vfs_write,
                              file_identity, get_current_origin, hooks, is_protected_vfs_target)
-from insetu.core.fs.taken_names import MOVES, refuse_taken_names
+from insetu.core.fs.taken_names import MOVES, NEW_FILE, new_file_refusal, refuse_taken_names
 from insetu.core.protected_changes import EDITOR_SOURCE, PROTECTED_FILE_NOTICE, SOURCE_KEY
 from insetu.core.utils_core import (
     InSetuURI,
@@ -80,6 +80,15 @@ def _move(ctx, src_uri: str, dst_uri: str) -> Tuple[Dict[str, Any], int]:
             {"filepath": dst_uri, "operation": "save", "relocated_from": src_uri},
         ])
     return res, code
+
+
+def _save_new(ctx, filepath: str, content: str, first: Optional[str], data: Dict[str, Any]) -> Dict[str, Any]:
+    """Queues the save of a new file, unless its name is taken. `first` is its text before more was typed."""
+    with MOVES:
+        taken = new_file_refusal(ctx, filepath, [content] if first is None else [content, first])
+        if taken:
+            raise _refusal([taken])
+        return ctx.vfs.save(filepath, content, data)
 
 
 class FileTargetPayload(TypedDict):
@@ -698,7 +707,7 @@ def _store_uploads(ctx):
 class FileSavePayload(TypedDict, total=False):
     filepath: str
     content: str
-    base_hash: Optional[str]
+    base_hash: Optional[str]  # of the text it was written from; NEW_FILE when there was no file, and then none is replaced
     base_content: Optional[str]
 @fs_bp.route('save', methods=['POST'], request_schema=FileSavePayload, docstring="[sync] Saves text content securely to the VFS. Performs a deterministic 3-way merge when base_hash diverges before falling back to conflict file creation.")
 def api_fs_save(ctx):
@@ -735,7 +744,7 @@ def api_fs_save(ctx):
         if current_disk_content is not None:
             current_hash = ctx.vfs.compute_sha256(current_disk_content)
             ctx.vfs.record_ancestor(filepath, current_disk_content, current_hash)
-            if base_hash and current_hash != base_hash and current_disk_content != content:
+            if base_hash and base_hash != NEW_FILE and current_hash != base_hash and current_disk_content != content:
                 ancestor_text = ctx.vfs.lookup_ancestor(filepath, base_hash, base_content_fallback)
                 merged_ok = False
                 if ancestor_text is not None:
@@ -759,7 +768,7 @@ def api_fs_save(ctx):
                         else f"OCC Conflict: File was modified externally. {saved}"
                     )
                     return {"error": reason}, 409
-        result = ctx.vfs.save(filepath, content, data)
+        result = _save_new(ctx, filepath, content, base_content_fallback, data) if base_hash == NEW_FILE else ctx.vfs.save(filepath, content, data)
         if isinstance(result, dict) and result.get("protected") and result.get("status") != "accepted":
             # Held for confirmation (202), or refused: a failed smoke test (422) or a forbidden change (403).
             return result, (202 if result.get("status") == "pending_confirmation" else int(result.get("status_code") or 403))

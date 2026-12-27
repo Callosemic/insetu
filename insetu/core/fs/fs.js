@@ -1,7 +1,7 @@
 import { LitElement, html } from 'lit';
 import {
     InSetuElement, createExtensionStore, sharedStyles, buildFileTree, resolveDirectoryState,
-    downloadFile as sutramDownloadFile, downloadBlob, bindGhostDrag, copyTextFromPromise
+    downloadFile as sutramDownloadFile, downloadBlob, bindGhostDrag, copyTextFromPromise, NEW_FILE, SutramDB
 } from '/static/extensions/system/insetu_sdk.js';
 import { resolveEditorMode, insertLinkToEditor, openEditorLinkTarget, isMarkdownLinksEnabled } from '/static/extensions/system/components/ui_editor.js';
 import { AppStore, SelectionStore } from '/static/extensions/system/store.js';
@@ -874,7 +874,7 @@ async function _deleteVfsNode(rawPath, isDir, options = {}) {
 async function _runBulk(operations, doing, done, onTaken) {
     const taken = (data) => !data?.mutations ? operations : operations.filter(op => data.mutations.some(m =>
         m.operation === 'delete' && normalizeVfsURI(m.filepath).replace(/\/+$/, '') === op.filepath));
-    const outcome = (data) => taken(data).length === operations.length ? done : data.message;
+    const outcome = (data) => taken(data).length === operations.length && !data.delete_waits ? done : data.message;
 
     await window.inSetu.sys.executeWorkspaceMutation('fs/bulk', { operations: operations.map(({ rawPath, ...op }) => op) }, {
         collapseKey: `vfs:bulk:${operations[0].action}:${Date.now()}`,
@@ -1072,15 +1072,25 @@ export async function saveNewFile() {
     fileName = fileName.replace(/^\/+/, '');
     const rawFilepath = basePath + fileName;
     const normPath = normalizeVfsURI(rawFilepath);
+    const collapseKey = `vfs:save:${normPath}`;
+    if (FsStore.getState().activeBuffers[normPath]?.isFS) {  // two texts under one name would mix, in the editor and in the queue
+        alert(`'${normPath}' was not saved: a file with that name is open.`);
+        return;
+    }
+    if (await SutramDB.hasQueued(window.inSetu.utils.getActiveWorkspace(), collapseKey)) {  // it would take that save's place
+        alert(`'${normPath}' was not saved: an earlier save of it is still waiting to be sent.`);
+        return;
+    }
     const hookRes = await window.inSetu.events.emitHook('insetu:pre-save-new-file', { fileName, content, filepath: normPath });
     if (Array.isArray(hookRes) && hookRes.length > 0 && typeof hookRes[0] === 'string') {
         content = hookRes[0];
     }
     await window.inSetu.sys.executeWorkspaceMutation('fs/save', {
         filepath: normPath,
-        content
+        content,
+        base_hash: NEW_FILE
     }, {
-        collapseKey: `vfs:save:${normPath}`,
+        collapseKey,
         pendingMutations: [normPath],
         cacheBlobUrl: `/api/${window.inSetu.utils.getActiveWorkspace()}/fs/fetch?file=${encodeURIComponent(normPath)}`,
         cacheBlobContent: content,
@@ -1154,6 +1164,7 @@ export async function saveNewFolder() {
     await window.inSetu.sys.executeWorkspaceMutation('fs/save', {
         filepath,
         content: "",
+        base_hash: NEW_FILE,
         is_new_repo: isNewRepo,
         repo_dir: folderName,
         ...payloadExt
