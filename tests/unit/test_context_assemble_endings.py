@@ -24,7 +24,7 @@ def test_assemble_context_payload_fails_on_cutoff_in_llm_scout(agent_workspace, 
     cutoff_payload = json.dumps({
         "reference_targets": [{"filepath": "vfs://alpha/helper.py", "symbols": ["h"]}]
     })
-    with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_payload)):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_payload)):
         with pytest.raises(Exception) as exc_info:
             assemble_context_payload(
                 gather_ctx,

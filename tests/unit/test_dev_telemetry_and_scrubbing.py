@@ -20,9 +20,18 @@ from insetu.extensions.dev.engine_dev import (
     log_system_error,
     record_dev_enabled_at_boot,
 )
+from insetu.core.system.security_io import scrub_outbound_secrets
 from insetu.extensions.git import diff_compile as _diff_compile
 from insetu.extensions.notes import engine_notes as _engine_notes
 from tests.unit.person_entry import as_person
+
+
+def test_a_secret_that_holds_another_is_removed_whole():
+    """Whatever the order they are stored in."""
+    short, long = "abcd1234", "xx-abcd1234-yy"
+    for stored in ([short, long], [long, short]):
+        assert scrub_outbound_secrets(f"one {long} two {short}", stored) == (
+            "one [REDACTED_WORKSPACE_SECRET] two [REDACTED_WORKSPACE_SECRET]")
 
 
 class TestDevTelemetryAndScrubbing(unittest.TestCase):

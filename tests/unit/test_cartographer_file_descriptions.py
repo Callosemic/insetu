@@ -402,7 +402,7 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
 
         ctx = carto.cartographer_bp.get_context("default")
         cutoff_json = json.dumps({"a.py/def gap()": "Truncated desc."})
-        with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_json)):
+        with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_json)):
             result = carto._background_enrich(ctx, repo="alpha")
         sync_vfs_barrier("default")
         self.assertEqual(result["artifact"]["described"], 0)

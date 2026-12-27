@@ -78,13 +78,13 @@ def scrub_outbound_secrets(text: str, secret_values: Optional[List[str]] = None)
         env_tok = os.environ.get(env_key, "").strip()
         if env_tok and len(env_tok) >= 8 and env_tok in scrubbed:
             scrubbed = scrubbed.replace(env_tok, "[REDACTED_BOOT_TOKEN]")
-    for sec in (secret_values or []):
+    for sec in sorted(secret_values or [], key=len, reverse=True):  # one that is part of another would leave the rest of it
         if sec and sec in scrubbed:
             scrubbed = scrubbed.replace(sec, "[REDACTED_WORKSPACE_SECRET]")
     return scrubbed
 
 
-# Outbound HTTP (S4). Every fetch insetu makes goes through fetch_url().
+# Outbound HTTP (S4). Every fetch insetu makes goes through fetch_url(), or open_fetch_stream() for a streamed reply.
 FETCH_DEFAULT_TIMEOUT = 15
 FETCH_DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 _FETCH_SCHEMES = ("http", "https")
@@ -204,6 +204,41 @@ class FetchResult:
     def json(self):
         return json.loads(self.body.decode("utf-8")) if self.body else {}
 
+# Headers that only describe a request. Any other header a caller sets may carry a secret, whatever its name.
+_PLAIN_HEADERS = frozenset({"accept", "accept-encoding", "accept-language", "content-length", "content-type", "user-agent"})
+_DEFAULT_PORT_SUFFIX = {"http": ":80", "https": ":443"}
+
+class _FetchRequest(urllib.request.Request):
+    """
+    A request whose headers belong to the origin (scheme, host and port) it was made for; only the plain ones may go
+    anywhere else. The others are "unredirected" to urllib, which leaves them off a redirected request; redirected() puts
+    them back when the redirect stays within the origin.
+    """
+
+    def __init__(self, url: str, *, headers: Optional[Dict[str, str]] = None, data: Optional[bytes] = None, method: Optional[str] = None):
+        super().__init__(url, data=data, method=method)
+        # Kept as urllib itself will connect, and before a proxy handler puts the proxy in its place.
+        self.origin = (self.type, (self.host or "").lower().removesuffix(_DEFAULT_PORT_SUFFIX.get(self.type, "")))
+        self.own_headers = {name: value for name, value in (headers or {}).items() if name.lower() not in _PLAIN_HEADERS}
+        for name, value in (headers or {}).items():
+            self.add_header(name, value)
+
+    def add_header(self, key: str, val: str) -> None:
+        """Also how urllib's proxy handler adds the proxy's own login, for this request and again for a redirected one."""
+        if key.lower() in _PLAIN_HEADERS:
+            super().add_header(key, val)
+        else:
+            self.add_unredirected_header(key, val)
+
+    def redirected(self, moved: urllib.request.Request) -> "_FetchRequest":
+        """The request to make for a redirect, from the one urllib built: with this one's own headers only within its origin."""
+        follow = _FetchRequest(moved.full_url, headers=moved.headers, method=moved.get_method())
+        if follow.origin == self.origin:
+            follow.own_headers = self.own_headers
+            for name, value in self.own_headers.items():
+                follow.add_header(name, value)
+        return follow
+
 def _is_public_address(addr: str) -> bool:
     ip = ipaddress.ip_address(addr.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
@@ -295,9 +330,17 @@ def _build_fetch_opener(allow_private: bool, allowed_private_hosts, max_redirect
 
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             _check_fetch_target(newurl, allow_private, allowed_private_hosts)
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            return req.redirected(super().redirect_request(req, fp, code, msg, headers, newurl))
 
     return urllib.request.build_opener(_HTTPHandler, _HTTPSHandler, _RedirectHandler)
+
+def open_fetch_stream(url: str, *, headers: Dict[str, str], data: bytes, timeout: float):
+    """
+    POSTs to an endpoint a person configured (it may be private) and returns the open response, for a reply that is read
+    as it arrives. Redirects follow fetch_url()'s rules. Raises urllib's own errors, and FetchRefused.
+    """
+    request = _FetchRequest(url, headers=headers, data=data)
+    return _build_fetch_opener(True, (), _FETCH_MAX_REDIRECTS, _goes_through_proxy(url)).open(request, timeout=timeout)
 
 def _read_capped(response, max_bytes: int) -> bytes:
     """Reads the body, decompressing gzip or deflate, and refuses anything over max_bytes before or after decoding."""
@@ -339,7 +382,8 @@ def fetch_url(
     The one way insetu makes an outbound HTTP request (S4). Only http and https; a timeout; a byte cap applied
     while reading and after decompression; redirects re-checked. Unless allow_private is set, a host that resolves
     to a loopback, private, link-local (cloud metadata), CGNAT or tailnet address is refused, both before connecting
-    and against the address actually connected to. Who chose the URL decides allow_private: a URL a caller supplies
+    and against the address actually connected to. A redirect to another origin gets only the plain headers
+    (_FetchRequest). Who chose the URL decides allow_private: a URL a caller supplies
     (ingest) must be public unless a person listed its host in allowed_private_hosts; an endpoint a person
     configured in settings (a local model server) may be private.
     Raises FetchRefused, FetchHTTPError (4xx/5xx, body capped) or URLError/TimeoutError for network failures.
@@ -349,7 +393,7 @@ def fetch_url(
     _check_fetch_target(url, allow_private, allowed_private_hosts)
     req_headers = {"User-Agent": "inSetu/1.0", "Accept-Encoding": "gzip, deflate"}
     req_headers.update(headers or {})
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    req = _FetchRequest(url, data=data, headers=req_headers, method=method)
     opener = _build_fetch_opener(allow_private, allowed_private_hosts, max_redirects, _goes_through_proxy(url))
     try:
         with opener.open(req, timeout=timeout) as response:

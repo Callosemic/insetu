@@ -33,7 +33,7 @@ def test_compact_session_history_falls_back_on_cutoff(agent_workspace, seed_api_
         call_count += 1
         return make_sse_response("anthropic", "cut_off", text="partial summary")
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=fake_urlopen):
         _, summary_text, c_view = compact_session_history(agent_ctx, "ses_compact", rows)
 
     assert call_count == 1, f"Expected compact_session_history to call the model once, got {call_count}"

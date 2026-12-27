@@ -2,10 +2,15 @@
 import gzip
 import http.server
 import os
+import socket
 import threading
 import unittest
 from unittest.mock import patch
+import urllib.request
 
+import pytest
+
+from insetu.core.llm.llm_drivers import run_single_inference
 from insetu.core.system import security_io
 from insetu.core.system.security_io import FetchHTTPError, FetchRefused, fetch_url
 from insetu.extensions.ingest.engine_ingest import extract_markdown_from_url
@@ -122,6 +127,135 @@ class TestOutboundFetch(unittest.TestCase):
         with self.assertRaises(FetchHTTPError) as caught:
             fetch_url(f"{self.local}/missing", allow_private=True)
         self.assertEqual((caught.exception.status, caught.exception.text()), (404, "not here"))
+
+
+class _RecordingServer:
+    """A loopback server that keeps the headers of every request and answers each path as told: (status, headers, body)."""
+
+    def __init__(self):
+        self.answers, self.seen = {}, []
+        outer = self
+
+        class _Recorder(_Handler):
+            def do_GET(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.seen.append((self.command, self.path, {k.lower(): v for k, v in self.headers.items()}))
+                status, headers, body = outer.answers.get(self.path, (200, {}, b"{}"))
+                self._send(status, body, headers)
+
+            do_POST = do_GET
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+        self.port = self.server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def two_servers(monkeypatch):
+    """The server a caller names, and another one, with no proxy in between."""
+    for name in PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+    servers = _RecordingServer(), _RecordingServer()
+    yield servers
+    for server in servers:
+        server.close()
+
+
+@pytest.mark.parametrize("header", ["Authorization", "x-api-key", "X-Any-Other-Name"])
+def test_a_callers_headers_stay_with_the_address_it_named(two_servers, header):
+    """On a redirect to another address only plain headers go along, and no further redirect returns the rest."""
+    named, other = two_servers
+    named.answers["/start"] = (302, {"Location": f"{other.url}/away"}, b"")
+    other.answers["/away"] = (302, {"Location": "/further"}, b"")
+    other.answers["/further"] = (302, {"Location": f"{named.url}/back"}, b"")
+    res = fetch_url(f"{named.url}/start", headers={header: "s3cret-value", "Accept": "application/json"}, allow_private=True)
+    assert res.url == f"{named.url}/back"
+    assert named.seen[0][2][header.lower()] == "s3cret-value"
+    assert [path for _, path, _ in other.seen] == ["/away", "/further"]
+    for _, _, headers in (*other.seen, *named.seen[1:]):
+        assert "s3cret-value" not in headers.values()
+        assert (headers["accept"], headers["user-agent"]) == ("application/json", "inSetu/1.0")
+
+
+def test_a_redirect_within_the_same_address_keeps_the_callers_headers(two_servers):
+    """Guard: a server that moves a page within itself still gets the headers, over more than one step."""
+    named, other = two_servers
+    named.answers["/one"] = (301, {"Location": "/two"}, b"")
+    named.answers["/two"] = (302, {"Location": f"{named.url}/three"}, b"")
+    fetch_url(f"{named.url}/one", headers={"Authorization": "Bearer s3cret-value"}, allow_private=True)
+    assert [(path, headers.get("authorization")) for _, path, headers in named.seen] == [
+        (path, "Bearer s3cret-value") for path in ("/one", "/two", "/three")]
+
+
+def test_the_same_rule_holds_behind_a_proxy(two_servers, monkeypatch):
+    """The origin is the one the caller named, not the proxy that every request connects to."""
+    proxy, _ = two_servers
+    monkeypatch.setenv("http_proxy", proxy.url)
+    proxy.answers["http://a.example/one"] = (302, {"Location": "/two"}, b"")
+    proxy.answers["http://a.example/two"] = (302, {"Location": "http://b.example/three"}, b"")
+    fetch_url("http://a.example/one", headers={"Authorization": "Bearer s3cret-value"}, allow_private=True)
+    assert [(path, "authorization" in headers) for _, path, headers in proxy.seen] == [
+        ("http://a.example/one", True), ("http://a.example/two", True), ("http://b.example/three", False)]
+
+
+@pytest.mark.parametrize("streams", [False, True])
+def test_a_proxys_login_stays_with_the_proxy(two_servers, monkeypatch, streams):
+    """Redirects to a server that isn't reached through the proxy, after one that is, don't take the proxy's login there."""
+    proxy, direct = two_servers
+    monkeypatch.setenv("http_proxy", proxy.url.replace("//", "//user:pr0xy-pass@"))
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    start = "http://a.example/v1/chat/completions"
+    proxy.answers[start] = (302, {"Location": "/next"}, b"")
+    proxy.answers["http://a.example/next"] = (302, {"Location": f"{direct.url}/away"}, b"")
+    if streams:
+        run_single_inference("openai_compatible", "k", "m", [{"role": "user", "content": "hi"}], "", base_url="http://a.example/v1")
+    else:
+        fetch_url(start, allow_private=True)
+    assert ["proxy-authorization" in headers for _, _, headers in proxy.seen] == [True, True]
+    assert [(path, "proxy-authorization" in headers) for _, path, headers in direct.seen] == [("/away", False)]
+
+
+@pytest.mark.parametrize("start, target, kept", [
+    ("https://a.example/v1", "https://a.example/v2", True),
+    ("https://a.example/v1", "https://A.example:443/v2", True),
+    ("https://a.example/v1", "http://a.example/v1", False),
+    ("http://a.example/v1", "https://a.example/v1", False),
+    ("https://a.example/v1", "https://a.example:8443/v1", False),
+    ("https://a.example/v1", "https://b.a.example/v1", False),
+    ("https://a.example/v1", "https://x@a.example/v1", False),
+    ("https://a.example/v1", "https://a.example:nope/v1", False),
+])
+def test_the_same_address_means_scheme_host_and_port(start, target, kept):
+    """Which redirects keep a caller's headers."""
+    opener = security_io._build_fetch_opener(True, (), 5, False)
+    handler = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+    request = security_io._FetchRequest(start, headers={"Authorization": "Bearer s3cret-value"})
+    moved = handler.redirect_request(request, None, 302, "Found", {}, target)
+    assert moved.has_header("Authorization") is kept
+
+
+@pytest.mark.parametrize("provider, decides", [("openai_compatible", False), ("openrouter", True)])
+def test_a_model_calls_key_stays_with_its_endpoint(two_servers, provider, decides):
+    """Streaming and decision calls follow the same rule as fetch_url(), within the endpoint and away from it."""
+    endpoint, other = two_servers
+    path = "/api/alpha/decisions" if decides else "/api/v1/chat/completions"
+    endpoint.answers[path] = (303, {"Location": "/next"}, b"")
+    endpoint.answers["/next"] = (302, {"Location": f"{other.url}/away"}, b"")
+    run_single_inference(provider, "s3cret-value", "m", [{"role": "user", "content": "hi"}], "",
+                         base_url=f"{endpoint.url}/api/v1", is_decision_model=decides)
+    assert [(at, headers.get("authorization")) for _, at, headers in endpoint.seen + other.seen] == [
+        (path, "Bearer s3cret-value"), ("/next", "Bearer s3cret-value"), ("/away", None)]
+
+
+def test_a_stream_that_never_answers_ends_at_its_timeout(two_servers):
+    """Guard: a silent endpoint would otherwise hold the call, and its provider's slot, for good."""
+    with socket.create_server(("127.0.0.1", 0)) as silent, pytest.raises(TimeoutError):
+        security_io.open_fetch_stream(f"http://127.0.0.1:{silent.getsockname()[1]}/", headers={}, data=b"{}", timeout=0.2)
 
 
 class TestIngestUsesThePolicy(unittest.TestCase):

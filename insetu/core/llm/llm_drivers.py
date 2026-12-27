@@ -2,10 +2,10 @@
 
 import json
 import threading
-import urllib.request
+import urllib.error
 from typing import Any, Dict, Generator, Optional, Tuple, Union
 
-from insetu.core.system.security_io import fetch_url
+from insetu.core.system.security_io import fetch_url, open_fetch_stream
 
 _PROVIDER_SEMAPHORES: Dict[Tuple[str, int], threading.BoundedSemaphore] = {}
 _SEMAPHORE_LOCK = threading.Lock()
@@ -207,8 +207,7 @@ def _iter_sse_json_events(
     """
     if not _validate_http_url(url):
         raise ValueError(f"Invalid endpoint URL scheme: {url}")
-    req = urllib.request.Request(url, headers=headers, data=payload_bytes)
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    with open_fetch_stream(url, headers=headers, data=payload_bytes, timeout=timeout) as response:
         yield {"_sse_opened": True}
         event_type = ""
         data_lines = []
@@ -480,7 +479,7 @@ def stream_gemini(api_key: str, model: str, messages: list, system_prompt: str) 
         failed_mod, he = last_http_err
         err_body = ""
         try:
-            err_body = he.read().decode("utf-8", errors="replace")[:300]
+            err_body = he.read().decode("utf-8", errors="replace")[:4000]  # past what the call's record keeps of it
         except Exception:
             pass
         detail = f" ({err_body})" if err_body else ""

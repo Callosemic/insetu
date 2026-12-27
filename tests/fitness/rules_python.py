@@ -226,9 +226,8 @@ SETTING_SUBSCHEMA_KEYS = ("item_schema", "fields")
 
 # S3: every child process environment comes from security_io.child_env(purpose).
 CHILD_ENV_BUILDER_FILES = frozenset({"insetu/core/system/security_io.py"})
-# S4: every outbound HTTP request goes through utils_core.fetch_url(). Reviewed exceptions, with the reason.
+# S4: every outbound HTTP request goes through security_io.fetch_url() or open_fetch_stream(). Reviewed exceptions, with the reason.
 RAW_URLOPEN_REVIEWED = {
-    "insetu/core/llm/llm_drivers.py": "Provider calls (streaming SSE) to endpoints a person configured; moves to fetch_url with P4's provider layer.",
     "insetu/core/system/cli_commands.py": "The CLI talking to its own local daemon on loopback.",
 }
 # S8: only these modules may write past the protected-target check or set the policy for protected writes.

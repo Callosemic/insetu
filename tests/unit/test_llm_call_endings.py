@@ -114,7 +114,7 @@ def test_driver_endings_classified_and_recorded(
         http_err = urllib.error.HTTPError(
             "https://api.anthropic.com/v1/messages", 503, "Service Unavailable", {}, io.BytesIO(b"unavailable")
         )
-        with patch("urllib.request.urlopen", side_effect=http_err):
+        with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=http_err):
             res, err_msg = _call_llm_capture(
                 llm_ctx,
                 messages=[{"role": "user", "content": "hi"}],
@@ -123,7 +123,7 @@ def test_driver_endings_classified_and_recorded(
             )
     else:
         reply_txt = "complete answer" if expect_ok else "partial answer"
-        with patch("urllib.request.urlopen", return_value=make_sse_response(driver, scenario, text=reply_txt)):
+        with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response(driver, scenario, text=reply_txt)):
             res, err_msg = _call_llm_capture(
                 llm_ctx,
                 messages=[{"role": "user", "content": "hi"}],
@@ -190,7 +190,7 @@ def test_in_stream_error_after_partial_text_fails(
 ):
     """An in-stream error event fails llm.complete on all three providers as dropped, preserving the provider's error message without internal metadata or duplicated prefix and recording the expected partial text excerpt."""
     llm_ctx = seed_api_llm_profile("default", driver=driver)
-    with patch("urllib.request.urlopen", return_value=make_sse_response(driver, scenario, text="partial answer")):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response(driver, scenario, text="partial answer")):
         res, err_msg = _call_llm_capture(
             llm_ctx,
             messages=[{"role": "user", "content": "hi"}],
@@ -227,7 +227,7 @@ def test_cutoff_with_output_schema_makes_one_request(agent_workspace, seed_api_l
         call_count += 1
         return make_sse_response("anthropic", "cut_off", text='{"incomplete":')
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=fake_urlopen):
         res, err_msg = _call_llm_capture(
             llm_ctx,
             messages=[{"role": "user", "content": "return json"}],
@@ -272,7 +272,7 @@ def test_schema_retry_empty_failure_does_not_bleed_prior_response(
             "https://api.anthropic.com/v1/messages", 503, "Service Unavailable", {}, io.BytesIO(b"unavailable")
         )
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=fake_urlopen):
         res, err_msg = _call_llm_capture(
             llm_ctx,
             messages=[{"role": "user", "content": "return json"}],
@@ -305,7 +305,7 @@ def test_schema_retry_empty_failure_does_not_bleed_prior_response(
 )
 def test_run_single_inference_returns_two_tuple_with_ending_and_partial(scenario, expected_ending):
     """_run_single_inference still returns a 2-tuple where an unfinished reply gives empty text and an error string carrying .ending and .partial_text."""
-    with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", scenario, text="partial answer")):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response("anthropic", scenario, text="partial answer")):
         result = run_single_inference("anthropic", "sk-test", "claude-test", [{"role": "user", "content": "hi"}], "")
 
     assert isinstance(result, tuple) and len(result) == 2
@@ -339,7 +339,7 @@ def test_chat_completions_stream_wire_contract(
     client = app.test_client()
     reply_text = 'complete answer {"ended": "x"}' if expect_ok else "partial answer"
 
-    with patch("urllib.request.urlopen", return_value=make_sse_response(driver, scenario, text=reply_text)):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response(driver, scenario, text=reply_text)):
         resp = client.post(
             "/api/default/llm/chat/completions",
             json={
@@ -376,7 +376,7 @@ def test_chat_completions_stream_wire_contract(
 def test_stream_yields_chunks_incrementally_without_blank_lines(driver):
     """Each streaming driver yields text deltas as they arrive even when the server omits blank lines between SSE events."""
     fake_resp = make_sse_response(driver, "finished_no_blank_lines", text="complete answer")
-    with patch("urllib.request.urlopen", return_value=fake_resp):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=fake_resp):
         if driver == "anthropic":
             gen = stream_anthropic("sk-test", "claude-test", [{"role": "user", "content": "hi"}], "")
         elif driver == "gemini":
@@ -414,7 +414,7 @@ def test_error_without_closing_blank_line_is_reported(last_lines, then_breaks, e
     """An error with no blank line after it ends the stream with the provider's message, also at the end of the stream, above [DONE], or when the connection breaks."""
     text = b'data: {"choices": [{"delta": {"content": "half"}}]}\n\n'
     response = FakeSSEResponse([text, last_lines], raise_after=ConnectionResetError("reset") if then_breaks else None)
-    with patch("urllib.request.urlopen", return_value=response):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=response):
         frames = list(stream_openai_compatible("http://127.0.0.1:11434/v1", "sk-test", "model-test", [{"role": "user", "content": "hi"}], ""))
     assert [json.loads(frame[6:]) for frame in frames] == [
         {"text": "half"},
@@ -430,7 +430,7 @@ def test_schema_retry_records_how_the_last_reply_ended(agent_workspace, seed_api
         make_sse_response("openai_compatible", "unstated", text="not json"),
         make_sse_response("openai_compatible", "finished", text=second_reply),
     ]
-    with patch("urllib.request.urlopen", side_effect=replies):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=replies):
         _call_llm_capture(
             llm_ctx,
             messages=[{"role": "user", "content": "return json"}],
@@ -446,7 +446,7 @@ def test_schema_retry_records_how_the_last_reply_ended(agent_workspace, seed_api
 def test_llm_decide_fails_on_cutoff_reply(agent_workspace, seed_api_llm_profile):
     """llm.decide treats a cut-off reply from llm.complete as a failure rather than returning partial decision JSON."""
     llm_ctx = seed_api_llm_profile("default", driver="anthropic")
-    with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", "cut_off", text='{"selected": "a"}')):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response("anthropic", "cut_off", text='{"selected": "a"}')):
         res, err_msg = _call_llm_capture(
             llm_ctx,
             "llm.decide",

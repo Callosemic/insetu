@@ -124,7 +124,7 @@ def test_llm_contract_fails_on_cutoff_under_code_and_auto(
             )
         return responses[call_num]
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", side_effect=fake_urlopen):
         with pytest.raises(Exception) as exc_info:
             execute_declarative_routine(
                 agent_ctx,

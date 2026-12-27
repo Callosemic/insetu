@@ -5,14 +5,14 @@ LLM call telemetry schema, secret-scrubbed call logging, and per-session / per-t
 token and USD cost aggregation joined with model_catalog.json (God-Objects Wave 3.5).
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import logging
 from pathlib import Path
 import time
 from typing import Any, Dict, Optional, Sequence, Tuple
 import uuid
 
-from insetu.core.sdk import execution_frame, get_current_baggage, is_test_mode
+from insetu.core.sdk import execution_frame, get_current_baggage, hooks, is_test_mode
 from insetu.core.utils_core import BoundedCache, get_domain_cache_path, load_json_config
 
 
@@ -200,7 +200,8 @@ def record_llm_call_telemetry(
     err_str: str = "",
     ended_str: str = "",
 ) -> None:
-    """Scrubs outbound secrets and inserts a bounded row into llm.db's llm_telemetry table."""
+    """Scrubs outbound secrets and inserts a bounded row into llm.db's llm_telemetry table. Never raises: a failure is reported."""
+    failed = "couldn't be saved"
     try:
         from insetu.core.gather.context_assemble import (
             collect_workspace_secrets as _collect_secrets,
@@ -208,13 +209,13 @@ def record_llm_call_telemetry(
         )
         elapsed_ms = int(round((time.time() - t_start) * 1000))
         secrets_set = _collect_secrets(ctx)
-        safe_prompt = _scrub_secrets((prompt_joined or "")[:4000], secrets_set)
-        safe_resp = _scrub_secrets((resp_str or "")[:4000], secrets_set)
-        safe_err = _scrub_secrets((err_str or "")[:1000], secrets_set)
+        # Scrubbed whole, then cut: only a whole secret is recognized.
+        safe_prompt = _scrub_secrets(prompt_joined or "", secrets_set)[:4000]
+        safe_resp = _scrub_secrets(resp_str or "", secrets_set)[:4000]
+        safe_err = _scrub_secrets(err_str or "", secrets_set)[:1000]
         effective_sid = str(get_active_telemetry_session_id(ctx.workspace_id) or "").strip()
         effective_tmid = get_active_telemetry_turn_msg_id(ctx.workspace_id)
-        llm_conn = ctx.get_db("llm")
-        llm_conn.insert_or_replace("llm_telemetry", {
+        row = {
             "call_id": f"llm_{uuid.uuid4().hex[:12]}",
             "session_id": effective_sid,
             "turn_msg_id": effective_tmid,
@@ -235,13 +236,19 @@ def record_llm_call_telemetry(
             "error_message": safe_err,
             "prompt_excerpt": safe_prompt,
             "response_excerpt": safe_resp,
-        })
-        llm_conn.execute(
-            "DELETE FROM llm_telemetry WHERE call_id NOT IN (SELECT call_id FROM llm_telemetry ORDER BY timestamp DESC LIMIT 2000)"
-        )
-        llm_conn.commit()
+        }
+        # A failure rolls back: a transaction left open would keep this thread's later records from being saved too.
+        with ctx.get_db("llm") as llm_conn:
+            llm_conn.insert_or_replace("llm_telemetry", row)  # commits, so the record stays if the clean-up fails
+            failed = "was saved, but older records couldn't be cleared"
+            llm_conn.execute(
+                "DELETE FROM llm_telemetry WHERE call_id NOT IN (SELECT call_id FROM llm_telemetry ORDER BY timestamp DESC LIMIT 2000)"
+            )
     except Exception as exc:
-        logging.getLogger(__name__).debug("Failed to record LLM telemetry for %s: %s", caller_tag, exc)
+        message = f"The record of a model call ({caller_tag}) {failed}: {exc}"
+        logging.getLogger(__name__).warning("%s", message)
+        with suppress(Exception):  # nor may the report itself break the call
+            hooks.emit_system_error(source="LLM:Telemetry", error_type=type(exc).__name__, message=message, workspace_id=ctx.workspace_id)
 
 
 def _telemetry_columns(columns: Optional[Sequence[str]]) -> str:

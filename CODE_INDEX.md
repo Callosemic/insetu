@@ -1354,6 +1354,7 @@ insetu/
 │   │   │   │   ├── class FetchRefused(Exception) # A URL was refused before or during the fetch: wrong scheme, a non-public address, or a body over the cap.
 │   │   │   │   ├── class FetchHTTPError(Exception) # The server answered with an HTTP error status.
 │   │   │   │   ├── class FetchResult # A completed fetch: final URL after redirects, status, headers and the decoded (decompressed) body.
+│   │   │   │   ├── def open_fetch_stream(url) # POSTs to an endpoint a person configured (it may be private) and returns the open response, for a reply that is read as it arrives.
 │   │   │   │   └── def fetch_url(url) # The one way insetu makes an outbound HTTP request (S4).
 │   │   │   ├── store.js            # [Zustand Unified Data Flow (UDF) Store]
 │   │   │   ├── system.js           # System settings UI, SSE pipeline listeners, and recovery triggers.
@@ -2316,6 +2317,7 @@ insetu/
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
         │   └── class TestDevExecExposure(unittest.TestCase) # Tests that dev.exec is neither listed nor callable by MCP and is banned in routines.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...
+        │   ├── def test_a_secret_that_holds_another_is_removed_whole() # Whatever the order they are stored in.
         │   ├── class TestDevTelemetryAndScrubbing(unittest.TestCase) # Verifies S9 secret scrubbing on dev.db error tables, client_error ingestion, bounded get_dev_metrics previews, and extension BoundedCache pu...
         │   └── class TestDevModeGate(unittest.TestCase) # Dev routes switch on only with a restart: enabling dev in config at runtime does not open them.
         ├── test_direct_write_rule.py # Round 4: DIRECT_WRITE_BAN catches each write form and stays quiet on reads.
@@ -2420,6 +2422,14 @@ insetu/
         │   └── def test_web_chat_handoff_records_empty_ended(agent_workspace) # Guard: a resumed web_chat handoff writes its llm_telemetry row with ended='' rather than 'complete'.
         ├── test_llm_pool_precedence.py # Tests LLM routing precedence: saved pool, then explicit legacy settings, then the default pool.
         │   └── class TestLlmPoolPrecedence(unittest.TestCase) # Routing precedence: saved pool/profiles, then explicitly saved legacy settings, then the schema's default pool.
+        ├── test_llm_telemetry.py   # Tests for saving the record of a model call: what it keeps, and what happens when saving fails.
+        │   ├── def other_connection(agent_workspace) # Another thread's connection to the workspace's llm.db.
+        │   ├── def test_an_unsaved_record_is_reported_and_the_call_still_answers(agent_workspace, seed_api_llm_profile, caplog) # A warning in the log and one system error, both without the prompt or the reply.
+        │   ├── def test_an_excerpt_keeps_no_part_of_a_secret(agent_workspace, field, limit, column) # Wherever the excerpt ends: before, inside or right after the secret.
+        │   ├── def test_a_providers_error_isnt_cut_before_it_is_scrubbed(agent_workspace, seed_api_llm_profile) # A provider's answer may repeat a secret anywhere in the part that the record keeps.
+        │   ├── def test_a_failing_report_doesnt_break_the_call(agent_workspace) # Guard: whatever goes wrong with the report itself, the caller keeps its reply.
+        │   ├── def test_later_records_are_saved_after_one_that_failed(agent_workspace, other_connection) # A save that met a lock leaves nothing open on its connection, so reads and other writers can't block the next one.
+        │   └── def test_a_failed_clean_up_keeps_the_record_and_says_so(agent_workspace, caplog) # The record is saved before old ones are cleared: a clean-up that fails isn't reported as a lost record.
         ├── test_machine_authority.py # What machines may do, against the real app: no route returns a secret, MCP exposure and the routine ban agree, hidden capabilities aren't ca...
         │   ├── def run_scenario(name, timeout, env) # Executes a machine scenario subprocess and parses the JSON result from its stdout.
         │   ├── class TestMachineAuthority(unittest.TestCase) # Tests security boundaries, MCP exposure, origin constraints, and repository access protections for machines.
@@ -2483,6 +2493,14 @@ insetu/
         │   └── def test_bind_job_action_reports_the_servers_answer_before_the_job_ends() # Verifies that the job action binding correctly intercepts and reports intermediate server statuses.
         ├── test_outbound_fetch.py  # S4 tests: schemes, private and metadata addresses, person-allowed hosts, redirects into private addresses or other schemes, the connected-ad...
         │   ├── class TestOutboundFetch(unittest.TestCase) # fetch_url() against a local server: schemes, address policy, redirects, caps and error bodies.
+        │   ├── def two_servers(monkeypatch) # The server a caller names, and another one, with no proxy in between.
+        │   ├── def test_a_callers_headers_stay_with_the_address_it_named(two_servers, header) # On a redirect to another address only plain headers go along, and no further redirect returns the rest.
+        │   ├── def test_a_redirect_within_the_same_address_keeps_the_callers_headers(two_servers) # Guard: a server that moves a page within itself still gets the headers, over more than one step.
+        │   ├── def test_the_same_rule_holds_behind_a_proxy(two_servers, monkeypatch) # The origin is the one the caller named, not the proxy that every request connects to.
+        │   ├── def test_a_proxys_login_stays_with_the_proxy(two_servers, monkeypatch, streams) # Redirects to a server that isn't reached through the proxy, after one that is, don't take the proxy's login there.
+        │   ├── def test_the_same_address_means_scheme_host_and_port(start, target, kept) # Which redirects keep a caller's headers.
+        │   ├── def test_a_model_calls_key_stays_with_its_endpoint(two_servers, provider, decides) # Streaming and decision calls follow the same rule as fetch_url(), within the endpoint and away from it.
+        │   ├── def test_a_stream_that_never_answers_ends_at_its_timeout(two_servers) # Guard: a silent endpoint would otherwise hold the call, and its provider's slot, for good.
         │   └── class TestIngestUsesThePolicy(unittest.TestCase) # Ingest refuses file:// and private hosts in both parser modes, unless a person allowed the host.
         ├── test_outbox_sync.py     # Audit S2, S6, S8: queued edits go out while online, a save during a save is kept, insetu wires sutram's offline hooks.
         │   ├── def test_queued_edits_go_out_when_the_app_is_already_online() # Online with edits queued: they are sent without waiting for a reconnect.

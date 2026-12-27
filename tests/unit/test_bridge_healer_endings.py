@@ -26,7 +26,7 @@ def test_bridge_healer_records_exception_on_cutoff(agent_workspace, seed_api_llm
         f"{c_open} SEARCH\nX = 1\n{c_sep}\nX = 2\n{c_rep}"
     )
 
-    with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_healed_patch)):
+    with patch("insetu.core.llm.llm_drivers.open_fetch_stream", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_healed_patch)):
         sync_res = bridge_ctx.call(
             "bridge.sync",
             text=bad_patch,
