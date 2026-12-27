@@ -411,7 +411,7 @@ insetu/
 │   │   │   │   │   ├── def parse_plan_markdown(raw_text) # Parses plan.md YAML frontmatter and markdown task checklists into a PlanDocument.
 │   │   │   │   │   ├── def serialize_plan_markdown(plan) # Serializes a PlanDocument back to canonical markdown with frontmatter.
 │   │   │   │   │   ├── def get_plan_schema_directive() # Returns the prompt instruction directive for hierarchical plan generation.
-│   │   │   │   │   ├── def validate_plan_response(raw_text) # Validates an LLM output against the hierarchical plan contract.
+│   │   │   │   │   ├── def validate_plan_response(raw_text) # Validates LLM plan responses against the hierarchical plan contract, ensuring tasks have metadata.
 │   │   │   │   │   ├── def should_recommend_file_upgrade(tasks, is_ephemeral) # Returns True when an ephemeral plan is complex enough (>= 4 tasks or >= 6 target files or multi-repo) to suggest promoting to a file.
 │   │   │   │   │   ├── def normalize_active_plan_dict(raw_tasks) # Normalizes raw LLM or markdown task dicts into a canonical active_plan ledger, preserving completed tasks from existing_plan.
 │   │   │   │   │   ├── def format_active_plan_meta_projection(active_plan) # Projects `active_plan` for Bucket 3 (`meta`) and node prompts using Foveated Lens Decay: - The active task (`active_task_id`) is projected a...
@@ -428,7 +428,7 @@ insetu/
 │   │   │   │   │   ├── def get_context_slice_directive() # Returns the prompt instruction directive for fine-grained context slicing.
 │   │   │   │   │   └── def validate_context_slice_response(raw_text) # Validates an LLM output against the ContextSliceSchema contract.
 │   │   │   │   └── task_manage.py  # Extract TASK_MANAGE and pure checkbox-flip directive parsing out of schemas/plan.py into its own pure schema module.
-│   │   │   │       └── def extract_task_manage_directives(raw_text) # Extracts TASK_MANAGE directives and auto-detects checkbox flips in Markdown search/replace blocks.
+│   │   │   │       └── def extract_task_manage_directives(raw_text) # Extracts TASK_MANAGE directives and detects checkbox flip patterns in Markdown search/replace blocks.
 │   │   │   ├── session_errors.py   # Shared exception types for session ledger and turn settlement transaction failures (#114).
 │   │   │   │   ├── class SessionRewindError(LookupError) # Raised when a forward-rewind target message is missing, superseded, mismatched, or invalid.
 │   │   │   │   ├── class SessionNotFoundError(LookupError) # Raised inside a session transaction when the target session_id does not exist.
@@ -517,11 +517,11 @@ insetu/
 │   │   │   │   ├── def resolve_and_check_node_tier(node, routine, epistemic_mode, explicit_tier) # Resolves a node's effective tier role and enforces the active mode's floor when the node carries the step's mode.
 │   │   │   │   ├── def first_open_plan_task(active_plan) # Returns the active open task (by active_task_id if incomplete, else the first incomplete task), or None.
 │   │   │   │   ├── def clamp_mode_for_routine(epistemic_mode, routine) # Falls back to the routine's default_epistemic_mode when `epistemic_mode` is outside its declared mode_sections/default.
-│   │   │   │   ├── def resolve_auto_sub_routine(node, envelope, resolved_key) # Picks the sub-routine for a `type: routine` dispatch node: under /auto, pills/explicit modes take priority, then open-step kind, then classifier intent.
-│   │   │   │   ├── def resolve_step_state() # Deterministically settles (epistemic_mode, scope_mode) from pills, commands, active plan, piggybacked fast-call output, and routine defaults.
+│   │   │   │   ├── def resolve_auto_sub_routine(node, envelope, resolved_key) # Selects a sub-routine for a dispatch node by checking explicit modes, task kind, and finally defaults.
+│   │   │   │   ├── def resolve_step_state() # Deterministically resolves epistemic and scope modes from context, pills, routines, and piggybacked output.
 │   │   │   │   ├── def apply_piggybacked_step_state(envelope, parsed_payload, routine) # Stores valid epistemic_mode and scope_mode piggybacked on a fast LLM node's JSON output in dedicated envelope fields (ranked below pills, co...
 │   │   │   │   ├── def required_modes_for_routine(routine) # Returns the modes declared in frontmatter `mode_sections: [...]` (or `default_epistemic_mode`) that a mode-sectioned routine must cover.
-│   │   │   │   ├── def format_invalid_kind_feedback(invalid_items) # Formats a same-hop refusal note listing invalid TASK_MANAGE kinds and the six valid kinds.
+│   │   │   │   ├── def format_invalid_kind_feedback(invalid_items) # Formats a refusal note listing invalid task kinds and identifying the set of supported epistemic modes.
 │   │   │   │   └── def format_invalid_uri_feedback(invalid_items) # Formats a same-hop refusal note listing invalid TASK_MANAGE URIs.
 │   │   │   ├── turn_settlement.py  # Atomic turn settlement coordinator composing session_ledger SQL writers and plan_ledger pure reductions in one BEGIN IMMEDIATE transaction.
 │   │   │   │   ├── def settle_completed_turn(ctx) # Atomically settles a completed turn (plan updates, session state, compaction markers, assistant message); writes nothing for a void turn (st...
@@ -560,14 +560,14 @@ insetu/
 │   │   ├── bridge/                 # Yomama Sync Bridge and AST validation engine.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   ├── bridge.js           # [Sync Bridge Payload UI]
-│   │   │   │   └── class InSetuExtBridge # Orchestrates multi-surface bridge sync, manual triage, and auto-heal patch commitments.
+│   │   │   │   └── class InSetuExtBridge # Orchestrates multi-surface bridge sync, manual triage, and auto-healing of patch commitments.
 │   │   │   ├── bridge_apply.py     # The bridge's apply stage: a file group's blocks applied in memory on the transaction's working tree.
-│   │   │   │   ├── def apply_group(tx, group) # Applies a group's blocks (or replays its tier-1 result) and runs its syntax gate.
+│   │   │   │   ├── def apply_group(tx, group) # Applies a group's patches to the transaction's working tree in memory, handling directives and syntax gating.
 │   │   │   │   ├── def report_unreached(tx) # The stages stopped at a file this caller may not read: the blocks with no answer yet get theirs.
 │   │   │   │   └── def close_batch(tx) # A batch that moves content between files gets its syntax gate once, over every file it touched.
 │   │   │   ├── bridge_ast.py       # Yomama v4 AST symbol relocation, token-aware renaming, and commit message synthesis.
 │   │   │   │   ├── class AlreadyThere(Exception) # A RELOCATE whose target already has what it would bring.
-│   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Moves a symbol, or a comma-separated list of them, whole or not at all: see `_relocate`.
+│   │   │   │   ├── def apply_ast_relocate_in_memory(source_content, target_content, source_uri, target_uri, ...) # Moves a symbol, for code also a comma-separated list of them, whole or not at all.
 │   │   │   │   ├── def apply_ast_rename_to_content(filepath, content, target_symbol, new_symbol) # Token-aware symbol renamer for a single file buffer.
 │   │   │   │   ├── def resolve_scope_files(workspace_id, scope_prefix, allowed_repos) # Resolves a URI prefix or glob pattern (e.g.
 │   │   │   │   └── def generate_commit_message_from_ledger(ctx, repo, transaction_id, limit) # Synthesizes a Conventional Commit message and Transaction-ID trailers directly from recent bridge_ledger intent comments (<<<<<<< COMMENT).
@@ -586,18 +586,18 @@ insetu/
 │   │   │   │   ├── def is_protected(tx, uri) # akasa's answer for a file, asked once per file and batch, with the workspace: some files are protected from machines only (prompts, routines...
 │   │   │   │   ├── def identity_refusal(tx, identity_uri, allow_protected) # The banned-target rule on a resolved file, judged by what a link names.
 │   │   │   │   ├── def identity_checks(tx, identity_uri, ident, allow_protected) # (message, flag) when a resolved file may not be written by this batch, else None: the banned-target rule on its identity, then the pinned-re...
-│   │   │   │   ├── def header_refusal(tx, group) # (message, flag) when a group's header is refused before anything is applied; bans and pins compare identities.
+│   │   │   │   ├── def header_refusal(tx, group) # Determines if a patch header is refused based on workspace, folder, identity, or text rules.
 │   │   │   │   ├── def not_text(tx, uri, ident) # (message, flag) for a file that is on disk but can't be read as text, else None.
 │   │   │   │   ├── def refuse_header(tx, target_file, refusal) # Reports a failed patch status to the transaction for a given file and refusal reason.
 │   │   │   │   ├── def genesis_overwrite_gate(tx, cell_id, target_file, patch_tel, ...) # A new file's block that lands on an existing file waits for a person (OVERWRITE_EXISTING); True when it waits.
 │   │   │   │   ├── def record_authorship(tx, patch) # Authorship (round 4), per block: who wrote its content (the batch's author, or the machine for a block the healer rewrote beyond a match fix...
 │   │   │   │   ├── def close_checks(tx) # Orders the patches, records the files each one changed (`changed_files`: what a patch is judged by from here on, never the one file it is re...
-│   │   │   │   ├── def session_rule(tx) # The session's read-only files, before the commit (the same rule as akasa's write gate).
+│   │   │   │   ├── def session_rule(tx) # Enforces session-wide read-only file constraints on a transaction before ledger commitment.
 │   │   │   │   ├── def only_waiting(tx, waiting) # A protected change that wasn't handed to the handler, or that it didn't take, waits for no one: a patch with no file in `waiting` loses the...
 │   │   │   │   ├── def refused_delete(tx, uri) # Why a protected file's delete would be refused, asked before a person is asked to confirm it, else None.
-│   │   │   │   └── def ask_protected(tx) # Asks first (ADR 0116): a batch with a protected change the handler would refuse is refused whole, before anything is written, in a dry run a...
+│   │   │   │   └── def ask_protected(tx) # Refuses an entire patch batch if it violates protection rules, adhering to ADR 0116.
 │   │   │   ├── bridge_commit.py    # The bridge's commit stage: the working tree compiled to plain operations, written through akasa's one door as one batch, then the ledger.
-│   │   │   │   ├── def recheck_disk(tx) # Fails the transaction when a file it changes was modified on disk while it was evaluated.
+│   │   │   │   ├── def recheck_disk(tx) # Fails the transaction if any changed file's disk baseline has drifted since evaluation began.
 │   │   │   │   ├── def settle(tx)  # Writes and records every changed file, or marks a dry run evaluated; then sets the final status.
 │   │   │   │   ├── class WritesNotConfirmed(Exception) # akasa didn't confirm the plain writes within LANDING_TIMEOUT_SECONDS: each may have landed, may still land, or may fail; nothing says which...
 │   │   │   │   └── def write_batch(tx, ops) # Sends the batch through akasa's door (checked and refused whole), waits for it to land, then hands protected changes to their handler; returns what landed, the failures and the handler's answers.
@@ -654,11 +654,11 @@ insetu/
 │   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was evaluated, not written, whole.
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   ├── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
-│   │   │   │   ├── function needsNewText(patch) # Whether a patch is unresolved over its own text, not over a write that was refused or failed: only then can a repair help.
-│   │   │   │   └── function touchedFiles(telemetry) # The files a transaction changed; if it changed none, the ones its patches name (a scope over every repository names none).
+│   │   │   │   ├── function needsNewText(patch) # Whether new patch text can help a failed patch: the bridge says so where the failure is made, and every repair button goes by it.
+│   │   │   │   └── function touchedFiles(telemetry) # Returns the list of files modified by a transaction or the list of files named in its patches if no modifications occurred.
 │   │   │   ├── bridge_syntax.py    # Whole-buffer syntax validation and the per-file blame-and-rollback syntax gate.
 │   │   │   │   ├── def validate_buffer_syntax(ctx, resolved_path, new_content) # Validates full-buffer syntax for .json, .py, and .js/.ts/.mjs files.
-│   │   │   │   └── def isolate_syntax_errors(tx, target_uris) # Rolls back the block that broke a file's syntax, keeping its valid siblings.
+│   │   │   │   └── def isolate_syntax_errors(tx, target_uris) # Validates file buffers and rolls back chunks that cause syntax errors while preserving valid sibling edits.
 │   │   │   ├── bridge_telemetry.py # Turn-partitioned session & routine telemetry compiler (`00_session_overview.txt` + `turn_<NNN>_dossier.txt`), `.zip` diagnostic bundle build...
 │   │   │   │   ├── def select_session_bridge_heals(ctx, session_id) # Reads bridge_heal_audit rows scoped strictly to `session_id` when given, or workspace-wide when None.
 │   │   │   │   ├── def find_unsettled_bridge_commit(ctx) # Queries bridge_ledger for the newest transaction since since_ts touching tracked_files.
@@ -668,16 +668,16 @@ insetu/
 │   │   │   │   ├── def build_session_telemetry_zip_payload(ctx, data) # Builds the JSON-serializable base64 .zip response payload for bridge/telemetry_zip.
 │   │   │   │   └── def compile_ai_telemetry_context(ctx, limit, session_id, turn_msg_id, ...) # Compiles session telemetry and bridge heal case studies into a manifest for the context compiler.
 │   │   │   ├── bridge_textedit.py  # Finds and applies TEXTEDIT blocks by their words.
-│   │   │   │   └── def apply_textedit_in_memory(content, block, silent) # Applies a <<<<<<< TEXTEDIT inline prose diff block ({-delete}} / {{+insert}}) using exact or soft-wrap-normalized character span matching.
+│   │   │   │   └── def apply_textedit_in_memory(content, block, silent) # Applies a <<<<<<< TEXTEDIT block ({{-delete}} / {{+insert}}), given as the text before and after it (`search`, `replace`).
 │   │   │   ├── bridge_transaction.py # The one transaction object the stages pass along (request, groups, identities, timelines, results, surface, author).
 │   │   │   │   ├── def status_bucket(status) # Maps a status string to its corresponding bucket name, defaulting to "failed".
 │   │   │   │   ├── class FileTimeline # Single Source of Truth for one file's state progression B_0 -> B_1 -> ... across a Bridge transaction.
-│   │   │   │   ├── class BridgeWorkingTree # Speculative VFS overlay for a single Bridge transaction (the apply stage's).
-│   │   │   │   ├── class BridgeTransaction # One batch of patch text on its way through the stages.
+│   │   │   │   ├── class BridgeWorkingTree # Speculative VFS overlay for a single Bridge transaction that manages file timelines and move redirection.
+│   │   │   │   ├── class BridgeTransaction # Represents a transaction batch, tracking resolution, refusals, timelines, and commit telemetry through stages.
 │   │   │   │   ├── def compile_operations(tx) # The working tree as akasa's plain operations: save, delete, move, or a save that removes the old name.
 │   │   │   │   └── def op_files(op) # The files an operation changes: its file, a move's destination, a save's old name.
 │   │   │   ├── bridge_vfs.py       # The bridge's entry point: parse -> resolve -> check -> apply -> commit over one transaction object.
-│   │   │   │   ├── def process_sync_transaction(vfs, workspace_id, data, sister_repos, ...) # Runs the five stages for one batch (surface and author named by the caller).
+│   │   │   │   ├── def process_sync_transaction(vfs, workspace_id, data, sister_repos, ...) # Executes the five stages of a bridge transaction: parsing, resolving, checking, applying, and committing.
 │   │   │   │   └── def execute_bridge_sync(workspace_id, data, ctx) # Executes a full Yomama Bridge dry-run or live commit transaction.
 │   │   │   ├── bridge_window.py    # Stripped-line SequenceMatcher and declaration/symbol window locator for failed Yomama Bridge anchors.
 │   │   │   │   ├── def has_distinctive_anchor_line(content, search_str) # Fast pre-check before running multi-tier apply_block_in_memory on fuzzy candidate files: Returns True if `search_str` is empty (genesis) or...
@@ -685,7 +685,7 @@ insetu/
 │   │   │   │   └── def extract_windowed_buffer_context(filepath, buffer_text, failed_blocks, window_radius, ...) # Extracts high-signal windowed slices from `buffer_text` for the AI patch healer: - Always includes the top module header (`Lines 1..40`) on...
 │   │   │   ├── confirmations.py    # The bridge's authority checks: only a person confirms a candidate file, and the session rule before the ledger records anything.
 │   │   │   │   ├── def machine_confirmation_refusal(data) # The refusal when a call that a person didn't start (origin 'ui' or 'cli') supplies a confirmation, else "".
-│   │   │   │   └── def refuse_session_writes(telemetry, workspace_id, written, dry_run) # Fails the transaction (can_commit False, with the reason) when the session rule refuses a file it would write.
+│   │   │   │   └── def refuse_session_writes(telemetry, workspace_id, written, dry_run) # The reason when the session rule refuses a file the transaction would write, else "".
 │   │   │   ├── engine_bridge.py    # [Yomama Sync Bridge Transaction Logic]
 │   │   │   │   ├── class BridgeLedgerRecord(TypedDict) # Typed schema for a single bridge_ledger database row.
 │   │   │   │   ├── class BridgeHistoryResponse(TypedDict) # Response schema returning paginated bridge transaction receipts.
@@ -716,15 +716,15 @@ insetu/
 │   │   │   │   ├── def directive_raw_ends(block) # The FROM/TO/FILE ends of a RELOCATE, MOVE, ARCHIVE or DELETE block as the patch wrote them.
 │   │   │   │   ├── def scope_matcher(scope_prefix) # The test bridge_ast.resolve_scope_files applies to each workspace file for a RENAME SCOPE, so the read-only gate checks the files the bridge...
 │   │   │   │   ├── def lost_search_lines(marks) # The `=======` lines, among a text's cleaned lines, that a REPLACE line closes before any other block opens.
-│   │   │   │   ├── def parse_blocks(text, header_spellings) # Compiler-grade two-phase Lexer + Lookahead Parser for Yomama Bridge payloads (keyed by canonical file URI; when `header_spellings` is given,...
+│   │   │   │   ├── def parse_blocks(text, header_spellings) # Compiler-grade parser that extracts Yomama Bridge directives and code blocks while healing common formatting issues.
 │   │   │   │   ├── def flatten_parsed_blocks(parsed_structure) # Returns a flat list of (raw_target_file, block_index_in_file, block_dict) sorted strictly by the canonical 0..n creation order ('order') in...
 │   │   │   │   ├── def serialize_block_chunk(block, filepath, include_file_header, include_id) # Single Source of Truth serializer for a single Yomama block dict.
 │   │   │   │   └── def serialize_blocks_to_yomama(file_to_blocks) # Serializes a mapping of filepath -> block dicts into canonical Yomama patch text.
 │   │   │   ├── pasted_text.py      # The clean-up of chat text, moved from parser.py as it was, and one new function: it cuts given blocks out of a text, with the fence that hel...
-│   │   │   │   ├── def find_blocks(text) # Every closed block in the text, in order.
+│   │   │   │   ├── def find_blocks(text) # Parses and returns a list of all complete Yomama Bridge directive and code blocks found in the provided text.
 │   │   │   │   ├── def mark_blocks(text, blocks, cut) # `text` with a CUT_MARK in place of each `cut` one of its `blocks`.
 │   │   │   │   ├── def close_cuts(text) # Takes the marks out of `text`, each with the code fence that held nothing else.
-│   │   │   │   └── def strip_yomama_blocks_keep_prose(raw_text) # Strips raw Yomama patch blocks and empty code fences while preserving surrounding conversational prose.
+│   │   │   │   └── def strip_yomama_blocks_keep_prose(raw_text) # The prose around a reply's patch and probe blocks, with the code samples in it as written.
 │   │   │   └── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │       ├── patch_healer.md # Built-in module prompt template for the Fast-Tier Yomama Bridge n-1 Patch & Syntax Auto-Healer (projected at ctx://prompts/.templates/bridge...
 │   │   │       └── yomama_patch_protocol.md # Built-in prompt template defining the Yomama Bridge SEARCH/REPLACE patch syntax.
@@ -800,18 +800,18 @@ insetu/
 │   │   │   │   ├── class FileSearchPayload(TypedDict) # Request schema for full-text workspace search queries.
 │   │   │   │   ├── def api_fs_search(ctx) # Searches workspace files matching a text query and returns line snippets.
 │   │   │   │   ├── class FileMovePayload(TypedDict) # Request schema naming source and destination URIs for a VFS move/rename.
-│   │   │   │   ├── def api_fs_move(ctx) # Moves or renames a workspace file or directory through the VFS barrier.
+│   │   │   │   ├── def api_fs_move(ctx) # Moves or renames workspace files, enforcing read-only template guardrails.
 │   │   │   │   ├── class FileActionPayload(TypedDict) # Request schema targeting a single VFS file or directory for archive/delete.
-│   │   │   │   ├── def api_fs_archive(ctx) # Archives a workspace file or directory into the repository archive folder.
-│   │   │   │   ├── def api_fs_delete(ctx) # Deletes a workspace file or empty directory through the VFS barrier.
+│   │   │   │   ├── def api_fs_archive(ctx) # Archives workspace files by moving them to an archived/ subdirectory while validating template access.
+│   │   │   │   ├── def api_fs_delete(ctx) # Permanently deletes workspace files through the VFS barrier with template access validation.
 │   │   │   │   ├── class BulkMutationItem(TypedDict) # Schema describing one file or folder entry in a bulk VFS operation.
 │   │   │   │   ├── class FileBulkPayload(TypedDict) # Request schema for atomic multi-item VFS move, archive, or delete batches.
-│   │   │   │   ├── def api_fs_bulk(ctx) # Executes an atomic multi-item VFS move, archive, or delete batch off-thread.
+│   │   │   │   ├── def api_fs_bulk(ctx) # Executes atomic batches of VFS move, archive, or delete operations with template guardrail enforcement.
 │   │   │   │   ├── class FileUploadRequest(TypedDict) # Multipart upload schema for binary files into a target VFS directory.
 │   │   │   │   ├── class FileUploadResponse(TypedDict) # Response schema returning the saved canonical URI of an uploaded file.
-│   │   │   │   ├── def api_fs_upload(ctx) # Native multipart/form-data uploader that asks authorize_vfs_write for every destination before writing any.
+│   │   │   │   ├── def api_fs_upload(ctx) # Native multipart/form-data uploader.
 │   │   │   │   ├── class FileSavePayload(TypedDict) # Request schema for VFS file writes with optional OCC base_hash.
-│   │   │   │   └── def api_fs_save(ctx) # Universal save-back endpoint with 3-way OCC merge and explicit path routing guardrails.
+│   │   │   │   └── def api_fs_save(ctx) # Saves text content using 3-way OCC merging and path-based write guardrails for file system integrity.
 │   │   │   ├── fs.js               # [Virtual File System Modals & UI]
 │   │   │   │   ├── function bindDownloadDrag(e, filename, fetchUrl) # Attaches native DownloadURL drag-and-drop metadata to a file card or link.
 │   │   │   │   ├── function isFileGitModified(filepath) # Returns true when a file has uncommitted Git modifications in AppStore.manifest.
@@ -907,14 +907,14 @@ insetu/
 │   │   │   ├── context_assemble.py # Unified RAG funnel (context.assemble) and Hebbian affinity graph.
 │   │   │   │   ├── def project_resource_lens(ctx, uri, lens, **params) # Universal Representational Lens Projector projecting vfs://, ctx://, msg://, and mddb:// URIs across full, diff, slice, outline, and genesis.
 │   │   │   │   ├── def detect_external_edits(ctx, filepaths) # SHA-256 External Edit Detection (Section 3.1): Compares live disk SHA-256 of working_set files against the latest bridge_ledger post_patch_h...
-│   │   │   │   ├── def assemble_context_payload(ctx, edit_targets, user_message, strategy, ...) # Assembles volatility-ordered 3-tier context + neighborhood CODE_INDEX outline, registers turn_*_context.txt in manifest_ledger, and scrubs secrets.
+│   │   │   │   ├── def assemble_context_payload(ctx, edit_targets, user_message, strategy, ...) # Assembles a multi-tier context payload for RAG, applying slicing, secret scrubbing, and nonce-based envelope protection.
 │   │   │   │   ├── def new_quickpack_uri() # A name of its own for each pack: two made in the same second never share a file.
 │   │   │   │   ├── def compile_ephemeral_quickpack(ctx, base_uri, header_block, text_blocks, ...) # Compiles an ephemeral Quickpack context artifact, flushes the VFS barrier, and registers its chunks.
-│   │   │   │   ├── def pack_envelope_working_set(ctx, envelope, ordered_nodes, history_messages, ...) # Single-Seam Working-Set Context Packer: Projects all working-set artifacts on `envelope` in bucket volatility order, records `served_lens`,...
+│   │   │   │   ├── def pack_envelope_working_set(ctx, envelope, ordered_nodes, history_messages, ...) # Compiles full and delta context payloads from working-set artifacts, recording metadata for each session node.
 │   │   │   │   ├── def resolve_envelope_query_directives(ctx, envelope, directives, clamp_fn) # Parses `<<<<<<< QUERY_CONTEXT` lines (`+ vfs://...`, `- vfs://...`, `msg://<id>`) into `(clamped_add_uris, clamped_drop_uris)`, materializin...
 │   │   │   │   ├── def readable_by_query(ctx, uri) # True when a QUERY_CONTEXT directive may read `uri`: any ctx:// volume, or a vfs:// file inside the workspace topology.
-│   │   │   │   ├── def resolve_query_context(ctx, query_text) # Resolves single-hop topology-confined symbolic/file read directives and msg:// session message recalls.
-│   │   │   │   └── def heal_missing_ephemeral_quickpack(ctx, base_uri, parsed_entry) # Re-materializes a missing `quickpack_*` / `turn_*` context artifact from active session checkpoints or manifest file lists.
+│   │   │   │   ├── def resolve_query_context(ctx, query_text) # Resolves file slice, symbol definition, or chat message recall directives with single-hop topology confinement.
+│   │   │   │   └── def heal_missing_ephemeral_quickpack(ctx, base_uri, parsed_entry) # Attempts to restore missing context artifacts from session checkpoints or re-compiled spec specifications.
 │   │   │   ├── engine_gather.py    # [Context Compiler and Workflow Batch routing]
 │   │   │   │   ├── def compile_context_payload(workspace_id, output_dir, base_uri, header_block, ...) # Universal compiler for all system contexts (Gather, Git, Flow).
 │   │   │   │   ├── def handle_topology_resolved(workspace_id, dirty_repos, dirty_buckets, events, **kwargs) # Stage 2 Slew Limiter: Catches resolved topology and schedules a delayed RAG compilation.
@@ -928,7 +928,7 @@ insetu/
 │   │   │   │   ├── def vacuum_unaccounted_cache_on_complete(workspace_id, **kwargs) # Terminal Mark-and-Sweep Garbage Collector: Runs strictly AFTER all compilation DAG steps have updated manifest_ledger.
 │   │   │   │   ├── class QueryContextPayload(TypedDict) # Request schema for single-hop QUERY_CONTEXT reads or standalone Quickpack compilation.
 │   │   │   │   ├── def api_gather_context_assemble(ctx) # Assembles volatility-ordered 3-tier turn context payloads via assemble_context_payload.
-│   │   │   │   ├── def api_gather_context_query(ctx) # Resolves single-hop symbolic read directives or compiles a standalone Quickpack when compile_quickpack=True.
+│   │   │   │   ├── def api_gather_context_query(ctx) # Endpoint for resolving symbolic read directives or compiling ephemeral Quickpacks for context exports.
 │   │   │   │   ├── class ClearQuickpacksResponse(TypedDict) # Response schema reporting deleted quickpack file counts.
 │   │   │   │   ├── def api_clear_quickpacks(ctx) # Purges all temporary quickpack context exports and clears the ephemeral artifact ledger.
 │   │   │   │   ├── class PackSelectionPayload(TypedDict) # Request schema for packing selected files and folders into a Quickpack.
@@ -959,8 +959,8 @@ insetu/
 │   │   │   │   ├── def project_session_msg_lens(ctx, session_id, s_row, clean_lens) # Projects a session into outline, slice, or full-detail view using the msg:// Lens Contract.
 │   │   │   │   └── def project_turn_dossier(ctx, rk) # Renders the complete forensic turn dossier (`turn_<NNN>_dossier.txt`) for `msg://<message_id>`.
 │   │   │   ├── query_pack.py       # The pack for pasted QUERY_CONTEXT and TEXT_SEARCH blocks: only the named parts, the search's lines with the functions around them, notes for...
-│   │   │   │   ├── def compile_query_quickpack_from_spec(ctx) # Compiles (or heals) a standalone Quickpack from parsed QUERY_CONTEXT lines and TEXT_SEARCH terms.
-│   │   │   │   └── def compile_query_quickpack(ctx, raw_text) # Compiles a standalone Quickpack from any QUERY_CONTEXT and/or TEXT_SEARCH blocks in `raw_text`.
+│   │   │   │   ├── def compile_query_quickpack_from_spec(ctx) # Compiles or heals a standalone Quickpack based on parsed query context lines and search terms.
+│   │   │   │   └── def compile_query_quickpack(ctx, raw_text) # Compiles a Quickpack from QUERY_CONTEXT and TEXT_SEARCH blocks extracted from the provided raw text.
 │   │   │   ├── rag_proximity.py    # Hebbian co-occurrence affinity graph (affinity_edges), deterministic blast-radius assembler, and CODE_INDEX.md subtree outline slicer.
 │   │   │   │   ├── def clamp_rag_files_to_topology(ctx, candidate_files, allowed_repos, max_files, ...) # Clamps and resolves LLM-selected RAG file URIs against topology_ledger within allowed_repos.
 │   │   │   │   ├── def describe_unresolved_rag_path(ctx, raw_path, allowed_repos, prefix_label) # Formats a diagnostic message with closest tracked `topology_ledger` candidates when a scout/probe path fails to resolve.
@@ -1005,7 +1005,7 @@ insetu/
 │   │   │   ├── python.py           # Consolidate Python AST symbol extraction, normalized body hashing, file description, and interface slicing in PythonLanguageProvider.
 │   │   │   │   ├── def format_py_signature(node) # Formats a canonical, coordinate-free Python class or function signature.
 │   │   │   │   ├── def compute_normalized_py_body_hash(node, fallback_slice) # Computes an 8-char SHA-256 hash of a Python AST node's body (excluding leading docstring).
-│   │   │   │   └── class PythonLanguageProvider(BaseLanguageProvider) # Python AST language provider with zero external package dependencies.
+│   │   │   │   └── class PythonLanguageProvider(BaseLanguageProvider) # Provides Python AST analysis for symbol extraction, import-time dependency checking, and interface slicing.
 │   │   │   └── rust.py             # Create RustLanguageProvider in insetu/core/languages/rust.py with body_hash, snippet, and symbol slice extraction.
 │   │   │       └── class RustLanguageProvider(BaseLanguageProvider) # Rust language provider for AST inspection and interface extraction.
 │   │   ├── llm/                    # Universal multi-provider LLM gateway and streaming proxy.
@@ -1018,10 +1018,10 @@ insetu/
 │   │   │   │   ├── class LlmResolveTargetPayload(TypedDict) # Query schema naming the cognitive tier and profile to resolve.
 │   │   │   │   ├── def api_llm_resolve_target(ctx) # Resolves execution target metadata for a cognitive tier without exposing plaintext API keys.
 │   │   │   │   ├── def validate_output_schema(raw_text, output_schema) # Universal Output Schema Bouncer: Validates LLM text against named built-in contracts ('yomama_patch', 'intent_classification', 'json') or a...
-│   │   │   │   ├── def api_llm_complete(ctx) # Executes an LLM inference turn with tier routing, output_schema retries, and telemetry recording.
+│   │   │   │   ├── def api_llm_complete(ctx) # Executes an LLM inference turn with tier routing, output_schema validation, and telemetry recording.
 │   │   │   │   ├── class AudioTranscribePayload(TypedDict) # Request schema for push-to-talk audio transcription payloads.
 │   │   │   │   ├── def api_llm_transcribe(ctx) # Transcribes uploaded audio snippets through the configured speech endpoint.
-│   │   │   │   ├── def api_chat_completions(ctx) # Streams Server-Sent Events (SSE) inference chunks for interactive chat completions.
+│   │   │   │   ├── def api_chat_completions(ctx) # Streams Server-Sent Events inference chunks while stripping internal metadata and routing to configured providers.
 │   │   │   │   ├── class LlmProfilesSavePayload(TypedDict) # Request schema for updating compute endpoints, profiles, or active_profile_id.
 │   │   │   │   ├── def api_llm_profiles(ctx) # Lists or updates the Compute Endpoint Pool, Cognitive Configuration Profiles, and active_profile_id.
 │   │   │   │   ├── def api_llm_decide(ctx) # Executes a fast binary or multi-class decision evaluation using the 'decision' tier with fallback to 'fast'.
@@ -1034,13 +1034,15 @@ insetu/
 │   │   │   │   └── def export_public_llm_catalog_file(out_path, workspace_id) # Headless static exporter for CI / GitHub Actions / Cloudflare Pages: Harvests the live multi-provider model & token pricing catalog and writ...
 │   │   │   ├── llm_drivers.py      # Physical admission control semaphores and streaming/decision protocol drivers extracted from engine_llm.py (God-Objects Wave 3.5).
 │   │   │   │   ├── def get_provider_semaphore(provider, max_parallel, endpoint_id) # Physical Admission Control Semaphore per Compute Endpoint (or fallback provider): - claude_cli: hard-clamped to 1 (local pseudo-TTY binary).
-│   │   │   │   ├── def stream_anthropic(api_key, model, messages, system_prompt) # Streams SSE inference chunks from the Anthropic Messages API with ephemeral prompt caching.
+│   │   │   │   ├── class InferenceText(str) # Completed reply string carrying how the stream ended ('complete', 'unstated', or '').
+│   │   │   │   ├── class InferenceError(str) # Error text string carrying the stream ending and any partial reply text (F8 2-tuple compatibility).
+│   │   │   │   ├── def stream_anthropic(api_key, model, messages, system_prompt) # Streams Anthropic API chunks with ephemeral prompt caching and error event formatting.
 │   │   │   │   ├── def run_audio_transcription(provider, api_key, model, audio_base64, ...) # Executes multimodal audio transcription via the configured provider driver.
-│   │   │   │   ├── def stream_gemini(api_key, model, messages, system_prompt) # Streams SSE inference chunks from the Google Gemini API with preview model fallback and Python 3.10-safe error formatting.
-│   │   │   │   ├── def stream_openai_compatible(base_url, api_key, model, messages, ...) # Streams inference from any OpenAI-compatible /v1/chat/completions endpoint (Ollama, LM Studio, vLLM, llama.cpp, OpenAI).
+│   │   │   │   ├── def stream_gemini(api_key, model, messages, system_prompt) # Streams Gemini API chunks with model-preview fallbacks and error handling.
+│   │   │   │   ├── def stream_openai_compatible(base_url, api_key, model, messages, ...) # Streams inference from any OpenAI-compatible API endpoint with provider-specific error handling.
 │   │   │   │   ├── def stream_claude_cli(model, messages, system_prompt) # Disabled: answers with one error event and starts nothing (CLAUDE_CLI_DISABLED).
 │   │   │   │   ├── def run_decisions_inference(base_url, api_key, model, messages, ...) # Executes a TypeSafe Jev / System-One decision call against POST /api/alpha/decisions (supported natively by OpenRouter and TypeSafe endpoint...
-│   │   │   │   └── def run_single_inference(provider, api_key, model, messages, ...) # Acquires the endpoint admission semaphore and aggregates a complete inference response from the active driver.
+│   │   │   │   └── def run_single_inference(provider, api_key, model, messages, ...) # Acquires admission semaphores and aggregates complete inference responses from configured LLM drivers.
 │   │   │   ├── llm_pool.py         # Compute endpoint pool, cognitive profile normalization, and semantic tier-to-target resolution extracted from engine_llm.py.
 │   │   │   │   ├── def get_compute_pool_and_profiles(ctx) # Returns the normalized compute endpoint pool, configuration profiles, and active_profile_id.
 │   │   │   │   └── def resolve_tier_execution_target(ctx, tier, profile_id) # Resolves a semantic cognitive tier + optional profile_id into a concrete execution target dict: { "endpoint_id": str, "provider": str, "mode...
@@ -1053,7 +1055,7 @@ insetu/
 │   │   │       ├── def get_cached_catalog_rates(workspace_id) # Reads and caches (input_cost_per_1m, output_cost_per_1m) rates by model ID from model_catalog.json.
 │   │   │       ├── def get_model_context_length(workspace_id, model_id) # Returns context_length for model_id from model_catalog.json, defaulting to 200,000.
 │   │   │       ├── def estimate_call_cost_usd(workspace_id, tier, model_id, prompt_tokens, ...) # Computes the USD cost (or imputed thinking-tier cost for web_chat) for a single inference call.
-│   │   │       ├── def record_llm_call_telemetry(ctx) # Scrubs outbound secrets and inserts a bounded row into llm.db's llm_telemetry table.
+│   │   │       ├── def record_llm_call_telemetry(ctx) # Scrubs secrets and logs LLM call metrics to llm.db, maintaining a bounded 2000-row history.
 │   │   │       ├── def select_session_llm_calls(ctx, session_id) # One session's `llm_telemetry` rows: strictly calls tagged with `session_id`; workspace-wide when `session_id` is None.
 │   │   │       ├── def select_turn_llm_calls(ctx, turn_msg_id, session_id, start_ts, ...) # One turn's `llm_telemetry` rows: calls tagged with the turn's message, plus its session's untagged calls during it.
 │   │   │       ├── def compute_session_tier_telemetry(ctx, since_ts, session_id) # Aggregates per-tier token usage and estimated USD cost from llm_telemetry joined with model_catalog.json.
@@ -1744,7 +1746,7 @@ insetu/
 │   │   │   │   └── def declare_notes_topology(ctx, target_repos, ledger_events, workspace_id, **kwargs) # Declares the notes library to the Gather engine for centralized chunking and context compilation.
 │   │   │   └── ext_notes.js        # Note-taking editor and browser.
 │   │   │       ├── class InSetuExtNotesModals # Provides a modal interface for creating new markdown notes with repository, bucket, and tag metadata.
-│   │   │       ├── class InSetuExtNotesEditor # Provides an editor modal for modifying note content and frontmatter, supporting VFS mutations and file deletion.
+│   │   │       ├── class InSetuExtNotesEditor # Provides an editor modal for modifying note content, metadata, and frontmatter with VFS deletion support.
 │   │   │       └── class InSetuExtNotes # Main view component for listing, filtering, and managing notes with VFS synchronization and manifest integration.
 │   │   ├── preview/                # Managed dev server supervisor and live web application previewer.
 │   │   │   ├── __init__.py         # Module initialization.
@@ -1873,7 +1875,7 @@ insetu/
 │   │   │   │   ├── class InSetuTrackerTicket # UI component rendering an individual Kanban ticket card with status, dependencies, and metadata.
 │   │   │   │   ├── class InSetuExtTracker # Main Kanban board controller managing task state, UI tabs, and global extension event listeners.
 │   │   │   │   ├── class InSetuExtTrackerModals # Handles the state and display logic for various tracker-related modal windows and ticket editors.
-│   │   │   │   ├── class InSetuTrackerEditProjection # Provides an editable view for ticket frontmatter with real-time synchronization and deletion support.
+│   │   │   │   ├── class InSetuTrackerEditProjection # Provides an editable view for ticket frontmatter with synchronization, deletion, and Kanban state updates.
 │   │   │   │   └── class InSetuExtTrackerSettings # Manages configuration for the tracker extension including custom schemas, repo mappings, and migration states.
 │   │   │   └── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │       ├── housekeeping_tracker_phase.md # Protocol for closing completed tracker tickets in sys.tracker_dir and generating retrospective changelog epics at session closeout.
@@ -2093,10 +2095,10 @@ insetu/
         ├── route_auth_probe.py     # Probe helper for test_route_auth_inventory.py: boots inSetu (or the lifeboat) in a throwaway workspace and reports which routes answer without a valid token.
         │   └── def main(mode, out_path) # Boots the application in a temporary workspace to probe and report authentication status of all routes.
         ├── test_agent_orchestrator_and_mcp.py # Unit tests for LLM semantic tier routing, declarative YAML routines, /undo rollback, and MCP JSON-RPC.
-        │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # Tests agent routing, routine DAGs, bridge edits, scratch vaulting, and MCP/JSON-RPC compliance.
+        │   └── class TestAgentOrchestratorAndMcp(unittest.TestCase) # Tests agent routing, routines, bridge sync/rollback, scratch vaulting, and MCP/JSON-RPC compliance.
         ├── test_agent_pasted_blocks.py # A block pasted in the agent chat is answered and never saved as a message.
         │   ├── def test_a_pasted_block_is_answered_and_not_saved_as_a_message(shop, kind, line, opened, ...) # Whatever form the reader accepts is also taken out of the prose.
-        │   ├── def test_a_block_with_a_code_fence_inside_it_is_not_saved_either(shop)
+        │   ├── def test_a_block_with_a_code_fence_inside_it_is_not_saved_either(shop) # Verifies that pasted agent blocks containing code fences are processed but not saved to messages.
         │   ├── def test_a_search_pasted_in_the_agent_chat_keeps_to_the_pinned_repositories(shop) # Verifies that agent chat search results are limited to the specified pinned repositories.
         │   ├── def test_an_agent_run_still_mounts_the_whole_file_and_reads_the_exact_part(shop) # A run keeps the named file whole in its working set, and an API run also gets the part.
         │   └── def test_only_the_session_start_prompt_teaches_the_search(prompt, taught) # An agent run gets the patch protocol and has no way to answer a search.
@@ -2143,8 +2145,8 @@ insetu/
         ├── test_bridge_anchor_invariants.py # Regression and fitness tests for patch anchor matching, blank-line fidelity, no-op detection, chunk blame isolation, and the single patch engine.
         │   └── class TestBridgeAnchorInvariants(unittest.TestCase) # Tests patch anchor matching, no-op detection, chunk isolation, and single-patch engine invariants.
         ├── test_bridge_buttons.py  # Real answers of the bridge shown on the real screen, with the buttons each one gets.
-        │   ├── class TestWhatIsOffered(BridgeCase)
-        │   └── class TestTheScreensOwnRules(unittest.TestCase)
+        │   ├── class TestWhatIsOffered(BridgeCase) # Tests which repair buttons appear on the bridge based on whether new text can help resolve failures.
+        │   └── class TestTheScreensOwnRules(unittest.TestCase) # Validates the bridge UI logic for determining testable files and handling automated repair suggestions.
         ├── test_bridge_c2_leftovers.py # The cut's c2 items: a pinned RENAME's skipped files, a refused second write call, the landing timeout, the workspace delete's answers, and t...
         │   ├── class TestAPinnedRenameOverEverything(BridgeCase) # Validates renaming behavior when restricted to pinned repositories, including reporting skipped unpinned files.
         │   ├── class TestTheSkippedListThroughALink(BridgeCase) # Tests that symlinked paths to credentials or control files are correctly identified for skipping.
@@ -2163,6 +2165,8 @@ insetu/
         ├── test_bridge_commit_door.py # Phase 4: one batch of plain operations through akasa's door, whole or not at all, nothing recorded on a refusal.
         │   ├── class TestOneBatch(BridgeCase) # Validates that batch operations are executed atomically through the commit door.
         │   └── class TestTheDoorDecides(BridgeCase) # Tests that the commit door enforces security rules, rejecting unauthorized or invalid batches.
+        ├── test_bridge_healer_endings.py # Tests a cut-off reply from the healer
+        │   └── def test_bridge_healer_records_exception_on_cutoff(agent_workspace, seed_api_llm_profile) # The Bridge AI patch healer treats a cut-off reply as a heal exception and stages nothing from the truncated output.
         ├── test_bridge_identities.py # Phase 3: headers and directive ends resolved to identities; checks by identity; unresolvable paths refused; the edge.
         │   ├── class TestHeadersResolveToIdentities(_LinkedCase) # Confirms that file headers and directives are validated against actual file identities.
         │   ├── class TestUnresolvablePathsAreRefused(BridgeCase) # Ensures that patches targeting unresolvable paths are rejected without side effects.
@@ -2174,23 +2178,23 @@ insetu/
         │   ├── class TestAFileHeaderDoesntFollowAMove(MovedCase) # Checks that file edits do not implicitly follow moved files but offer the new path instead.
         │   ├── class TestAReusedNameIsOfferedTheMovedPathWhenGuarded(MovedCase) # Verifies that reused filenames are correctly redirected to moved targets when appropriate.
         │   ├── class TestRoundF1b(MovedCase) # The f1 check's finds: a RENAME's scope reads the files as they are now in the patch; JSON_PATCH gets the offer; the offer names the file a m...
-        │   ├── class TestRoundF1c(MovedCase) # The f1b check's finds: the offer names the moved file only while it is still that file (not one deleted and replaced, or another file moved...
-        │   ├── class TestRoundF1d(MovedCase) # The f1c check's finds: a file moved onto the start name (or a new-file block over the moved file) ends the offer; a moved path is rewritten,...
+        │   ├── class TestRoundF1c(MovedCase) # The f1b check's finds: the offer names the moved file only while it is still that file (not one deleted and replaced); a RENAME takes in onl...
+        │   ├── class TestRoundF1d(MovedCase) # The f1c check's finds: a new-file block over the moved file ends the offer; a moved path is rewritten, never recorded as a choice; a listed....
         │   ├── class TestRoundF1e(MovedCase) # The f1d check's finds: the offer's "same file" test (no removal, no replacement) stays in the offer's walk, so a patch with no moves still r...
-        │   ├── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last finds: a zero-byte moved file is one file too (a name written over is one that held a file before the step, empty or no...
-        │   ├── class TestAFileOnlyMovesToAFreePath(BridgeCase)
-        │   └── class TestADeleteAsksWhenTextWouldBeLost(BridgeCase)
+        │   ├── class TestRoundF1eFollowUp(MovedCase) # The f1e check's last find: only the offered path is ignored as a choice, so a new file at a middle name can still be chosen.
+        │   ├── class TestAFileOnlyMovesToAFreePath(BridgeCase) # Ensures files only relocate to unoccupied paths and handles file deletion confirmation logic.
+        │   └── class TestADeleteAsksWhenTextWouldBeLost(BridgeCase) # Confirms that file deletions trigger user prompts when the operation is potentially destructive.
         ├── test_bridge_parser.py   # Which lines of a patch are markers, in the parser, the chat clean-up and the browser.
-        │   ├── def edits(text)
-        │   ├── def broken(text)
+        │   ├── def edits(text)     # Extracts valid search-replace edit pairs from parsed patch text, ignoring malformed blocks.
+        │   ├── def broken(text)    # Collects error messages from malformed patch blocks discovered during parsing.
         │   ├── def cells_of(text)  # The cells the browser makes of a pasted patch.
         │   ├── def test_an_execute_line_inside_an_edit_is_text_of_the_edit() # A raw task or query example in the text that is edited; only REPLACE ends an edit.
-        │   ├── def test_an_edit_closed_by_execute_is_reported_not_dropped()
-        │   ├── def test_an_underlined_title_after_a_patch_is_prose(closer)
-        │   ├── def test_an_underlined_title_in_a_comment_is_part_of_the_comment()
-        │   ├── def test_every_edit_that_lost_its_search_line_gets_a_cell_too()
-        │   ├── def test_an_edit_that_lost_its_search_line_is_still_read(before)
-        │   └── def test_a_new_file_cut_off_before_its_end_is_reported()
+        │   ├── def test_an_edit_closed_by_execute_is_reported_not_dropped() # Verifies that patches missing a closing delimiter are flagged as unclosed rather than silently dropped.
+        │   ├── def test_an_underlined_title_after_a_patch_is_prose(closer) # Ensures that markdown-style titles after a patch block are treated as prose, not code blocks.
+        │   ├── def test_an_underlined_title_in_a_comment_is_part_of_the_comment() # Validates that titles within comment blocks are correctly parsed as part of the comment content.
+        │   ├── def test_every_edit_that_lost_its_search_line_gets_a_cell_too() # Ensures that edit blocks missing a search line are still instantiated as valid UI cells.
+        │   ├── def test_an_edit_that_lost_its_search_line_is_still_read(before) # Verifies that edits remain readable by the parser even when their search lines are omitted.
+        │   └── def test_a_new_file_cut_off_before_its_end_is_reported() # Checks that new file definitions missing their expected end markers are reported as errors.
         ├── test_bridge_protected_outcomes.py # Tests that what a patch says is what happened: refused protected changes, patches over several files, and cached results.
         │   ├── def disk_full(name) # Patches the VFS to raise an OSError when a file matching the given name is accessed.
         │   ├── def waiting(answer) # Extracts and returns the list of filepaths pending protected changes from a bridge answer.
@@ -2215,20 +2219,20 @@ insetu/
         │   ├── def test_relocate_asks_which_one_when_a_name_fits_several() # Verifies that RELOCATE reports ambiguity when a name matches multiple symbols.
         │   ├── def test_relocate_takes_the_part_whose_full_name_was_written(symbol, moved) # A top-level function has no longer name, so its own name has to be enough while a method shares it.
         │   ├── def test_relocate_leaves_a_method_that_only_shares_the_name() # The target's Other.go is not the go that arrives, and its being there doesn't mean the move is done.
-        │   ├── def test_relocate_adds_a_section_beside_one_with_a_like_heading(ours, theirs, symbol)
-        │   ├── def test_relocate_finds_a_section_by_heading_slug_or_id(symbol)
-        │   ├── def test_relocate_names_the_heading_that_was_probably_meant(symbol)
-        │   ├── def test_in_markdown_one_move_takes_one_heading_commas_included()
-        │   ├── def test_in_code_a_list_moves_together_or_not_at_all()
-        │   ├── def test_a_move_is_already_done_only_when_the_target_has_the_whole_name(target, symbol)
-        │   ├── def test_relocate_asks_when_two_sections_have_the_heading()
-        │   ├── def test_relocate_leaves_every_other_line_as_it_was(source, symbol, ext, left)
-        │   ├── def test_relocate_cuts_the_right_lines_whatever_the_line_ends(odd)
-        │   ├── def test_a_function_is_put_above_the_decorator_that_uses_it()
-        │   ├── def test_a_function_goes_between_the_lines_of_its_target_and_changes_none(above, below)
-        │   ├── def test_what_belongs_to_the_text_above_stays_there(above)
-        │   ├── def test_a_constant_goes_above_the_use_of_any_name_its_statement_brings()
-        │   ├── def test_a_move_says_which_other_names_its_statement_took_along()
+        │   ├── def test_relocate_adds_a_section_beside_one_with_a_like_heading(ours, theirs, symbol) # Tests RELOCATE's ability to append moved sections next to existing headings with similar identifiers.
+        │   ├── def test_relocate_finds_a_section_by_heading_slug_or_id(symbol) # Ensures RELOCATE can identify target sections via various heading formats like IDs or slugs.
+        │   ├── def test_relocate_names_the_heading_that_was_probably_meant(symbol) # Verifies that RELOCATE provides helpful error feedback when an ambiguous heading is targeted.
+        │   ├── def test_in_markdown_one_move_takes_one_heading_commas_included() # Confirms that markdown RELOCATE operations isolate specific sections without accidentally including neighbors.
+        │   ├── def test_in_code_a_list_moves_together_or_not_at_all() # Ensures that code sections listed for relocation move atomically or fail as a single unit.
+        │   ├── def test_a_move_is_already_done_only_when_the_target_has_the_whole_name(target, symbol) # Validates that RELOCATE only reports a move as finished if the target fully matches the specified identifier.
+        │   ├── def test_relocate_asks_when_two_sections_have_the_heading() # Ensures RELOCATE prompts the user if multiple sections share the same heading identifier.
+        │   ├── def test_relocate_leaves_every_other_line_as_it_was(source, symbol, ext, left) # Checks that RELOCATE preserves the integrity and formatting of non-moved surrounding code lines.
+        │   ├── def test_relocate_cuts_the_right_lines_whatever_the_line_ends(odd) # Confirms RELOCATE correctly identifies target blocks regardless of various platform-specific line endings.
+        │   ├── def test_a_function_is_put_above_the_decorator_that_uses_it() # Verifies that relocated functions are correctly placed before decorators that depend on them.
+        │   ├── def test_a_function_goes_between_the_lines_of_its_target_and_changes_none(above, below) # Ensures RELOCATE correctly positions moved functions relative to existing code blocks without causing side effects.
+        │   ├── def test_what_belongs_to_the_text_above_stays_there(above) # Verifies that surrounding comments and docstrings are correctly identified as belonging to existing code and are not moved.
+        │   ├── def test_a_constant_goes_above_the_use_of_any_name_its_statement_brings() # Verifies that moving a named part correctly relocates its defining constants above the usage site.
+        │   ├── def test_a_move_says_which_other_names_its_statement_took_along() # Checks that the move operation correctly reports additional names included in the relocated statement.
         │   └── class TestAMoveOnlyAdds(BridgeCase) # RELOCATE into a target that already has the section or symbol is refused, and nothing is written.
         ├── test_bridge_round2.py   # Round 2 (Opus): a warm cache never skips the edge; one check for every resolved identity; the ledger records what landed; the protected ledg...
         │   ├── class TestACacheHitNeverSkipsTheEdge(BridgeCase) # Verifies that cache hits do not bypass edge validation and ensures transaction flags impact signature generation.
@@ -2245,22 +2249,22 @@ insetu/
         │   ├── class TestTheResolvers(unittest.TestCase) # Verifies the ordered registration of all required block resolvers used in transaction processing.
         │   └── class TestCacheCounters(BridgeCase) # Monitors and validates bridge cache performance metrics across different lookup tiers.
         ├── test_bridge_textedit.py # TEXTEDIT keeps the file's spaces, and asks instead of guessing.
-        │   ├── def edit(content, search, replace)
-        │   ├── def test_other_leading_spaces_leave_the_lines_own(spaces)
-        │   ├── def test_every_line_of_a_longer_edit_keeps_its_own_indentation(search, replace, unit)
-        │   ├── def test_lines_put_in_and_taken_out_leave_the_others_where_they_are(search, replace, new)
-        │   ├── def test_a_new_line_is_never_put_at_a_guessed_depth(content, search, replace)
-        │   ├── def test_a_longer_edit_that_fits_two_places_asks()
-        │   ├── def test_spaces_around_the_edit_that_the_file_has_not_are_no_part_of_it()
-        │   ├── def test_an_edit_of_the_indentation_itself_is_kept()
-        │   ├── def test_a_wrapped_sentence_is_found_and_keeps_its_line_ends(search)
-        │   ├── def test_two_places_are_never_settled_by_taking_the_first()
-        │   ├── def test_a_whole_line_counts_before_a_part_of_a_longer_one()
-        │   └── class TestInAPatch(BridgeCase)
+        │   ├── def edit(content, search, replace) # Helper function that applies a text edit in memory using silent mode.
+        │   ├── def test_other_leading_spaces_leave_the_lines_own(spaces) # Confirms that leading spaces in search/replace blocks do not alter existing line indentation.
+        │   ├── def test_every_line_of_a_longer_edit_keeps_its_own_indentation(search, replace, unit) # Ensures multi-line edits preserve individual line indentation levels and spacing units.
+        │   ├── def test_lines_put_in_and_taken_out_leave_the_others_where_they_are(search, replace, new) # Verifies that adding or removing lines does not impact the positioning of surrounding code.
+        │   ├── def test_a_new_line_is_never_put_at_a_guessed_depth(content, search, replace) # Ensures that ambiguous edits without clear indentation are rejected rather than guessing.
+        │   ├── def test_a_longer_edit_that_fits_two_places_asks() # Verifies that ambiguous edits matching multiple locations trigger a confirmation prompt.
+        │   ├── def test_spaces_around_the_edit_that_the_file_has_not_are_no_part_of_it() # Confirms that extraneous spaces around search patterns are ignored during matching.
+        │   ├── def test_an_edit_of_the_indentation_itself_is_kept() # Ensures that modifications explicitly targeting indentation levels are correctly applied.
+        │   ├── def test_a_wrapped_sentence_is_found_and_keeps_its_line_ends(search) # Verifies that text edits handle wrapped lines correctly while preserving line endings.
+        │   ├── def test_two_places_are_never_settled_by_taking_the_first() # Ensures that ambiguous edits are never automatically resolved by selecting the first match.
+        │   ├── def test_a_whole_line_counts_before_a_part_of_a_longer_one() # Verifies that exact line matches are prioritized over partial matches during edit resolution.
+        │   └── class TestInAPatch(BridgeCase) # Tests patch-based integration scenarios for text editing and file modifications.
         ├── test_bulk_actions_js.py # What bulk move, archive and delete send, and what the browser says by the server's answer.
-        │   ├── def test_a_bulk_move_or_archive_that_was_taken_whole_counts_every_item(done, answer)
+        │   ├── def test_a_bulk_move_or_archive_that_was_taken_whole_counts_every_item(done, answer) # Verifies UI feedback for successful bulk move or archive operations involving multiple items.
         │   ├── def test_a_bulk_action_sends_each_item_and_marks_what_leaves_and_arrives(done, action, arriving) # The file list shows a queued change by these marks.
-        │   ├── def test_a_bulk_move_or_archive_done_in_part_names_the_rest(done)
+        │   ├── def test_a_bulk_move_or_archive_done_in_part_names_the_rest(done) # Checks that bulk operations report partial success and correctly identify refused items.
         │   └── def test_a_file_that_landed_on_a_refused_ones_place_does_not_count_for_it(done) # Another item's new place can be the refused item's own path.
         ├── test_canonical_uris.py  # Unit tests for canonical URI enforcement, InSetuURI normalization, and legacy ledger migrations.
         │   └── class TestCanonicalURIs(unittest.TestCase) # Tests canonical URI enforcement, InSetuURI normalization, and legacy database ledger migration.
@@ -2268,7 +2272,7 @@ insetu/
         │   └── class TestCartographerAndBridgeAst(unittest.TestCase) # Tests AST symbol extraction, 3-tier indexing, and Yomama RELOCATE/RENAME operations.
         ├── test_cartographer_file_descriptions.py # Tests that the Cartographer derives file descriptions from docstrings instead of leaving placeholders.
         │   ├── class TestDescribeSourceFile(unittest.TestCase) # describe_source_file derives a description from the file itself (docstrings, leading comments, frontmatter, metadata), never symbol docs.
-        │   └── class TestMapRepositoriesFileFallback(unittest.TestCase) # Tests the Cartographer's logic for generating file descriptions and preserving manual edits.
+        │   └── class TestMapRepositoriesFileFallback(unittest.TestCase) # Tests the Cartographer's logic for generating file descriptions and preserving manual index edits.
         ├── test_cartographer_index_claim.py # Checks the CODE_INDEX.md claim: the first workspace to map claims the index, a workspace with other rules leaves it alone, matching rules ma...
         │   └── class TestIndexClaim(unittest.TestCase) # may_write_index arbitrates CODE_INDEX.md writes through a claim file in the clone's git directory.
         ├── test_cartographer_markers.py # New: markers leave the index, migration, editing verifies, the deterministic and LLM passes, when, the queue, and who may start a run.
@@ -2290,18 +2294,20 @@ insetu/
         │   └── class TestPublicLoadKeepsTheLegacyPort(unittest.TestCase) # Verifies public-origin config loads preserve config.json's legacy port when migration is skipped.
         ├── test_configured_repos_only.py # #142: only configured repositories resolve.
         │   └── class TestOnlyConfiguredRepositoriesResolve(unittest.TestCase) # get_repo_path resolves only configured repositories and raises UnknownRepository for any other name.
+        ├── test_context_assemble_endings.py # Tests a cut-off reply while context is gathered
+        │   └── def test_assemble_context_payload_fails_on_cutoff_in_llm_scout(agent_workspace, seed_api_llm_profile) # Tests that context assembly via llm_scout fails if the LLM output is cut off.
         ├── test_context_part_packing.py # Tests that a context block too large for one part is split across consecutive parts nothing else interrupts, within the byte limit.
         │   └── class TestContextPartPacking(unittest.TestCase) # Split blocks read back whole from consecutive parts, within the byte limit.
         ├── test_dag_fault_quarantine.py # Behavioral unit tests verifying Two-Tier DAG-Aware Fault Quarantine across Tier 2 Core modules and Tier 3 extensions.
         │   └── class TestDagFaultQuarantine(unittest.TestCase) # Verifies that a fault in a non-foundational Core module or Tier 3 extension quarantines only its DAG dependents.
         ├── test_delete_messages_js.py # What the browser says and keeps on screen after a delete, by the server's answer.
-        │   ├── def test_a_single_delete_that_was_taken_closes_the_file(answer)
-        │   ├── def test_a_single_delete_held_for_a_person_says_so_and_keeps_the_file()
-        │   ├── def test_a_bulk_delete_that_was_taken_whole_counts_every_item(answer)
-        │   ├── def test_a_bulk_delete_done_in_part_names_the_rest_and_keeps_it(path, reason, extra)
+        │   ├── def test_a_single_delete_that_was_taken_closes_the_file(answer) # Verifies that accepted delete operations close the target file and show appropriate UI toasts.
+        │   ├── def test_a_single_delete_held_for_a_person_says_so_and_keeps_the_file() # Confirms that pending delete requests notify the user and keep the file open.
+        │   ├── def test_a_bulk_delete_that_was_taken_whole_counts_every_item(answer) # Ensures bulk delete success messages accurately count items and update the UI.
+        │   ├── def test_a_bulk_delete_done_in_part_names_the_rest_and_keeps_it(path, reason, extra) # Verifies partial bulk delete reporting and keeping of refused/held items.
         │   ├── def test_saving_a_protected_file_keeps_its_own_message() # Its answer says `protected` too, but it was written.
-        │   ├── def test_a_delete_held_for_a_person_keeps_the_editor_open(editor)
-        │   └── def test_a_delete_that_was_taken_closes_the_editor(editor, window, answer)
+        │   ├── def test_a_delete_held_for_a_person_keeps_the_editor_open(editor) # Ensures that held delete requests do not close the editor for the associated file.
+        │   └── def test_a_delete_that_was_taken_closes_the_editor(editor, window, answer) # Confirms that completed deletes close the corresponding editor window.
         ├── test_dev_exec_exposure.py # Tests that MCP neither lists nor calls dev.exec and that routines cannot use it.
         │   └── class TestDevExecExposure(unittest.TestCase) # Tests that dev.exec is neither listed nor callable by MCP and is banned in routines.
         ├── test_dev_telemetry_and_scrubbing.py # Unit tests verifying S9 secret scrubbing in dev error logs, dev/client_error ingestion, dev/metrics payload truncation, and extension Bounde...
@@ -2333,11 +2339,11 @@ insetu/
         ├── test_fs_refused_writes.py # What the file routes answer when a write is refused (403 with the reason, nothing changed) and when it fails (500).
         │   ├── def upload_of()     # The form that uploads a file over each of `uris`, in the first one's folder (fs.upload takes no JSON).
         │   ├── class RefusedWriteCase(unittest.TestCase) # A repository with a file read-only in a session, and the file routes over HTTP.
-        │   ├── class TestFsRefusedWrites(RefusedWriteCase)
+        │   ├── class TestFsRefusedWrites(RefusedWriteCase) # Validates behavior for various file system write refusal scenarios (403/500 errors).
         │   └── class TestTicketAndSkillRefusedWrites(RefusedWriteCase) # The tracker's and skills' routes answer every Exception with a 500, a refusal aside.
         ├── test_fs_taken_names.py  # The four routes, batches, queued writes, two requests at once, letter case, and what a refusal tells.
-        │   ├── def move(src, dest)
-        │   └── class TestATakenNameIsRefused(RefusedWriteCase)
+        │   ├── def move(src, dest) # Returns a dictionary defining a move action between a source and a destination file path.
+        │   └── class TestATakenNameIsRefused(RefusedWriteCase) # Tests that VFS name collisions and protected folder rules correctly result in refusal across various patch scenarios.
         ├── test_git_branch_identity.py # Tests for branch identity against real temporary repositories and a bare remote with global git config off: gone upstreams, no push recreati...
         │   ├── def git(cwd)        # Executes a git command in the specified directory with global configuration disabled.
         │   ├── def runner(cwd)     # The runner shape the helpers take: run(args, check=False, timeout=None) -> CompletedProcess.
@@ -2392,6 +2398,20 @@ insetu/
         │   └── class TestLifeboatTargets(unittest.TestCase) # The lifeboat resolves vfs:// patch targets like the main bridge and never writes outside the workspace.
         ├── test_lit_template_rules.py # Tests that Lit ${...} bindings are stripped before sutram-btn label matching.
         │   └── class TestLitTemplateRuleHelpers(unittest.TestCase) # The sutram-btn label rule must not mistake '=>' inside a Lit binding for the end of the tag.
+        ├── test_llm_call_endings.py # Tests how a reply ends, for each driver and for llm.complete
+        │   ├── def test_driver_endings_classified_and_recorded(agent_workspace, seed_api_llm_profile, driver, scenario, ...) # Each API driver maps finished, cut-off, refused, dropped, unknown, and unstated endings to the right outcome and telemetry row; non-stream c...
+        │   ├── def test_in_stream_error_after_partial_text_fails(agent_workspace, seed_api_llm_profile, driver, scenario, ...) # An in-stream error event fails llm.complete on all three providers, preserving the provider's error message without internal metadata or dup...
+        │   ├── def test_cutoff_with_output_schema_makes_one_request(agent_workspace, seed_api_llm_profile) # A cut-off reply on a call with an output_schema fails immediately after one provider request instead of retrying for a better format.
+        │   ├── def test_schema_retry_empty_failure_does_not_bleed_prior_response(agent_workspace, seed_api_llm_profile, second_attempt_mode, expected_status, ...) # A schema-retry attempt that fails with empty text records an empty response_excerpt rather than leaking attempt 1's text.
+        │   ├── def test_run_single_inference_returns_two_tuple_with_ending_and_partial(scenario, expected_ending) # _run_single_inference still returns a 2-tuple where an unfinished reply gives empty text and an error string carrying .ending and .partial_t...
+        │   ├── def test_chat_completions_stream_wire_contract(agent_workspace, seed_api_llm_profile, driver, scenario, ...) # POST llm/chat/completions streams text and [DONE] without internal ended/ending keys, appending an error event only on unfinished streams an...
+        │   ├── def test_stream_yields_chunks_incrementally_without_blank_lines(driver) # Each streaming driver yields text deltas as they arrive even when the server omits blank lines between SSE events.
+        │   ├── def test_error_without_closing_blank_line_is_reported(last_lines, then_breaks, expected_error) # An error with no blank line after it ends the stream with the provider's message, also at the end of the stream, above [DONE], or when the c...
+        │   ├── def test_schema_retry_records_how_the_last_reply_ended(agent_workspace, seed_api_llm_profile, second_reply, expected_status) # A retry for the format records how its own reply ended, not how the first one did.
+        │   └── def test_llm_decide_fails_on_cutoff_reply(agent_workspace, seed_api_llm_profile) # llm.decide treats a cut-off reply from llm.complete as a failure rather than returning partial decision JSON.
+        ├── test_llm_contract_endings.py # Tests that a cut-off reply fails the turn at each of the contract's calls
+        │   ├── def test_llm_contract_fails_on_cutoff_under_code_and_auto(agent_workspace, seed_api_llm_profile, mode, call_site) # Tests that contract call sites fail appropriately when the LLM response is cut off.
+        │   └── def test_web_chat_handoff_records_empty_ended(agent_workspace) # Guard: a resumed web_chat handoff writes its llm_telemetry row with ended='' rather than 'complete'.
         ├── test_llm_pool_precedence.py # Tests LLM routing precedence: saved pool, then explicit legacy settings, then the default pool.
         │   └── class TestLlmPoolPrecedence(unittest.TestCase) # Routing precedence: saved pool/profiles, then explicitly saved legacy settings, then the schema's default pool.
         ├── test_machine_authority.py # What machines may do, against the real app: no route returns a secret, MCP exposure and the routine ban agree, hidden capabilities aren't ca...
@@ -2469,7 +2489,7 @@ insetu/
         │   ├── def test_wsgi_single_slash_ctx_uri_normalized_across_plan_ingress() # Row 1b (fail-first): WSGI single-slash ctx:/ URI is normalized to ctx:// across every plan ingress path (including plan_tasks JSON).
         │   ├── def test_full_ctx_uris_survive_every_plan_ingress_path_guard(ctx_input) # Tests that full ctx:// URIs remain unchanged during plan ingress processing.
         │   ├── def test_single_plan_uri_helper_replaces_duplicates() # Row 2: _canon_plan_uri and canonicalize_plan_uris are retired in favour of normalize_plan_uri(s).
-        │   ├── def test_legacy_uri_canonicalize_and_boundary_path_rules() # Row 3: LEGACY_URI_CANONICALIZE_BAN catches every call form outside the 4 allowlisted legacy-row reader functions; EXTERNAL_URI_COERCION_BOUN...
+        │   ├── def test_legacy_uri_canonicalize_and_boundary_path_rules() # Verifies LEGACY_URI_CANONICALIZE_BAN enforcement and EXTERNAL_URI_COERCION_BOUNDARY_VIOLATION for file paths.
         │   ├── def test_assemble_context_payload_normalizes_raw_request_and_llm_ref_targets(agent_workspace) # Raw-input caller row: assemble_context_payload normalizes scheme-less request URIs and raw LLM context_slice reference_targets via from_exte...
         │   ├── def test_routine_frontmatter_schemeless_uri_refused_and_canonical_loads(agent_workspace) # Routine frontmatter row: scheme-less includes/show_if_*/response_path is refused with the full URI to write; full ctx:// loads.
         │   ├── def test_gather_returns_discoveries_without_mutating_active_plan(agent_workspace) # Row 4: expand_scouted_working_set_targets and resolve_envelope_query_directives return discoveries with reasons and never mutate envelope.ac...
@@ -2548,8 +2568,8 @@ insetu/
         │   ├── def test_a_named_part_comes_without_the_rest_of_its_file(shop, asked, wanted, unwanted) # Verifies that requested symbol parts are returned exclusively, excluding unrelated file content.
         │   ├── def test_several_parts_of_one_file_each_come_once(shop) # Verifies that duplicate requests for the same file part are deduplicated in the resulting pack.
         │   ├── def test_a_plain_file_line_still_brings_the_whole_file_once(shop) # Verifies that requesting a file path in a query brings the entire file content exactly once.
-        │   ├── def test_a_context_file_saved_in_parts_comes_whole_by_its_plain_name(shop)
-        │   ├── def test_packs_made_in_the_same_second_keep_their_own_names(shop)
+        │   ├── def test_a_context_file_saved_in_parts_comes_whole_by_its_plain_name(shop) # Verifies that context files split into chunks are correctly reassembled when retrieved by name.
+        │   ├── def test_packs_made_in_the_same_second_keep_their_own_names(shop) # Ensures that query packs generated simultaneously maintain unique filenames.
         │   ├── def test_pinned_repositories_that_are_not_a_list_of_names_are_refused(shop, pinned) # A bare name used to search every repository.
         │   ├── def test_what_does_not_come_as_asked_gets_a_note(shop, asked, said, brought, ...) # The rest of the pack still comes, and one line of the notes at the top holds all of `said`.
         │   ├── def test_a_path_and_name_are_read_as_written_wherever_they_stand_on_the_line(shop, line, parts) # Verifies that file paths and anchors are correctly parsed from various line formats and contexts.
@@ -2665,6 +2685,8 @@ insetu/
         │   ├── def test_parse_json_field_handles_empty_and_null_cleanly() # Guard: None, '', and 'null' still return a fresh default, while non-strict reads stay resilient.
         │   ├── def test_apply_task_actions_strict_batch_validation_and_rollback(agent_workspace, case, actions, expected_status) # Third Review Item 3: validate_strict_plan_actions checks each op against the evolving batch state and raises SessionActionError (400 missing...
         │   └── def test_delete_session_removes_quarantine_rows(agent_workspace) # Fourth Review Item 1: Deleting a session deletes its session_json_quarantine rows alongside chat_messages and chat_sessions in the same tran...
+        ├── test_session_views_compaction.py # Tests a cut-off reply while a session is compacted
+        │   └── def test_compact_session_history_falls_back_on_cutoff(agent_workspace, seed_api_llm_profile) # Verifies history compaction falls back to a deterministic digest when an LLM summary call is cut off.
         ├── test_settings_scope_rule.py # Tests that SETTINGS_SCOPE_MANDATE skips nested item_schema and fields sub-fields.
         │   └── class TestSettingsScopeRule(unittest.TestCase) # SETTINGS_SCOPE_MANDATE applies to top-level setting fields only; nested sub-fields inherit their parent's scope.
         ├── test_step_state.py      # Sprint A2.8 Part 1 (1b failing tests first) covering step kinds, targets vs reads, run pins, mode prompts, tier floors, and same-window delt...
@@ -2719,7 +2741,7 @@ insetu/
         │   ├── def test_web_chat_kind_retry_preserves_recalled_messages_and_clears_feedback(workspace) # I-11a: Web-chat kind retry preserves recalled_messages_text, shows feedback on re-pause, and clears feedback after the retry.
         │   ├── def test_api_kind_retry_preserves_query_context_expansion(workspace) # I-11b: On API, a kind retry after a QUERY_CONTEXT hop preserves the expanded file content in the retry messages.
         │   ├── def test_reduce_plan_actions_raises_on_invalid_kind(case, action) # I-33: reduce_plan_actions raises ValueError on an invalid kind instead of silently skipping or coercing.
-        │   ├── def test_plan_markdown_round_trips_kind_and_reads_and_task_manage_checklist() # I-19: serialize_plan_markdown -> parse_plan_markdown round-trips kind and reads; TASK_MANAGE checklist lines preserve kind and reads.
+        │   ├── def test_plan_markdown_round_trips_kind_and_reads_and_task_manage_checklist() # Verifies plan markdown serialization round-trips and TASK_MANAGE checklist directive parsing.
         │   ├── def test_plan_prompts_and_schema_directive_document_six_kinds_and_reads(workspace) # I-42: get_plan_schema_directive and code.md's plan_tasks prompt both document all six kinds and reads.
         │   ├── def test_auto_subroutine_refusal_surfaces_message_and_stages_nothing(workspace) # Carryover: /auto routing to code carries a child node refusal up with non-empty ⛔ message, refused=True, and nothing staged.
         │   ├── def test_reconcile_working_set_inserts_missing_run_pin_and_persists_run_pin_flag(workspace) # I-6, I-7: reconcile_working_set_ttl inserts a missing run pin, and settle_completed_turn persists run_pin=True on working_set_json rows.
@@ -2946,6 +2968,8 @@ insetu/
         └── workspace_fixtures.py   # Single shared workspace builder, LLM profile seeder, and chat session seeder for agent, gather, and settlement unit tests.
             ├── def build_test_workspace(tmp_path, target_repos) # Creates an isolated workspace with the given target_repos and returns (workspace_dict, teardown_fn).
             ├── def own_topology_events() # Empties the file changes made inside it when it ends.
-            ├── def seed_api_llm_profile_for_workspace(workspace_id) # Configures an API-backed compute pool with distinct models per canonical tier.
+            ├── class FakeSSEResponse # Minimal context-manager HTTP response yielding SSE byte lines, optionally raising after partial chunks.
+            ├── def make_sse_response(driver, scenario, text) # Builds a FakeSSEResponse for the requested provider driver and varied stream ending scenarios.
+            ├── def seed_api_llm_profile_for_workspace(workspace_id) # Configures an API-backed compute pool with distinct models per canonical tier including a thinking tier.
             └── def seed_chat_session(agent_ctx, sid, **extra) # Inserts a chat_sessions row for settlement tests and commits.
 ```

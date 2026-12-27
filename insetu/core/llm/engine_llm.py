@@ -353,17 +353,24 @@ def api_llm_complete(ctx):
     prompt_joined = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m, dict))
     t_start = time.time()
 
-    def _record_llm_telemetry(status_str: str, attempts_used: int, resp_str: str, err_str: str = "") -> None:
+    def _record_llm_telemetry(
+        status_str: str,
+        attempts_used: int,
+        resp_str: str,
+        err_str: str = "",
+        ended_str: str = "",
+    ) -> None:
         record_llm_call_telemetry(
             ctx, t_start=t_start, caller_tag=caller_tag, tier=target["tier"], endpoint_id=endpoint_id,
             provider=provider, model=model, output_schema=output_schema, prompt_joined=prompt_joined,
             system_prompt=system_prompt, status_str=status_str, attempts_used=attempts_used,
-            resp_str=resp_str, err_str=err_str,
+            resp_str=resp_str, err_str=err_str, ended_str=ended_str,
         )
 
     working_messages = list(messages)
     last_error = ""
     full_response = ""
+    last_ended = ""
 
     for attempt in range(max_retries):
         resp_text, err = _run_single_inference(
@@ -401,11 +408,15 @@ def api_llm_complete(ctx):
                     is_decision_model=False,
                 )
         if err is not None:
-            _record_llm_telemetry("http_error", attempt + 1, full_response, str(err))
-            return {"error": err}, 500
-        full_response = resp_text or ""
+            err_ending = str(getattr(err, "ending", "") or "")
+            partial_resp = str(getattr(err, "partial_text", "") or "")
+            status_val = err_ending if err_ending else "http_error"
+            _record_llm_telemetry(status_val, attempt + 1, partial_resp, str(err), ended_str=err_ending)
+            return {"error": str(err)}, 500
+        last_ended = str(getattr(resp_text, "ended", "") or "")
+        full_response = str(resp_text or "")
         if not output_schema:
-            _record_llm_telemetry("ok", attempt + 1, full_response, "")
+            _record_llm_telemetry("ok", attempt + 1, full_response, "", ended_str=last_ended)
             return {
                 "text": full_response,
                 "provider": provider,
@@ -417,7 +428,13 @@ def api_llm_complete(ctx):
 
         is_valid, parsed_val, schema_err = validate_output_schema(full_response, output_schema)
         if is_valid:
-            _record_llm_telemetry("ok" if attempt == 0 else "ok_after_retry", attempt + 1, full_response, last_error)
+            _record_llm_telemetry(
+                "ok" if attempt == 0 else "ok_after_retry",
+                attempt + 1,
+                full_response,
+                last_error,
+                ended_str=last_ended,
+            )
             return {
                 "text": full_response,
                 "parsed": parsed_val,
@@ -435,7 +452,7 @@ def api_llm_complete(ctx):
             "content": f"[SCHEMA VALIDATION ERROR]: {schema_err}\nPlease correct your output format and respond again.",
         })
 
-    _record_llm_telemetry("schema_failed", max_retries, full_response, last_error)
+    _record_llm_telemetry("schema_failed", max_retries, full_response, last_error, ended_str=last_ended)
     return {
         "error": f"Output schema validation failed after {max_retries} attempts: {last_error}",
         "text": full_response,
@@ -488,6 +505,23 @@ def api_chat_completions(ctx):
     if provider in ("anthropic", "gemini", "decisions") and not api_key:
         return {"error": f"API key is missing for endpoint '{endpoint_id}' ({provider}). Please configure your Compute Pool in OS Settings."}, 400
 
+    def _strip_internal_sse_metadata(raw_stream):
+        for sse_line in raw_stream:
+            if sse_line.startswith("data: "):
+                data_str = sse_line[6:].strip()
+                if data_str and data_str != "[DONE]":
+                    try:
+                        obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        yield sse_line
+                        continue
+                    if isinstance(obj, dict) and ("ended" in obj or "ending" in obj):
+                        clean_obj = {k: v for k, v in obj.items() if k not in ("ended", "ending")}
+                        if clean_obj:
+                            yield f"data: {json.dumps(clean_obj)}\n\n"
+                        continue
+            yield sse_line
+
     def generate():
         if target["is_decision_model"]:
             text_out, err = _run_decisions_inference(base_url, api_key, model, messages, system_prompt, data.get("output_schema"))
@@ -496,13 +530,13 @@ def api_chat_completions(ctx):
             elif text_out:
                 yield f"data: {json.dumps({'text': text_out})}\n\n"
         elif provider == "anthropic":
-            yield from _stream_anthropic(api_key, model, messages, system_prompt)
+            yield from _strip_internal_sse_metadata(_stream_anthropic(api_key, model, messages, system_prompt))
         elif provider == "gemini":
-            yield from _stream_gemini(api_key, model, messages, system_prompt)
+            yield from _strip_internal_sse_metadata(_stream_gemini(api_key, model, messages, system_prompt))
         elif provider in ("openai_compatible", "openrouter"):
-            yield from _stream_openai_compatible(base_url, api_key, model, messages, system_prompt)
+            yield from _strip_internal_sse_metadata(_stream_openai_compatible(base_url, api_key, model, messages, system_prompt))
         elif provider == "claude_cli":
-            yield from _stream_claude_cli(model, messages, system_prompt)
+            yield from _strip_internal_sse_metadata(_stream_claude_cli(model, messages, system_prompt))
         else:
             yield f"data: {json.dumps({'error': f'Unknown provider: {provider}'})}\n\n"
 

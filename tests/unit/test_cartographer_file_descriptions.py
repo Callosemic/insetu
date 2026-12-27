@@ -17,12 +17,16 @@ import insetu.core.cartographer.cartographer as carto
 from insetu.core.bridge.bridge_vfs import execute_bridge_sync
 from insetu.core.bridge.engine_bridge import BRIDGE_SCHEMA
 from insetu.core.cartographer.cartographer import CARTOGRAPHER_SCHEMA, describe_source_file, map_repositories
+from insetu.core.cartographer.cartographer_markers import llm_tried_keys
+from insetu.core.llm.engine_llm import LLM_SCHEMA
 from insetu.core.languages import describe_directory
 from insetu.core.topology.engine_topology import (
     TOPOLOGY_SCHEMA,
     force_topology_scan,
     mount_topology_volumes_dynamically,
 )
+
+from .workspace_fixtures import make_sse_response, seed_api_llm_profile_for_workspace
 
 
 class TestDescribeSourceFile(unittest.TestCase):
@@ -139,6 +143,7 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
         apply_declarative_schema("topology", TOPOLOGY_SCHEMA, "default")
         apply_declarative_schema("cartographer", CARTOGRAPHER_SCHEMA, "default")
         apply_declarative_schema("bridge", BRIDGE_SCHEMA, "default")
+        apply_declarative_schema("llm", LLM_SCHEMA, "default")
         mount_topology_volumes_dynamically(load_config("default"), workspace_id="default")
 
     def tearDown(self):
@@ -386,6 +391,23 @@ class TestMapRepositoriesFileFallback(unittest.TestCase):
             carto._background_enrich(ctx, repo="alpha")
         sync_vfs_barrier("default")
         self.assertIn("# Returns two, said the person.", self._symbol_line("a.py"))
+
+    def test_cartographer_enrich_skips_batch_on_cutoff_without_marking_tried(self):
+        """Cartographer enrichment skips a batch whose llm.complete call was cut off, writing no truncated descriptions and leaving those symbols untried."""
+        (self.repo_dir / "a.py").write_text("def gap():\n    return 1\n", encoding="utf-8")
+        self._write_index("└── a.py                            # Runs A.")
+        self._remap()
+        with execution_frame(workspace_id="default", origin="cli"):
+            seed_api_llm_profile_for_workspace("default", driver="anthropic")
+
+        ctx = carto.cartographer_bp.get_context("default")
+        cutoff_json = json.dumps({"a.py/def gap()": "Truncated desc."})
+        with patch("urllib.request.urlopen", return_value=make_sse_response("anthropic", "cut_off", text=cutoff_json)):
+            result = carto._background_enrich(ctx, repo="alpha")
+        sync_vfs_barrier("default")
+        self.assertEqual(result["artifact"]["described"], 0)
+        self.assertNotIn("Truncated desc.", (self.repo_dir / "CODE_INDEX.md").read_text(encoding="utf-8"))
+        self.assertNotIn("a.py/def gap()", llm_tried_keys(ctx, "alpha"))
 
 
 if __name__ == "__main__":

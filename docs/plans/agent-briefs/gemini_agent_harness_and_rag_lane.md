@@ -455,6 +455,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 **Steps.** Each one starts with its tests, seen failing on today's code for the reason given. "Fails" is that prediction. A *guard* passes today and must keep passing. A test of something that doesn't exist yet fails because it is missing, unless another reason is given. A wrong prediction is reported before any code is written.
 
 **P1.S1. How a call ended** *(user, through the telemetry proposal; that an unfinished reply counts as a failed call too)*. Depends on nothing, and can land alone.
+**Done 2026-12-26.**
 - *Files:* `llm_drivers.py`, `engine_llm.py`, `llm_telemetry.py`; tests in a new `test_llm_call_endings.py`.
 - Each driver reads its provider's own reason for ending and maps it to one of five: `complete`, `cut_off`, `refused`, `dropped` (the stream stopped with no reason), `unstated` (an OpenAI-compatible server gave no reason but closed the stream with `[DONE]`, which the shared reader hides today). Only a reason known to mean "finished" is `complete`; one the map doesn't know isn't. An `error` event in any stream is an error, even after some text. 1a checks the names against each provider's current reference: Anthropic's `stop_reason` in the `message_delta` event, Gemini's `finishReason`, `finish_reason` in the OpenAI format.
 - Anything but `complete` or `unstated` makes `llm.complete` fail and say what happened, as an HTTP error does today. It isn't asked again for a better format. The call's row gets `ended`, a status that isn't `ok`, and the partial text's excerpt. `llm/chat/completions`, which streams straight from the drivers, ends such a stream with an error event.
@@ -605,6 +606,24 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 
 **Later, and why it can wait**
 - Anthropic calls ask for at most 8,192 output tokens, fixed in the driver. Once S1 is in, a longer reply there always fails and says so, where today it is silently short. Setting the limit per model belongs to P4. If it blocks real use, it comes forward.
+- For the provider layer (P4), left open by the reviews of P1.S1 on 2026-12-26. After the first question, each point was tried or read in the code. No provider is known to send these streams today, except where one is named.
+  - *First question, open until P4 starts (user, 2026-12-26: about even):* keep our own stream reader, or build on an existing one and contribute to it.
+    - *Our own:* no new dependency, and inSetu decides what each ending means. The providers' SDKs (`openai`, `anthropic`, `google-genai`) could then serve in the tests only, as the reference that our reader is compared with.
+    - *An existing one:* the providers' SDKs, one under each driver; Mozilla's any-llm, which stands on those SDKs; or lm15, which covers the three formats without any required dependency.
+    - *What to ask of each,* with the streams collected for P1.S1: does it keep the provider's own word for the ending, does an error in the stream always reach the caller, what does it install, and does inSetu still decide how connections are opened?
+    - *Known on 2026-12-26, read in the packages and not run:* any-llm 1.59.3 and lm15 2.4.0 turn an Anthropic ending they don't know into a normal `stop`. In any-llm that includes `pause_turn`, which lm15 reports as a tool call. lm15 does raise an error when a stream stops without its end event. The three SDKs install 31 packages, any-llm with them 47. `google-genai` and any-llm need Python 3.11, while inSetu and lm15 run on 3.10 too. lm15 is young: its first release was in April 2026, and it shows one maintainer.
+    - *Either way* the rule stays inSetu's own: an unfinished reply is a failed call.
+  - *A reply's text as a list.* Mistral's reasoning models send `"content": [{"type": "thinking", ...}]`. The person sees a Python error, and the call leaves no record.
+  - *An error on a line of its own name.* llama.cpp servers of around September 2025 (its issue 16104) send `error: {"code": 400, ...}` and then `[DONE]`. The person gets an empty or half reply that counts as good.
+  - *One event over several `data:` lines, with a complete object on one of them*, as in `{"choices": [`, then `{"delta": ...}`, then `]}`. The text is lost, and with `[DONE]` after it the empty reply counts as good. The usual pretty-printed form is read right.
+  - *An error's text over several lines, the first of them JSON by itself*, as in `503`, then `Service Unavailable`. The call fails, but the message says only `503`.
+  - *An error whose data stands above its `event: error` line, with no blank line between.* Plain text is missing from the message. If it was a piece of the reply, that piece's JSON is in the message.
+  - *An Anthropic error with its message beside `"type": "error"` instead of inside `error`.* The call fails without the message.
+  - *`"delta": null` in a piece of the reply, or a `null` among Gemini's candidates or parts.* The call fails as a dropped stream, with Python's own message.
+  - *The chat route.* It leaves no record of its calls. It doesn't check first whether an OpenRouter key is missing or the target is a web chat, as `llm.complete` does, so the person gets the provider's error or "Unknown provider".
+  - *The fall back from a decision model to the fast one.* It calls the fast model without checking its key or whether it is a web chat, and the record keeps the tier `decision`.
+  - *Voice.* Transcription doesn't look at how its answer ended, so a cut-off one looks whole.
+  - *The drivers' own events.* They pass on endings as JSON text beside the reply, and the stream reader puts its own marks among the provider's fields. The chat route parses every piece again to take them out, and the choice of driver stands in two places. The five words for an ending are written out in each place, and the three drivers begin with the same lines. Typed events would end all of it.
 - A person can't be told that a web chat reply was cut off, because inSetu only sees what was pasted.
 - Telling the person which repositories are private, so that the warning only comes when it's needed *(user)*. It needs Git in core.
 - Browsing a plan's older versions, and a rewind that asks whether to take back only the conversation or the work and the plan too. Both use the history from P1.S7 and belong to the session log (P30).

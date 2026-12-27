@@ -89,6 +89,7 @@ LLM_TELEMETRY_TABLE_SCHEMA: Dict[str, str] = {
     "attempts": "INTEGER DEFAULT 1",
     "latency_ms": "INTEGER DEFAULT 0",
     "status": "TEXT",
+    "ended": "TEXT DEFAULT ''",
     "error_message": "TEXT",
     "prompt_excerpt": "TEXT",
     "response_excerpt": "TEXT",
@@ -197,6 +198,7 @@ def record_llm_call_telemetry(
     attempts_used: int,
     resp_str: str,
     err_str: str = "",
+    ended_str: str = "",
 ) -> None:
     """Scrubs outbound secrets and inserts a bounded row into llm.db's llm_telemetry table."""
     try:
@@ -229,6 +231,7 @@ def record_llm_call_telemetry(
             "attempts": attempts_used,
             "latency_ms": elapsed_ms,
             "status": status_str,
+            "ended": str(ended_str or ""),
             "error_message": safe_err,
             "prompt_excerpt": safe_prompt,
             "response_excerpt": safe_resp,

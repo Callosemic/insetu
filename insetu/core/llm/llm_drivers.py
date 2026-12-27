@@ -42,6 +42,158 @@ def _validate_http_url(url: str) -> bool:
     return str(url or "").strip().lower().startswith(("http://", "https://"))
 
 
+# Anthropic Messages API streaming stop_reason reference (platform.claude.com, checked 2026-12-25).
+ANTHROPIC_COMPLETE_REASONS = frozenset({"end_turn", "stop_sequence"})
+ANTHROPIC_CUTOFF_REASONS = frozenset({"max_tokens", "model_context_window_exceeded", "server_timeout", "pause_turn"})
+ANTHROPIC_REFUSED_REASONS = frozenset({"refusal"})
+
+# Google Gemini generateContent finishReason reference (ai.google.dev, copy of 2026-11-02).
+GEMINI_COMPLETE_REASONS = frozenset({"STOP"})
+GEMINI_CUTOFF_REASONS = frozenset({"MAX_TOKENS", "CONTINUATION"})
+GEMINI_REFUSED_REASONS = frozenset({
+    "SAFETY",
+    "RECITATION",
+    "LANGUAGE",
+    "BLOCKLIST",
+    "PROHIBITED_CONTENT",
+    "SPII",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
+    "IMAGE_SAFETY",
+    "IMAGE_PROHIBITED_CONTENT",
+    "IMAGE_RECITATION",
+})
+
+# OpenAI Chat Completions and OpenRouter streaming finish_reason reference (2026-12-05 / 2026-11-05).
+OPENAI_COMPLETE_REASONS = frozenset({"stop"})
+OPENAI_CUTOFF_REASONS = frozenset({"length"})
+OPENAI_REFUSED_REASONS = frozenset({"content_filter"})
+
+
+class InferenceText(str):
+    """Completed reply string carrying how the stream ended ('complete', 'unstated', or '')."""
+
+    ended: str
+
+    def __new__(cls, text: str, *, ended: str = ""):
+        obj = super().__new__(cls, text)
+        obj.ended = str(ended or "")
+        return obj
+
+
+class InferenceError(str):
+    """Error text string carrying the stream ending and any partial reply text."""
+
+    ending: str
+    partial_text: str
+
+    def __new__(cls, message: str, *, ending: str = "", partial_text: str = ""):
+        obj = super().__new__(cls, message)
+        obj.ending = str(ending or "")
+        obj.partial_text = str(partial_text or "")
+        return obj
+
+
+def _extract_stream_error_message(err_obj: Any) -> str:
+    """Extracts the provider's own error message from a stream error payload."""
+    if isinstance(err_obj, dict):
+        msg = err_obj.get("message")
+        if msg:
+            return str(msg)
+        return json.dumps(err_obj)
+    return str(err_obj) if err_obj else ""
+
+
+def _is_stream_error_value(err_val: Any) -> bool:
+    """Returns True when an in-stream `error` field represents a real error (any dict including {}, or any truthy value)."""
+    return isinstance(err_val, dict) or bool(err_val)
+
+
+def _format_stream_error_chunk(
+    chunk: Dict[str, Any],
+    provider_label: str,
+    *,
+    check_type_error: bool = False,
+) -> Optional[str]:
+    """Returns a formatted SSE error frame when `chunk` carries an SSE `event: error` or in-stream error payload."""
+    if "_sse_error" in chunk:
+        err_obj = chunk["_sse_error"]
+    elif check_type_error and chunk.get("type") == "error":
+        err_obj = chunk.get("error")
+    elif "error" in chunk and _is_stream_error_value(chunk["error"]):
+        err_obj = chunk["error"]
+    else:
+        return None
+    detail = _extract_stream_error_message(err_obj)
+    prefix = f"{provider_label} stream error"
+    err_text = f"{prefix}: {detail}" if detail else prefix
+    return f"data: {json.dumps({'error': err_text, 'ending': 'dropped'})}\n\n"
+
+
+def _format_stream_exception_event(stream_opened: bool, drop_msg: str, pre_open_msg: str = "") -> str:
+    """Formats an SSE error frame for a transport exception, tagging opened streams as dropped."""
+    if stream_opened:
+        return f"data: {json.dumps({'error': drop_msg, 'ending': 'dropped'})}\n\n"
+    return f"data: {json.dumps({'error': pre_open_msg})}\n\n"
+
+
+def _format_stream_ending_event(
+    provider_label: str,
+    reason: Optional[str],
+    *,
+    complete_reasons: frozenset,
+    cutoff_reasons: frozenset,
+    refused_reasons: frozenset,
+    missing_message: str,
+    refused_subject: Optional[str] = None,
+    saw_done: bool = False,
+    allow_unstated_done: bool = False,
+) -> str:
+    """Maps a provider's terminal stop/finish reason (or missing reason) into a canonical SSE ending or error frame."""
+    if reason:
+        if reason in complete_reasons:
+            return f"data: {json.dumps({'ended': 'complete'})}\n\n"
+        if reason in cutoff_reasons:
+            return f"data: {json.dumps({'error': f'{provider_label} reply cut off ({reason}).', 'ending': 'cut_off'})}\n\n"
+        if reason in refused_reasons:
+            subject = refused_subject or provider_label
+            return f"data: {json.dumps({'error': f'{subject} refused the request ({reason}).', 'ending': 'refused'})}\n\n"
+        return f"data: {json.dumps({'error': f'{provider_label} reply did not finish cleanly ({reason}).', 'ending': 'dropped'})}\n\n"
+    if allow_unstated_done and saw_done:
+        return f"data: {json.dumps({'ended': 'unstated'})}\n\n"
+    return f"data: {json.dumps({'error': missing_message, 'ending': 'dropped'})}\n\n"
+
+
+def _make_sse_error_frame(payload: Any) -> Dict[str, Any]:
+    """Wraps an SSE `event: error` payload into an internal error frame, unwrapping a nested `error` field if present."""
+    if isinstance(payload, dict) and "error" in payload and _is_stream_error_value(payload["error"]):
+        return {"_sse_error": payload["error"]}
+    return {"_sse_error": payload}
+
+
+def _flush_pending_sse_event(
+    event_type: str,
+    data_lines: list,
+    pre_error_payload: Any,
+    emitted_in_event: bool,
+) -> Optional[Dict[str, Any]]:
+    """Flushes any buffered non-JSON `data:` lines or a data-less `event: error` at an event boundary."""
+    if data_lines:
+        data_str = "\n".join(data_lines).strip()
+        try:
+            parsed = json.loads(data_str)
+        except json.JSONDecodeError:
+            return {"_sse_error": data_str} if event_type == "error" else None
+        if event_type == "error":
+            return _make_sse_error_frame(parsed)
+        return parsed if isinstance(parsed, dict) else None
+    if event_type == "error" and not emitted_in_event:
+        if pre_error_payload is not None:
+            return _make_sse_error_frame(pre_error_payload)
+        return {"_sse_error": ""}
+    return None
+
+
 def _iter_sse_json_events(
     url: str,
     headers: Dict[str, str],
@@ -50,25 +202,79 @@ def _iter_sse_json_events(
 ) -> Generator[Dict[str, Any], None, None]:
     """
     Single Source of Truth SSE HTTP streaming transport for LLM drivers:
-    Validates the URL scheme, opens the streaming request, and yields parsed JSON `data:` objects until `[DONE]` or EOF.
+    Validates the URL scheme, opens the streaming request, signals stream open, and yields parsed SSE frames
+    incrementally as complete JSON payloads arrive (plus `event: error` frames and immediate `_sse_done` on `[DONE]`).
     """
     if not _validate_http_url(url):
         raise ValueError(f"Invalid endpoint URL scheme: {url}")
     req = urllib.request.Request(url, headers=headers, data=payload_bytes)
     with urllib.request.urlopen(req, timeout=timeout) as response:
+        yield {"_sse_opened": True}
+        event_type = ""
+        data_lines = []
+        pre_error_payload: Any = None
+        emitted_in_event = False
         for raw_line in response:
-            decoded_line = raw_line.decode("utf-8", errors="replace").strip()
-            if not decoded_line or not decoded_line.startswith("data:"):
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                frame = _flush_pending_sse_event(event_type, data_lines, pre_error_payload, emitted_in_event)
+                if frame is not None:
+                    yield frame
+                event_type = ""
+                data_lines = []
+                pre_error_payload = None
+                emitted_in_event = False
                 continue
-            data_str = decoded_line[5:].strip()
-            if data_str == "[DONE]":
-                break
-            try:
-                chunk = json.loads(data_str)
-                if isinstance(chunk, dict):
-                    yield chunk
-            except json.JSONDecodeError:
+            if line.startswith(":"):
                 continue
+            if line.startswith("event:"):
+                new_event = line[6:].strip()
+                if event_type or data_lines:
+                    frame = _flush_pending_sse_event(event_type, data_lines, pre_error_payload, emitted_in_event)
+                    if frame is not None:
+                        yield frame
+                    data_lines = []
+                    pre_error_payload = None
+                elif new_event != "error":
+                    pre_error_payload = None
+                event_type = new_event
+                emitted_in_event = False
+            elif line.startswith("data:"):
+                val = line[5:].strip()
+                if val == "[DONE]":
+                    frame = _flush_pending_sse_event(event_type, data_lines, pre_error_payload, emitted_in_event)
+                    if frame is not None:
+                        yield frame
+                    yield {"_sse_done": True}
+                    return
+                pre_error_payload = None
+                data_lines.append(val)
+                try:
+                    parsed = json.loads("\n".join(data_lines))
+                except json.JSONDecodeError:
+                    if event_type != "error" and len(data_lines) > 1:
+                        try:
+                            single = json.loads(val)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(single, dict):
+                            yield single
+                            if not event_type:
+                                pre_error_payload = single
+                            data_lines = []
+                            emitted_in_event = True
+                    continue
+                data_lines = []
+                emitted_in_event = True
+                if event_type == "error":
+                    yield _make_sse_error_frame(parsed)
+                elif isinstance(parsed, dict):
+                    yield parsed
+                    if not event_type:
+                        pre_error_payload = parsed
+        frame = _flush_pending_sse_event(event_type, data_lines, pre_error_payload, emitted_in_event)
+        if frame is not None:
+            yield frame
 
 
 def _normalize_direct_model_id(model: str, provider_prefix: str) -> str:
@@ -108,14 +314,40 @@ def stream_anthropic(api_key: str, model: str, messages: list, system_prompt: st
             }
         ]
 
+    stream_opened = False
+    stop_reason: Optional[str] = None
     try:
         for chunk in _iter_sse_json_events(url, headers, json.dumps(payload).encode("utf-8"), timeout=30):
-            if chunk.get("type") == "content_block_delta":
+            if chunk.get("_sse_opened"):
+                stream_opened = True
+                continue
+            if chunk.get("_sse_done"):
+                continue
+            err_frame = _format_stream_error_chunk(chunk, "Anthropic", check_type_error=True)
+            if err_frame is not None:
+                yield err_frame
+                return
+            c_type = chunk.get("type")
+            if c_type == "content_block_delta":
                 text = chunk.get("delta", {}).get("text", "")
                 if text:
                     yield f"data: {json.dumps({'text': text})}\n\n"
+            elif c_type == "message_delta":
+                sr = (chunk.get("delta") or {}).get("stop_reason")
+                if sr is not None and str(sr).strip():
+                    stop_reason = str(sr).strip()
     except Exception as e:
-        yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        yield _format_stream_exception_event(stream_opened, f"Anthropic stream dropped: {e}", str(e))
+        return
+
+    yield _format_stream_ending_event(
+        "Anthropic",
+        stop_reason,
+        complete_reasons=ANTHROPIC_COMPLETE_REASONS,
+        cutoff_reasons=ANTHROPIC_CUTOFF_REASONS,
+        refused_reasons=ANTHROPIC_REFUSED_REASONS,
+        missing_message="Anthropic stream dropped without a stop_reason.",
+    )
 
 
 def _gemini_headers(api_key: str) -> Dict[str, str]:
@@ -188,23 +420,60 @@ def stream_gemini(api_key: str, model: str, messages: list, system_prompt: str) 
     last_http_err = None
     for idx, cand_mod in enumerate(candidate_models):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand_mod}:streamGenerateContent?alt=sse"
+        stream_opened = False
+        finish_reason: Optional[str] = None
+        block_reason: Optional[str] = None
         try:
             for chunk in _iter_sse_json_events(url, headers, encoded_payload, timeout=30):
+                if chunk.get("_sse_opened"):
+                    stream_opened = True
+                    continue
+                if chunk.get("_sse_done"):
+                    continue
+                err_frame = _format_stream_error_chunk(chunk, "Gemini")
+                if err_frame is not None:
+                    yield err_frame
+                    return
+                if chunk.get("promptFeedback"):
+                    br = (chunk.get("promptFeedback") or {}).get("blockReason")
+                    if br is not None and str(br).strip():
+                        block_reason = str(br).strip()
                 if "candidates" in chunk and chunk["candidates"]:
-                    parts = chunk["candidates"][0].get("content", {}).get("parts", [])
+                    cand0 = chunk["candidates"][0]
+                    parts = (cand0.get("content") or {}).get("parts") or []
                     for part in parts:
                         text = part.get("text", "")
                         if text:
                             yield f"data: {json.dumps({'text': text})}\n\n"
+                    fr = cand0.get("finishReason")
+                    if fr is not None and str(fr).strip():
+                        finish_reason = str(fr).strip()
+            if block_reason and not finish_reason:
+                yield f"data: {json.dumps({'error': f'Gemini blocked the prompt ({block_reason}).', 'ending': 'refused'})}\n\n"
+            else:
+                yield _format_stream_ending_event(
+                    "Gemini",
+                    finish_reason,
+                    complete_reasons=GEMINI_COMPLETE_REASONS,
+                    cutoff_reasons=GEMINI_CUTOFF_REASONS,
+                    refused_reasons=GEMINI_REFUSED_REASONS,
+                    missing_message="Gemini stream dropped without a finishReason.",
+                )
             return
         except urllib.error.HTTPError as he:
+            if stream_opened:
+                yield _format_stream_exception_event(True, f'Gemini stream dropped for model "{cand_mod}": {he}')
+                return
             last_http_err = (cand_mod, he)
             if he.code == 404 and idx + 1 < len(candidate_models):
                 continue
             break
         except Exception as e:
-            gemini_error = f'Gemini API error for model "{cand_mod}": {e}'
-            yield f"data: {json.dumps({'error': gemini_error})}\n\n"
+            yield _format_stream_exception_event(
+                stream_opened,
+                f'Gemini stream dropped for model "{cand_mod}": {e}',
+                f'Gemini API error for model "{cand_mod}": {e}',
+            )
             return
 
     if last_http_err is not None:
@@ -245,16 +514,49 @@ def stream_openai_compatible(base_url: str, api_key: str, model: str, messages: 
         "stream": True,
     }
 
+    stream_opened = False
+    saw_done = False
+    finish_reason: Optional[str] = None
     try:
         for chunk in _iter_sse_json_events(url, headers, json.dumps(payload).encode("utf-8"), timeout=120):
+            if chunk.get("_sse_opened"):
+                stream_opened = True
+                continue
+            if chunk.get("_sse_done"):
+                saw_done = True
+                continue
+            err_frame = _format_stream_error_chunk(chunk, "OpenAI-compatible")
+            if err_frame is not None:
+                yield err_frame
+                return
             choices = chunk.get("choices") or []
             if choices:
                 delta = choices[0].get("delta") or {}
                 text = delta.get("content") or ""
                 if text:
                     yield f"data: {json.dumps({'text': text})}\n\n"
+                fr = choices[0].get("finish_reason")
+                if fr is not None and str(fr).strip():
+                    finish_reason = str(fr).strip()
     except Exception as e:
-        yield f"data: {json.dumps({'error': f'OpenAI-compatible endpoint error ({url}): {str(e)}'})}\n\n"
+        yield _format_stream_exception_event(
+            stream_opened,
+            f"OpenAI-compatible stream dropped ({url}): {e}",
+            f"OpenAI-compatible endpoint error ({url}): {str(e)}",
+        )
+        return
+
+    yield _format_stream_ending_event(
+        "OpenAI-compatible",
+        finish_reason,
+        complete_reasons=OPENAI_COMPLETE_REASONS,
+        cutoff_reasons=OPENAI_CUTOFF_REASONS,
+        refused_reasons=OPENAI_REFUSED_REASONS,
+        missing_message=f"OpenAI-compatible stream dropped without finish_reason or [DONE] ({url}).",
+        refused_subject="OpenAI-compatible endpoint",
+        saw_done=saw_done,
+        allow_unstated_done=True,
+    )
 
 
 # The claude CLI driver is off (decided 2026-12-14): `claude -p` acts with the person's Claude Code tools, so it isn't
@@ -401,6 +703,7 @@ def run_single_inference(
         else:
             return None, f"Unknown provider: {provider}"
 
+        ended = ""
         for sse_line in stream_gen:
             if sse_line.startswith("data: "):
                 data_str = sse_line[6:].strip()
@@ -410,8 +713,16 @@ def run_single_inference(
                     chunk_obj = json.loads(data_str)
                     if "text" in chunk_obj:
                         full_response += chunk_obj["text"]
+                    elif "ended" in chunk_obj:
+                        ended = str(chunk_obj["ended"] or "")
                     elif "error" in chunk_obj:
-                        return None, str(chunk_obj["error"])
+                        err_ending = str(chunk_obj.get("ending") or "")
+                        err_obj = InferenceError(
+                            str(chunk_obj["error"]),
+                            ending=err_ending,
+                            partial_text=full_response if err_ending else "",
+                        )
+                        return ("" if err_ending else None), err_obj
                 except json.JSONDecodeError:
                     continue
-        return full_response, None
+        return InferenceText(full_response, ended=ended), None
