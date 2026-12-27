@@ -1981,8 +1981,10 @@ insetu/
 │   ├── vendor_zustand.sh           # Local esbuild vendorization script for Zustand modules.
 │   └── x-ray-dom-nodes-and-events.js # DOM node and event listener X-Ray diagnostic tool.
 └── tests/                          # Automated testing suite.
-    ├── conftest.py                 # 1b stub for insetu's pytest conftest collecting the fitness suite as one pytest item scoped to pytest's rootdir.
+    ├── conftest.py                 # Gives each test process its own home and daemon folder, and collects the fitness suite as one pytest item.
     │   ├── def pytest_addoption(parser) # Adds a CLI option to skip the architectural fitness suite.
+    │   ├── def pytest_configure(config) # Redirect daemon cwd, home directory, and install-key path into a per-process temp root.
+    │   ├── def pytest_unconfigure(config) # Restore original home/environment accessors and remove the per-process temp root.
     │   ├── class FitnessItem(pytest.Item) # Runs the architectural fitness suite against the project root or specified directory.
     │   ├── class FitnessFile(pytest.File) # Virtual pytest.File parent giving FitnessItem the canonical node id tests/fitness_functions.py::fitness.
     │   └── def pytest_collection_modifyitems(session, config, items) # Registers the fitness suite as a pytest item unless explicitly disabled or skipped via filters.
@@ -3076,6 +3078,13 @@ insetu/
         │   └── class TestWorkspaceMounts(unittest.TestCase) # Tests InterWorkspaceVFS security, cross-workspace write barriers, and event broadcasting.
         ├── test_workspace_swap_fsm.py # Behavioral unit tests for the synchronous workspace swap FSM and Bound-Scope StoreRegistry hydration.
         │   └── class TestWorkspaceSwapFSM(unittest.TestCase) # Behavioral and structural unit tests for the Synchronous Workspace Swap FSM: - Pattern 1: Bound-Scope Store Persistence (_boundScope, _scope...
+        ├── test_write_isolation.py # Verifies that the test suite never writes a .insetu/ control directory into the checkout or ~/.insetu/install.key into the real home directo...
+        │   ├── def probe_control_dir_write() # Subprocess probe invoked with -o python_functions=probe_* to exercise a daemon control-dir write.
+        │   ├── def probe_install_key_write() # Subprocess probe invoked with -o python_functions=probe_* to exercise install.key creation.
+        │   ├── def test_daemon_control_dir_is_not_inside_checkout() # Under tests/conftest.py, daemon cwd and control-directory paths must resolve outside the repo checkout.
+        │   ├── def test_suite_run_does_not_create_control_dir_in_cwd(tmp_path) # Running pytest from a checkout directory must not create a .insetu/ control directory in cwd.
+        │   ├── def test_a_test_file_that_boots_the_app_writes_in_neither_place(tmp_path) # A real test file, not a probe: the boot happens during collection, before any fixture could step in.
+        │   └── def test_suite_run_does_not_write_install_key_to_real_home(tmp_path) # Running pytest with a sentinel HOME must never create ~/.insetu/install.key in that home directory.
         ├── vfs_diagnostics.py      # New helper: describe_vfs_resolution and the vfs_resolution_on_failure context manager.
         │   ├── def describe_vfs_resolution(uri, expected_path, workspace_id, expected_text) # One block of text: where `uri` resolves now, against where the test put the file.
         │   └── def vfs_resolution_on_failure(uri, expected_path, workspace_id, expected_text) # Run the block; if it fails, re-raise as an AssertionError carrying the resolution before and at failure.

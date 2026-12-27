@@ -1,7 +1,6 @@
 """Unit test suite [S4.T1] verifying akasa/db.py 16-DB pool & declarative constraints, MarkdownLanguageProvider, and topology ctx_events."""
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +9,7 @@ from insetu.core.utils_core import InSetuURI
 from insetu.core.sdk import (
      apply_declarative_schema,
     get_connection,
+    get_daemon_cwd,
     hooks,
     mount_volume,
     register_driver,
@@ -40,7 +40,7 @@ class TestAkasaDbAndMarkdownAst(unittest.TestCase):
         self.repo_dir = self.root_path / "alpha"
         self.repo_dir.mkdir(parents=True, exist_ok=True)
 
-        self.orig_cwd = os.getcwd()
+        self.orig_cwd = get_daemon_cwd()
         reset_kernel_state(cwd=self.root_path.as_posix(), control_dir=".insetu")
 
         self.workspace_id = "default"

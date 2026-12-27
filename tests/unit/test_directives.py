@@ -16,6 +16,7 @@ from insetu.core.sdk import is_routine_banned_capability
 from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
 from insetu.core.sdk import (
     execution_frame,
+    get_daemon_cwd,
     get_registered_capabilities,
     is_protected_vfs_target,
     reset_kernel_state,
@@ -32,6 +33,7 @@ class TestDirectivesAndAcceptance(unittest.TestCase):
 
     def setUp(self):
         self._orig_cwd = os.getcwd()
+        self._orig_daemon_cwd = get_daemon_cwd()
         self._tmp = tempfile.mkdtemp(prefix="insetu_directives_test_")
         self.ws_root = Path(self._tmp).resolve()
         self.repo_dir = self.ws_root / "alpha"
@@ -62,7 +64,7 @@ class TestDirectivesAndAcceptance(unittest.TestCase):
         sync_vfs_barrier("default")
         set_protected_write_handler(None)
         os.chdir(self._orig_cwd)
-        reset_kernel_state(cwd=self._orig_cwd, control_dir=".insetu")
+        reset_kernel_state(cwd=self._orig_daemon_cwd, control_dir=".insetu")
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def _editor_save(self, uri: str, content: str):
