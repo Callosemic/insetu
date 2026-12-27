@@ -33,6 +33,49 @@ export function rebaseKeptSave(keptBody, sentBody, response) {
     return JSON.stringify({ ...kept, content, base_hash: response.base_hash, base_content: merged });
 }
 
+// The answers after which sutram's drain keeps a request queued and sends it again later. Any other 4xx is a refusal: the
+// request goes to the failed ones, and the drain goes on with the next.
+const SENT_AGAIN = new Set([401, 408, 429]);
+/** The status of a delete that was not sent ("failed dependency"): it is with the failed ones, to retry or discard. */
+export const NOT_SENT = 424;
+
+/** 'move' or 'delete' for a queued request that does that to files, else null. A bulk request does one of them, never both. */
+function fileEffect(path, body) {
+    const route = /\/fs\/(move|archive|delete|bulk)$/.exec(path)?.[1];
+    if (route === 'bulk') return JSON.parse(body).operations?.some(op => op.action === 'delete') ? 'delete' : 'move';
+    return route ? (route === 'delete' ? 'delete' : 'move') : null;
+}
+
+/** Wraps the drain's sender. A move that the server refuses, or does in part, leaves a file in its old place, and a delete
+ * queued behind it in that workspace could be of that file, say with the folder it was to leave. So those deletes are not
+ * sent: each goes to the failed ones, for the person. The times they were queued at are kept in localStorage, because the
+ * drain may stop before it reaches them. One that the person retries, or queues later, has a new time, so it goes out.
+ * `onKept(count, reason)` tells the person. */
+export function keepDeletesBehindRefusedMoves(send, { getQueued, onKept }) {
+    return async (path, options, scopeId) => {
+        const effect = fileEffect(path, options.body);
+        const key = `insetu_kept_deletes_${scopeId}`;
+        const kept = JSON.parse(localStorage.getItem(key) || 'null');
+        if (effect === 'delete' && kept) {
+            const row = (await getQueued(scopeId)).find(r => r.path === path && r.bodyString === options.body);
+            if (!row || kept.includes(row.timestamp)) return new Response('{}', { status: NOT_SENT });
+        }
+        const res = await send(path, options, scopeId);
+        if (effect !== 'move') return res;
+        const answer = await res.clone().json().catch(() => null);
+        const refused = res.status >= 400 && res.status < 500 && !SENT_AGAIN.has(res.status);
+        if (refused || answer?.refused?.length) {
+            const queued = await getQueued(scopeId);
+            // The move itself is still in there. An error stops the drain, and the move is sent again later.
+            if (!queued.length) throw new Error("The queue can't be read.");
+            const deletes = queued.filter(r => fileEffect(r.path, r.bodyString) === 'delete').map(r => r.timestamp);
+            localStorage.setItem(key, JSON.stringify(deletes));
+            if (deletes.length) onKept(deletes.length, answer?.error || answer?.message || `HTTP ${res.status}`);
+        }
+        return res;
+    };
+}
+
 /** Returns attemptReconciliation(): call it on the browser's online event and on every maintenance tick. */
 export function createOutboxSync({
     getState, setState, activeWorkspace, countOutbox, drain, networkManager, log = () => {},

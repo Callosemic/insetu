@@ -1329,6 +1329,8 @@ insetu/
 │   │   │   │   └── def build_system_openapi_spec(app) # Generates a real-time OpenAPI 3.0 specification dictionary from mounted SDK routes on `app`.
 │   │   │   ├── outbox_sync.js      # When the offline outbox is sent (audit S2): after reconnecting and whenever the app is online with edits queued.
 │   │   │   │   ├── function rebaseKeptSave(keptBody, sentBody, response) # sutram's rebaseKeptRow hook for fs/save: a kept save starts from what landed, never overwriting a server merge.
+│   │   │   │   ├── function fileEffect(path, body) # 'move' or 'delete' for a queued request that does that to files, else null.
+│   │   │   │   ├── function keepDeletesBehindRefusedMoves(send, { getQueued, onKept }) # Wraps the drain's sender.
 │   │   │   │   └── function createOutboxSync({ getState, setState, activeWork...) # Returns attemptReconciliation(): call it on the browser's online event and on every maintenance tick.
 │   │   │   ├── protected_routes.py # The human-only routes for pending protected changes (list, confirm, discard), split out of engine_system.py.
 │   │   │   │   ├── class ProtectedChangeConfirmPayload(TypedDict) # change_id and the result_hash of the content the person reviewed.
@@ -2421,6 +2423,19 @@ insetu/
         │   └── class TestSettingsActionsInTheBrowser(unittest.TestCase) # The settings hub's action handler (ui_system_settings.js), run in Node.
         ├── test_macro_escapes.py   # Tests that transport macros expand in files documenting them, literal tokens via brace macros, and lifeboat parity.
         │   └── class TestMacroEscapes(unittest.TestCase) # The namespaced transport macro always expands, even in files that document it, and both bridges agree.
+        ├── test_offline_refused_moves_js.py # Tests that deletes queued offline behind a refused move are kept for the person, and that everything else goes out.
+        │   ├── def test_a_delete_queued_behind_a_refused_move_is_kept_for_the_person()
+        │   ├── def test_an_archive_and_bulk_requests_count_as_moves_and_deletes_too()
+        │   ├── def test_a_bulk_move_done_in_part_keeps_the_deletes_too() # The server takes the request, and names what it didn't move.
+        │   ├── def test_other_queued_work_goes_out_and_so_does_a_delete_that_comes_before_the_move()
+        │   ├── def test_deletes_go_out_behind_moves_that_were_done()
+        │   ├── def test_the_delete_is_still_kept_when_the_connection_drops_behind_the_refused_move() # The next try starts at the delete, perhaps in a page that was opened again since.
+        │   ├── def test_a_move_that_waits_to_be_sent_again_keeps_the_delete_in_the_queue()
+        │   ├── def test_a_refused_move_with_no_delete_behind_it_says_nothing_of_deletes()
+        │   ├── def test_only_the_deletes_of_that_workspace_are_kept_and_another_page_keeps_them_too()
+        │   ├── def test_nothing_goes_out_unseen_when_the_queue_cannot_be_read() # sutram answers with no rows then.
+        │   ├── def test_the_person_can_send_a_kept_delete_and_later_ones_are_not_kept()
+        │   └── def test_the_ledger_says_why_a_kept_delete_was_not_sent()
         ├── test_offline_resilience.py # Behavioral and contract unit tests for Sutram Offline Micro-Kernel resilience and host policy inversion.
         │   ├── class TestOfflineResilienceContracts(unittest.TestCase) # Verifies offline boot invariants across system.js, api.js, index.html, and executes Sutram offline kernel in Node.js.
         │   └── class TestOfflineBootCompleteness(unittest.TestCase) # Audit G5: every module the app imports while it starts is in a list the offline copy is built from.

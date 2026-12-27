@@ -173,6 +173,7 @@ These are fully built and compliant extensions currently operating within the sy
 * **Role:** IndexedDB outbox mutation queueing, Stale-While-Revalidate blob caching, offline telemetry logging, and per-repository pre-caching.
 * **Dependencies (`__depends__`):** `None`
 * **Data Containment:** Browser IndexedDB (`SutramDB`).
+* **Refused Moves:** When the server refuses a queued move or archive, or does it in part, the `fs` deletes queued behind it in that workspace are not sent: they could be of the file that stayed. They go to the dead-letter queue as HTTP 424, for the person to retry or discard, and everything else queued goes out (`keepDeletesBehindRefusedMoves` in `outbox_sync.js`).
 * **Injection Surfaces:**
     * Network Interceptor: Wraps `window.inSetu.api` via `OfflineHttpProvider`.
     * UI Slots: Primary Navigation Tab (`offline`) housing `ledger` and `log` sub-tabs, and global storage modal.

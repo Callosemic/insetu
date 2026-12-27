@@ -1,5 +1,6 @@
 import { html } from 'lit';
 import { InSetuElement, createExtensionStore, sharedStyles, SutramDB } from '/static/extensions/system/insetu_sdk.js';
+import { NOT_SENT } from '/static/extensions/system/outbox_sync.js';
 
 window.inSetu = window.inSetu || { stores: {}, extensions: {}, ui: {}, utils: {} };
 export const OfflineStore = createExtensionStore('Offline', {
@@ -311,7 +312,7 @@ export class InSetuCoreOfflineLedger extends InSetuElement {
                                 ${this.deadLetters.map(item => html`
                                     <sutram-surface variant="tinted" intent="danger" padding="compact" gap="compact">
                                         <sutram-stack direction="row" justify="between" align="center">
-                                            <strong>${item.method} ${item.path.split('/api/')[1] || item.path} (HTTP ${item.error_status})</strong>
+                                            <strong>${item.method} ${item.path.split('/api/')[1] || item.path} (${item.error_status === NOT_SENT ? 'not sent: a move before it was not done' : `HTTP ${item.error_status}`})</strong>
                                             <sutram-label .text=${this.utils.formatDate(item.failed_at)}></sutram-label>
                                         </sutram-stack>
                                         <pre>${item.bodyString ? (item.bodyString.startsWith('{') || item.bodyString.startsWith('[') ? JSON.stringify(JSON.parse(item.bodyString), null, 2) : item.bodyString) : 'Empty Payload'}</pre>
