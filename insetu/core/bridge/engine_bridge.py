@@ -389,7 +389,7 @@ def bridge_turn_diff(ctx):
         if not base_content.strip():
             diff_blocks.append(f"=== NEW FILE: {fp} ===\n{current_content}")
             continue
-        interleaved = format_interleaved_file_diff(fp, base_content, current_content)
+        interleaved = format_interleaved_file_diff(fp, ctx.scrub_secrets(base_content), ctx.scrub_secrets(current_content))
         diff_blocks.append(f"=== MODIFIED FILE (INTERLEAVED AST DIFF): {fp} ===\n{interleaved}")
 
     return {

@@ -48,6 +48,7 @@ from insetu.core.llm.llm_telemetry import (
     telemetry_session_scope,
 )
 from insetu.core.prompts.engine_prompts import resolve_prompt_text
+from insetu.core.system.security_io import secret_scrubber
 from insetu.core.utils_core import (
     InSetuURI,
     interpolate_mustache_chain as _interpolate_all_syntax,
@@ -513,7 +514,7 @@ def execute_llm_dag_node(
             resolved_reads = [resolve_query_context(ctx, q_dir) for q_dir in query_directives[:3]]
             read_expansion_msg = (
                 "[SYSTEM CONTEXT EXPANSION (Hop 1/1)]:\n"
-                + json.dumps(resolved_reads, indent=2)
+                + json.dumps(secret_scrubber(ctx)(resolved_reads), indent=2)  # before the dump, which writes a secret in another form
                 + "\n\nPlease complete your response using the expanded symbol/file slices above."
             )
             active_msgs = list(active_msgs) + [

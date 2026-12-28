@@ -16,6 +16,7 @@ from insetu.core.utils_core import (
     InSetuURI,
     parse_frontmatter,
 )
+from insetu.core.system.security_io import find_in_document
 from insetu.core.topology.engine_topology import (
     get_topology_files_for_repo,
     get_valid_workspace_files,
@@ -355,7 +356,7 @@ def api_cartographer_extract(ctx):
     if content is None:
         return {"error": f"File not found in VFS: {uri}"}, 404
     try:
-        extracted = extract_symbol_source_slice(str(uri), content, symbol)
+        extracted = find_in_document(ctx, extract_symbol_source_slice, str(uri), content, symbol)
     except ValueError as e:
         return {"error": str(e)}, 422
     if not extracted:

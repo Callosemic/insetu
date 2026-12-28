@@ -44,6 +44,9 @@ def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, ret
     except PermissionError as exc:  # an authority check said no (akasa's read gate on a file a machine may not read)
         bridge_apply.report_unreached(tx)
         tx.refuse(f"Refused: {exc}")
+    if tx.author == "machine":  # these quote the file encoded, where no scrub finds a secret; only a person's app reads them
+        for patch in tx.telemetry["patches"]:
+            patch.update(syntax_error=None, actual_anchor=None)
     if return_buffers:
         return tx.telemetry, tx.tree.to_buffer_dict(), tx.deferred_failures
     return tx.telemetry

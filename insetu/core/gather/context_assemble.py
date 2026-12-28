@@ -173,7 +173,7 @@ def project_resource_lens(ctx, uri: str, lens: str = "full", **params) -> Dict[s
 
     if clean_lens == "diff" and params.get("base_text") is not None:
         from insetu.core.languages import format_interleaved_file_diff as _fmt_diff
-        return _build_projection_dict(canon_uri, "diff", "diff", _fmt_diff(canon_uri, str(params["base_text"]), raw_text), source_sha256=raw_src_sha)
+        return _build_projection_dict(canon_uri, "diff", "diff", _fmt_diff(canon_uri, ctx.scrub_secrets(str(params["base_text"])), ctx.scrub_secrets(raw_text)), source_sha256=raw_src_sha)
 
     return _build_projection_dict(canon_uri, clean_lens, "full", raw_text, source_sha256=raw_src_sha)
 
@@ -651,7 +651,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
         if len(content) > SOFT_TOKEN_CEILING * 4:
             provider = get_language_provider(resolved_fp)
             if provider:
-                content = provider.slice_interface(resolved_fp, content)
+                content = provider.slice_interface(resolved_fp, _text_to_shorten(ctx, resolved_fp, content))
         return {"type": "file_read", "filepath": resolved_fp, "content": content}
 
     try:
@@ -688,7 +688,7 @@ def resolve_query_context(ctx, query_text: str) -> Dict[str, Any]:
         content = ctx.vfs.read(fp)
         if content is None:
             return {"error": f"File '{fp}' not found."}
-        lines = content.splitlines()
+        lines = ctx.scrub_secrets(content).splitlines()  # whole: a secret can take several lines
         slice_text = "\n".join(lines[max(0, s_line - 1):min(len(lines), e_line)])
         return {"type": "file_slice", "filepath": fp, "lines": f"{s_line}-{e_line}", "content": slice_text}
 

@@ -241,7 +241,7 @@ def compile_diff_context(ctx, target_repos=None, manifest_ref=None, touched_buck
                         base_content = head_content_cache[head_lookup_path]
 
                         if content is not None and base_content:
-                            interleaved = format_interleaved_file_diff(canon_vfs_uri, base_content, content)
+                            interleaved = format_interleaved_file_diff(canon_vfs_uri, ctx.scrub_secrets(base_content), ctx.scrub_secrets(content))
                             block_lines.append("============================================================")
                             block_lines.append(f">>>MODIFIED FILE (INTERLEAVED AST DIFF) :: {canon_vfs_uri}")
                             block_lines.append("============================================================")

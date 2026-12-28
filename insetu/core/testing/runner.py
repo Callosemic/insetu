@@ -17,7 +17,7 @@ from insetu.core.sdk import (
     register_protected_vfs_targets,
     write_scratch_files,
 )
-from insetu.core.system.security_io import scrub_outbound_secrets
+from insetu.core.system.security_io import scrub_outbound_secrets, scrub_part
 from insetu.core.utils_core import InSetuURI, get_repo_path, get_sister_repos, get_workspace_physics, parse_frontmatter
 
 SCRATCH_EXCLUDE_NAMES = (
@@ -58,7 +58,7 @@ def read_bounded_via_gate(path: str, workspace_id: str, max_total_bytes: int = M
     return "".join(parts), False
 
 
-_LONGER_THAN_A_SECRET = 4096  # bytes
+_LONGER_THAN_A_SECRET, _LONGER_THAN_A_KEY_FILE = 4096, 65536  # bytes
 
 
 def read_tail_via_gate(path: str, workspace_id: str, scrub: Callable[[str], str], tail_bytes: int = 8000) -> str:
@@ -77,10 +77,25 @@ def read_tail_via_gate(path: str, workspace_id: str, scrub: Callable[[str], str]
         txt, _, _ = read_file_range(path, workspace_id=workspace_id, offset=start - 1, max_bytes=tail_bytes + 65)
         whole_lines = txt.partition("\n")[2]
         if whole_lines.strip():
-            return scrub(whole_lines)
+            # scrubbed with the text before them, since they may open with the last lines of a secret; a scrub keeps line breaks
+            first = max(0, start - 1 - _LONGER_THAN_A_KEY_FILE)
+            with_more, _, _ = read_file_range(path, workspace_id=workspace_id, offset=first, max_bytes=total - first + 64)
+            return "\n".join(scrub(with_more).split("\n")[-whole_lines.count("\n") - 1:])
         return scrub(txt).encode("utf-8")[_LONGER_THAN_A_SECRET:].decode("utf-8", errors="ignore")
     except (PermissionError, FileNotFoundError):
         return ""
+
+
+def read_scrubbed_range(path: str, workspace_id: str, offset: int, max_bytes: int, secret_values: List[str]) -> Tuple[str, int, int]:
+    """read_file_range's answer, scrubbed as a part of the whole log: the text around it is read too, so a secret that
+    a read's first or last byte cuts through is found."""
+    around = max([_LONGER_THAN_A_SECRET, *(len(value.encode("utf-8")) for value in secret_values)])
+    before, start, first = "", offset, max(0, offset - around)
+    if offset > first:  # `start` is where its last whole character ends
+        before, start, _ = read_file_range(path, workspace_id=workspace_id, offset=first, max_bytes=offset - first)
+    part, next_off, total = read_file_range(path, workspace_id=workspace_id, offset=start, max_bytes=max_bytes)
+    after = read_file_range(path, workspace_id=workspace_id, offset=next_off, max_bytes=around)[0] if next_off < total else ""
+    return scrub_part(before, part, after, secret_values), next_off, total
 
 
 def register_attested_test_scripts(workspace_id: Optional[str] = None) -> None:

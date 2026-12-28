@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +32,14 @@ _SECRET_ENV_NAME_RE = re.compile(
 
 _FERNET_CIPHERTEXT_RE = re.compile(r'\bv1:[A-Za-z0-9_-]{32,}\b')
 _FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER = "[REDACTED_FERNET_CIPHERTEXT]", "[REDACTED_BOOT_TOKEN]", "[REDACTED_WORKSPACE_SECRET]"
+# A run of 32 or more key characters with a letter and a digit in it, and what is no part of one: a written line break, a plain web address.
+_KEY_PIECE_RE = re.compile(r"(?<![\w+/-])(?=[\w+/-]*\d)(?=[\w+/-]*[A-Za-z])[\w+/-]{32,}={0,2}")
+_NO_KEY_PIECE_RE = re.compile(r"\\[nrt]|https?://[^\s\"'@]*(?![^\s\"'])")
+
+
+def _as_written(value: str) -> Tuple[str, ...]:
+    """`value` as it stands inside a text that JSON or Python wrote; Python writes a ' bare or as \\', whatever else is in the text."""
+    return (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], repr(value)[1:-1], repr('"' + value)[2:-1], ascii(value)[1:-1], ascii('"' + value)[2:-1])
 
 
 def collect_workspace_secrets(ctx) -> List[str]:
@@ -39,6 +47,9 @@ def collect_workspace_secrets(ctx) -> List[str]:
     Collects secret values for outbound and telemetry scrubbing (S9) from this workspace's secrets.json and the
     daemon's (default workspace), where daemon-scope secrets such as LLM keys are kept.
     Stored values are Fernet ciphertext ("v1:..."); each is decrypted, since the plaintext is what can leak into a prompt.
+    A value is listed as JSON and Python write it too, once and twice over: that is how it stands in a .json file, a dumped answer or a test's log.
+    The long runs of key characters in one of several lines (the body of a key file) are listed by themselves, web addresses aside: an excerpt can
+    hold a few lines, or indent them.
     """
     if ctx is None:
         return []
@@ -61,7 +72,14 @@ def collect_workspace_secrets(ctx) -> List[str]:
                         plain = (decrypt_secret(stored) or "").strip()
                     except Exception:
                         plain = ""
-                    for cand in (plain, stored):
+                    if len(plain) < 8:
+                        plain = ""
+                    lf = plain.replace("\r\n", "\n").replace("\r", "\n")  # as files are read; a log can have \r\n
+                    forms = [plain, lf, lf.replace("\n", "\r\n")]
+                    for _ in range(2):
+                        forms = list(dict.fromkeys(form for value in forms for form in (value, *_as_written(value))))
+                    pieces = _KEY_PIECE_RE.findall(_NO_KEY_PIECE_RE.sub(" ", lf)) if "\n" in lf or "\\n" in lf else []
+                    for cand in (*forms, stored, *pieces):
                         if len(cand) >= 8 and cand not in secrets_list:
                             secrets_list.append(cand)
         except Exception:
@@ -74,16 +92,49 @@ def _boot_tokens() -> List[str]:
     return [token for token in tokens if len(token) >= 8]
 
 
+def _secret_spans(text: str, secret_values: Optional[List[str]]) -> List[Tuple[int, int, str]]:
+    """(start, end, marker) of each of insetu's own secrets in `text`, in order. Two that overlap are one span: scrubbing only one would leave the rest of the other."""
+    found = [(m.start(), m.end(), _FERNET_MARKER) for m in _FERNET_CIPHERTEXT_RE.finditer(text)]
+    for marker, values in ((_BOOT_MARKER, _boot_tokens()), (_KEY_MARKER, filter(None, secret_values or []))):
+        for value in values:
+            at = text.find(value)
+            while at >= 0:
+                found.append((at, at + len(value), marker))
+                at = text.find(value, at + 1)  # it can overlap itself
+    spans: List[Tuple[int, int, str]] = []
+    for start, end, marker in sorted(found, key=lambda span: (span[0], -span[1])):
+        if spans and start < spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(end, spans[-1][1]), spans[-1][2])
+        else:
+            spans.append((start, end, marker))
+    return spans
+
+
+def scrub_part(before: str, part: str, after: str, secret_values: Optional[List[str]] = None) -> str:
+    """`part` as it reads in the scrubbed whole, given the text on both sides of it: a secret that starts in it is one
+    marker, and nothing is left of one that started before it. A marker keeps its secret's line breaks, so the lines after it keep their numbers."""
+    text, at, stop = before + part + after, len(before), len(before) + len(part)
+    kept: List[str] = []
+    for start, end, marker in _secret_spans(text, secret_values):
+        if end > at and start < stop:
+            if start >= at:
+                kept += [text[at:start], marker, "\n" * text.count("\n", start, end)]
+            at = end
+    return "".join([*kept, text[at:stop]])
+
+
 def scrub_outbound_secrets(text: str, secret_values: Optional[List[str]] = None) -> str:
     """Scrubs insetu's own secrets from strings: stored values, their Fernet ciphertext and boot tokens (S5, S9). Never guesses at others."""
-    if not text:
-        return ""
-    scrubbed = _FERNET_CIPHERTEXT_RE.sub(_FERNET_MARKER, str(text))
-    for token in _boot_tokens():
-        scrubbed = scrubbed.replace(token, _BOOT_MARKER)
-    for sec in sorted(filter(None, secret_values or []), key=len, reverse=True):  # one that is part of another would leave the rest of it
-        scrubbed = scrubbed.replace(sec, _KEY_MARKER)
-    return scrubbed
+    return scrub_part("", str(text or ""), "", secret_values)
+
+
+def _each_text(change: Callable[[str], str], value: Any) -> Any:
+    """`value` with every text in its lists and dicts changed."""
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {_each_text(change, k): _each_text(change, v) for k, v in value.items()}
+    return [_each_text(change, v) for v in value] if isinstance(value, (list, tuple)) else value
 
 
 def blank_markers(scrubbed: str) -> str:
@@ -96,15 +147,25 @@ def blank_markers(scrubbed: str) -> str:
 def secret_scrubber(ctx) -> Callable[[Any], Any]:
     """Scrubs what goes to a model, or comes back from a failed call: a text, or every text in a list or dict."""
     secret_values = collect_workspace_secrets(ctx)
+    return lambda value: _each_text(lambda text: scrub_outbound_secrets(text, secret_values), value)
 
-    def scrub(value: Any) -> Any:
-        if isinstance(value, str):
-            return scrub_outbound_secrets(value, secret_values)
-        if isinstance(value, dict):
-            return {scrub(k): scrub(v) for k, v in value.items()}
-        return [scrub(v) for v in value] if isinstance(value, (list, tuple)) else value
 
-    return scrub
+def find_in_document(ctx, find: Callable[[str, str, str], Any], filepath: str, content: str, name: str) -> Any:
+    """`find(filepath, content, name)`, a lookup in a file by name. In Markdown a part of a heading is enough, so it runs on
+    the scrubbed text, and doesn't find the words of a marker either; code is found by whole names and has to parse."""
+    scrubbed = scrub_outbound_secrets(content, collect_workspace_secrets(ctx))
+    if scrubbed == content or Path(filepath).suffix.lower() not in (".md", ".markdown"):
+        return find(filepath, content, name)
+    blanks = [(marker, chr(0xFDD0 + n) * len(marker)) for n, marker in enumerate((_FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER))]  # noncharacters: in no file
+    for marker, blank in blanks:
+        scrubbed = scrubbed.replace(marker, blank)
+
+    def marked(text: str) -> str:
+        for marker, blank in blanks:
+            text = text.replace(blank, marker)
+        return text
+
+    return _each_text(marked, find(filepath, scrubbed, name))
 
 
 def markers_over_secrets(ctx, before: Dict[str, str], after: Dict[str, str]) -> Dict[str, str]:

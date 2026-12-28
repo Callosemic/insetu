@@ -1348,9 +1348,11 @@ insetu/
 │   │   │   │   └── def audit_boot_check_task(ctx, generation) # Background worker running protected_audit.run_boot_check(generation).
 │   │   │   ├── security_io.py      # Child process environment sanitization, outbound HTTP SSRF/byte-cap guard, command attestations, and repeater secret vaulting.
 │   │   │   │   ├── def collect_workspace_secrets(ctx) # Collects decrypted/raw secret values from the tenant secrets.json vault for outbound scrubbing.
+│   │   │   │   ├── def scrub_part(before, part, after, secret_values) # `part` as it reads in the scrubbed whole, given the text on both sides of it: a secret that starts in it is one marker, and nothing is left...
 │   │   │   │   ├── def scrub_outbound_secrets(text, secret_values) # Scrubs insetu's own secrets from strings: stored values, their Fernet ciphertext and boot tokens (S5, S9).
 │   │   │   │   ├── def blank_markers(scrubbed) # A scrubbed text with spaces, just as many, for each marker: what a search may count.
 │   │   │   │   ├── def secret_scrubber(ctx) # Scrubs what goes to a model, or comes back from a failed call: a text, or every text in a list or dict.
+│   │   │   │   ├── def find_in_document(ctx, find, filepath, content, ...) # `find(filepath, content, name)`, a lookup in a file by name.
 │   │   │   │   ├── def markers_over_secrets(ctx, before, after) # {file: why} for a write that would put a scrub's marker where the secret it stands for is now.
 │   │   │   │   ├── def get_approved_commands(workspace_id) # Returns the approved command signatures for workspace_id from host.json (P5).
 │   │   │   │   ├── def approve_command(workspace_id, kind, repo, command) # Records a person's approval of one exact command of a kind ('test', 'preview') for a repository.
@@ -1414,6 +1416,7 @@ insetu/
 │   │   │   ├── runner.py           # Core test runner logic: declared command templates, selection validation, scratch patch execution, and JUnit XML comparison.
 │   │   │   │   ├── def read_bounded_via_gate(path, workspace_id, max_total_bytes) # Reads a file in chunks via read_file_range, returning content and a truncation status if over the limit.
 │   │   │   │   ├── def read_tail_via_gate(path, workspace_id, scrub, tail_bytes) # Reads the whole lines in the trailing tail_bytes of a log file, through read_file_range, and scrubs them.
+│   │   │   │   ├── def read_scrubbed_range(path, workspace_id, offset, max_bytes, ...) # read_file_range's answer, scrubbed as a part of the whole log: the text around it is read too, so a secret that a read's first or last byte...
 │   │   │   │   ├── def register_attested_test_scripts(workspace_id) # Re-registers approved test command entry scripts as protected VFS targets on boot.
 │   │   │   │   ├── def extract_patch_repos(patch_text, sister_repos) # D2: Extracts target repositories from patch FILE headers, refusing ctx://-only or non-sister repos.
 │   │   │   │   ├── def load_repo_test_commands(ctx, repo) # Loads shared and local .insetu-data/settings/testing.md command declarations, marking which tier each came from.
@@ -2739,6 +2742,30 @@ insetu/
         │   └── def test_browser_errors_are_stored_without_a_piece_of_a_secret(workspace) # Each field has its own limit; a report with only a message gets the usual source and type.
         ├── test_sdk_improvements.py # Unit tests for ctx.create_entity_file, declarative volume migrations, and worker contract fitness rules.
         │   └── class TestSdkImprovements(unittest.TestCase) # Tests core SDK utilities including VFS operations, capability dispatch, and agent execution logic.
+        ├── test_secrets_in_parts.py # Tests for a scrub of parts, of several lines and of written forms.
+        │   ├── def test_what_a_scrub_leaves(secrets, text, scrubbed) # Two secrets that overlap leave no end of either, and the lines after a secret of several lines keep their numbers.
+        │   ├── def test_the_parts_of_a_text_add_up_to_the_scrubbed_whole()
+        │   ├── def test_reading_a_log_in_small_parts_shows_no_secret(workspace, size)
+        │   ├── def test_a_read_that_starts_anywhere_in_a_secret_shows_none_of_it(workspace, secret)
+        │   ├── def test_a_read_that_starts_in_the_session_token_shows_none_of_it(workspace, monkeypatch)
+        │   ├── def test_a_log_with_carriage_returns_shows_no_line_of_a_secret(workspace)
+        │   ├── def test_no_line_of_a_secret_of_several_lines_is_shown(workspace)
+        │   ├── def test_an_excerpt_shows_no_long_line_of_a_key_file(workspace) # A diff puts a character before each line and holds a few of them; a settings file indents them.
+        │   ├── def test_only_the_long_pieces_with_letters_and_digits_count_by_themselves(workspace) # A service account's key stands on one line of its file, after a name and a space; an address, a ruler or a word is no secret.
+        │   ├── def test_a_diff_shows_no_line_of_a_secret(workspace)
+        │   ├── def test_a_git_diff_shows_no_line_of_a_secret(workspace, tmp_path)
+        │   ├── def test_the_end_of_a_log_shows_no_last_line_of_a_secret(workspace)
+        │   ├── def test_the_end_of_a_log_shows_no_last_line_of_a_long_secret(workspace)
+        │   ├── def test_a_long_document_is_shortened_after_the_scrub(workspace)
+        │   ├── def test_a_pack_says_so_when_only_a_heading_was_scrubbed(workspace)
+        │   ├── def test_a_section_that_ends_with_a_secret_shows_no_line_of_it(workspace, name, secret)
+        │   ├── def test_a_secret_is_found_as_json_writes_it(workspace, secret, stored)
+        │   ├── def test_a_value_in_python_source_is_found(workspace)
+        │   ├── def test_a_read_that_a_model_asked_for_is_scrubbed_before_it_is_dumped(workspace, seed_api_llm_profile) # A .json file writes the line breaks of a key as \n, and the dump of what was read writes those once more.
+        │   ├── def test_a_heading_is_not_found_by_a_part_of_a_secret_in_it(workspace)
+        │   ├── def test_code_is_found_by_a_name_that_is_a_stored_value_too(workspace)
+        │   ├── def test_a_text_search_counts_nothing_inside_a_marker(workspace) # "T" and "R" stand in the secret and in the marker's own words.
+        │   └── def test_a_failed_patch_quotes_the_file_to_a_person_only(workspace, first, second) # What a block came closest to is encoded, so a later scrub would find nothing in it.
         ├── test_session_attribution.py # Unit, fitness, and JS behavioral tests for Sprint A2.11 session attribution and LLM gateway origin enforcement.
         │   └── class TestSessionAttribution(unittest.TestCase) # Verifies Sprint A2.11 session_id attribution across bridge_ledger, bridge_heal_audit, llm_telemetry, recovery, and JS stack provenance.
         ├── test_session_leases.py  # Read-only sets under the session's lease: renewal by activity only, the idle setting, the turn's hold and run deadline, the write door's ref...

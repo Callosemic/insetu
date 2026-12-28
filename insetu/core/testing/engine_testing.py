@@ -23,7 +23,6 @@ from insetu.core.sdk import (
     get_current_origin,
     get_tenant_control_dir,
     is_command_approved,
-    read_file_range,
     register_protected_vfs_targets,
     remove_scratch_dir,
     validate_session_id,
@@ -50,6 +49,7 @@ from .runner import (
     load_repo_test_commands,
     mark_expected_failures,
     read_bounded_via_gate as _read_bounded_via_gate,
+    read_scrubbed_range,
     read_tail_via_gate as _read_tail_via_gate,
     register_attested_test_scripts as _register_attested_test_scripts,
     render_run_text,
@@ -595,7 +595,7 @@ def api_testing_run_log(ctx, run_id):
     if not rec or not rec.get("log_path"):
         return {"text": "", "next_offset": 0, "total_size": 0}
     try:
-        text, next_off, total = read_file_range(rec["log_path"], workspace_id=ctx.workspace_id, offset=offset, max_bytes=max_bytes)
+        text, next_off, total = read_scrubbed_range(rec["log_path"], ctx.workspace_id, offset, max_bytes, collect_workspace_secrets(ctx))
     except (PermissionError, FileNotFoundError):
         return {"text": "", "next_offset": offset, "total_size": 0}
     return {"text": text, "next_offset": next_off, "total_size": total}

@@ -233,12 +233,17 @@ def _run_pasted_text_search(
     repo_label = ", ".join(searched_repos) if searched_repos else "none"
 
     file_cache: Dict[str, Tuple[List[str], List[Dict[str, Any]], Any]] = {}
+    raw_lines_of: Dict[str, List[str]] = {}  # of a document with a secret in it
 
     def _file_info(uri: str) -> Tuple[List[str], List[Dict[str, Any]], Any]:
         if uri not in file_cache:
-            content = ctx.vfs.read(uri) or ""
-            flines = content.replace("\r\n", "\n").splitlines()
+            raw_content = ctx.vfs.read(uri) or ""
             prov = get_language_provider(uri)
+            # a section of a document can end inside a secret of several lines
+            content = ctx.scrub_secrets(raw_content) if isinstance(prov, MarkdownLanguageProvider) else raw_content
+            if content != raw_content:
+                raw_lines_of[uri] = raw_content.replace("\r\n", "\n").splitlines()
+            flines = content.replace("\r\n", "\n").splitlines()
             scopes = prov.scope_boundaries(uri, content) if (prov and content) else []
             file_cache[uri] = (flines, scopes, prov)
         return file_cache[uri]
@@ -294,6 +299,7 @@ def _run_pasted_text_search(
                             "start_line": s_ln,
                             "end_line": e_ln,
                             "source": "\n".join(flines[s_ln - 1:e_ln]),
+                            "scrubbed": uri in raw_lines_of and raw_lines_of[uri][s_ln - 1:e_ln] != flines[s_ln - 1:e_ln],
                             "lens": f"lines {s_ln}-{e_ln}",
                         })
 
@@ -427,14 +433,15 @@ def compile_query_quickpack_from_spec(
             continue
 
         try:
-            slices = provider.extract_symbol_slices(resolved_fp, raw_content, sym_name)
+            slices = security_io.find_in_document(ctx, provider.extract_symbol_slices, resolved_fp, raw_content, sym_name)
         except ValueError as exc:
             notes.append(f"- Could not parse '{raw_label}': {exc}")
             continue
 
         if not slices:
+            named = ctx.scrub_secrets(raw_content) if isinstance(provider, MarkdownLanguageProvider) else raw_content
             avail = list(dict.fromkeys(
-                s["name"] for s in (provider.scope_boundaries(resolved_fp, raw_content) or []) if s.get("name")
+                s["name"] for s in (provider.scope_boundaries(resolved_fp, named) or []) if s.get("name")
             ))
             avail_str = ", ".join(avail)
             notes.append(f"- Symbol '{sym_name}' not found in '{resolved_fp}' (requested '{raw_label}'). Available: {avail_str or 'none'}")
@@ -470,6 +477,7 @@ def compile_query_quickpack_from_spec(
             else:
                 notes.append(f"- '{raw_label}' matched {len(slices)} parts in '{resolved_fp}'; included all {len(slices)}.")
 
+        raw_lines = raw_content.replace("\r\n", "\n").splitlines()
         for sl in slices:
             s_ln = int(sl["start_line"])
             e_ln = int(sl["end_line"])
@@ -479,6 +487,7 @@ def compile_query_quickpack_from_spec(
                 "start_line": s_ln,
                 "end_line": e_ln,
                 "source": sl["source"],
+                "scrubbed": isinstance(provider, MarkdownLanguageProvider) and sl["source"] != "\n".join(raw_lines[s_ln - 1:e_ln]),
                 "lens": f"lines {s_ln}-{e_ln}",
             })
 
@@ -519,7 +528,7 @@ def compile_query_quickpack_from_spec(
 
     if search_block_text:
         scrubbed_search = security_io.scrub_outbound_secrets(search_block_text, secrets_list)
-        if scrubbed_search != search_block_text:
+        if scrubbed_search != search_block_text or any(c.get("scrubbed") and "[REDACTED_" in c["symbol"] for c in raw_search_cands):
             scrubbed_labels.append("TEXT_SEARCH")
         text_blocks.append(f"{'=' * 60}\n{scrubbed_search}\n")
 
@@ -528,7 +537,7 @@ def compile_query_quickpack_from_spec(
         safe_label = security_io.scrub_outbound_secrets(label, secrets_list)
         raw_body = it["source"]
         scrubbed_body = security_io.scrub_outbound_secrets(raw_body, secrets_list)
-        if scrubbed_body != raw_body:
+        if scrubbed_body != raw_body or it.get("scrubbed"):
             scrubbed_labels.append(safe_label)
         header_tag = f"{safe_label} | {it['lens']}" if it["symbol"] else f"{safe_label} | Lens: {it['lens']}"
         text_blocks.append(f"{'=' * 60}\n>>>NEW FILE :: {header_tag}\n{'=' * 60}\n\n{scrubbed_body}\n\n")

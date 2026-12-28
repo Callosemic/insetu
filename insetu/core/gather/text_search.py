@@ -165,15 +165,24 @@ def _read_text_lines(ctx, uri: str, is_vendored: bool) -> Optional[List[str]]:
     return txt.splitlines()
 
 
-def _window_match_preview(scrubbed_line: str, regex: re.Pattern) -> str:
-    """Returns a <= 240-char preview centered on the match span inside `scrubbed_line`."""
+def _scrubbed_lines(lines: List[str], secret_values: List[str]) -> Tuple[List[str], List[str]]:
+    """(the lines scrubbed, the lines a term may match). The file is scrubbed whole, since a secret can take several lines."""
+    text = "\n".join(lines)
+    scrubbed = security_io.scrub_outbound_secrets(text, secret_values)
+    searched = security_io.blank_markers(scrubbed) if scrubbed != text else scrubbed
+    return scrubbed.split("\n"), searched.split("\n")
+
+
+def _window_match_preview(scrubbed_line: str, searched_line: str, regex: re.Pattern) -> str:
+    """Returns a <= 240-char preview of `scrubbed_line`, centered on the match in `searched_line` (as long, its markers blank)."""
     stripped = scrubbed_line.strip()
     if len(stripped) <= _MAX_LINE_PREVIEW_CHARS:
         return stripped
-    m = regex.search(stripped)
+    m = regex.search(searched_line)
     if not m:
         return stripped[:_MAX_LINE_PREVIEW_CHARS]
-    start, end = m.start(), m.end()
+    indent = len(scrubbed_line) - len(scrubbed_line.lstrip())
+    start, end = max(0, m.start() - indent), max(0, m.end() - indent)
     match_len = max(1, end - start)
     if match_len >= _MAX_LINE_PREVIEW_CHARS:
         return stripped[start:start + _MAX_LINE_PREVIEW_CHARS]
@@ -238,15 +247,16 @@ def execute_text_search(
         lines = _read_text_lines(ctx, uri, is_vendored)
         if not lines:
             continue
+        shown: Optional[Tuple[List[str], List[str]]] = None
         for lineno, line_text in enumerate(lines, start=1):
-            scrubbed_full: Optional[str] = None
             for term, regex in compiled:
                 if regex.search(line_text):
-                    if scrubbed_full is None:
-                        scrubbed_full = security_io.scrub_outbound_secrets(line_text, secrets_list)
-                    if not regex.search(scrubbed_full):
+                    if shown is None:
+                        shown = _scrubbed_lines(lines, secrets_list)
+                    scrubbed_line, searched_line = shown[0][lineno - 1], shown[1][lineno - 1]
+                    if not regex.search(searched_line):
                         continue
-                    safe_preview = _window_match_preview(scrubbed_full, regex)
+                    safe_preview = _window_match_preview(scrubbed_line, searched_line, regex)
                     hits_by_term[term].append({
                         "path": uri,
                         "line": lineno,
