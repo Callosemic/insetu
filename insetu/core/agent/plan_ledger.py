@@ -605,22 +605,26 @@ def execute_bridge_sync_and_test_gate(
                 except Exception as test_err:
                     test_diag_res = {"status": "requested_error", "error": str(test_err)}
 
+            waiting = {str(c.get("filepath")) for c in bridge_res.get("pending_protected_changes") or []}  # not written yet
             with context_lock:
                 if not is_validate_only:
                     last_transaction_id = committed_tx_id
                     if last_transaction_id and last_transaction_id not in turn_transaction_ids:
                         turn_transaction_ids.append(last_transaction_id)
                     for tf in target_files:
-                        if tf not in committed_files:
+                        if tf not in committed_files and tf not in waiting:
                             committed_files.append(tf)
-                    resolved_count = bridge_res.get("summary", {}).get("resolved", 0)
+                    resolved_count = bridge_res.get("summary", {}).get("resolved", 0) - sum(
+                        1 for p in bridge_res.get("patches") or [] if waiting and set(p.get("changed_files") or []) & waiting)
                     total_heals = heal_attempt + int(bridge_res.get("healed_attempts") or 0)
                     healed_note = f" (after {total_heals} self-heal pass(es))" if total_heals > 0 else ""
                     if not final_response_text:
                         final_response_text = f"✅ Applied {resolved_count} patch(es) cleanly{healed_note} (`{last_transaction_id}`)."
+                    if waiting:
+                        final_response_text += f"\n\n🛡️ **Not written yet; these wait for your confirmation: {', '.join(sorted(waiting))}**"
                 node_state = {
                     "status": "completed", "can_commit": True, "failed_cells": [],
-                    "transaction_id": last_transaction_id, "committed_files": list(target_files),
+                    "transaction_id": last_transaction_id, "committed_files": [tf for tf in target_files if tf not in waiting],
                     "bridge_telemetry": bridge_res, "test_diagnostics": test_diag_res,
                     "out_of_target_warnings": out_of_target_warnings,
                 }

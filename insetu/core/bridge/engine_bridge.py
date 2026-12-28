@@ -6,6 +6,7 @@ from insetu.core.languages import format_interleaved_file_diff
 from .parser import LEDGER_CHUNK_TYPES, parse_blocks, serialize_block_chunk, serialize_blocks_to_yomama as _serialize_blocks_to_yomama
 from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory
 from .bridge_textedit import apply_textedit_in_memory
+from .bridge_held import unread
 from .bridge_sandwich import hold_machine_heals, machine_written
 from .bridge_window import extract_windowed_buffer_context as _extract_windowed_buffer_context
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
@@ -313,7 +314,6 @@ class BridgeCommitMessageQuery(TypedDict, total=False):
     repo: str
     transaction_id: str
     limit: int
-
 
 
 @bridge_bp.route('commit_message', methods=['GET'], request_schema=BridgeCommitMessageQuery, docstring="[sync] Generates a Conventional Commit message and Transaction-ID trailers from bridge_ledger intent comments.")
@@ -659,7 +659,7 @@ def _background_bridge_sync(
 
                         buf_for_target = running_buffers.get(target_r_fp)
                         if buf_for_target is None:
-                            buf_for_target = (post_valid_buffers or {}).get(target_r_fp) or ctx.vfs.read(target_r_fp) or ""
+                            buf_for_target = unread(ctx, (post_valid_buffers or {}).get(target_r_fp) or ctx.vfs.read(target_r_fp) or "")
 
                         # Immediate In-Memory Verification Gate against B_{k-1} (or against post_buffer for surgical syntax_error repairs):
                         rep_type = rep_b.get("type", "exact")

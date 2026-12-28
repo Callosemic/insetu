@@ -10,12 +10,15 @@ import random
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from insetu.core.sdk import get_current_origin, origin_class
+from insetu.core.system.security_io import stored_secrets
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
 from .parser import LEDGER_CHUNK_TYPES
 
 REPAIR_MODES = ("off", "algorithmic", "ai_assisted")
 # On a patch that applied but whose change wasn't written (refused or failed): nothing in its text to repair.
 NOT_WRITTEN_FLAG = "not_written"
+# On a patch whose change waits for a person's confirmation (S8): a protected file, or a file that holds a stored secret.
+PROTECTED_CONFIRMATION_FLAG = "protected_needs_confirmation"
 # The summary's bucket for each patch status; any other status counts as failed.
 _STATUS_BUCKETS = {"resolved": "resolved", "auto_skipped": "auto_skipped", "needs_confirmation": "action_required",
                    "offer_deep_search": "action_required", "syntax_error": "action_required"}
@@ -267,6 +270,11 @@ class BridgeTransaction:
         self.active_identities: Optional[Set[str]] = None
         # akasa's answer per file (bridge_check.is_protected), for this batch only: a file can change before the next.
         self.protected_answers: Dict[str, bool] = {}
+        self.unrecorded = getattr(ctx, "unrecorded", False) is True  # a person's reading of a waiting patch (bridge_held)
+        # What bridge_held keeps back: insetu's stored secrets (read once), which files hold one, and those files' blocks.
+        self.secrets: Optional[List[str]] = None
+        self.key_files: Dict[str, bool] = {}
+        self.held: Dict[str, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
         # Filled in by the apply stage.
         self.all_touched: Set[str] = set()
         self.patch_index = 0
@@ -295,6 +303,18 @@ class BridgeTransaction:
         if approved in (gate_code, "*"):
             return True
         return any(fk and fk in self.confirmed for fk in file_keys)
+
+    def holds_key(self, uri: str) -> bool:
+        """Whether a file, as it is on disk, holds one of insetu's stored secrets, asked for a machine's batch only: its
+        answer may then not depend on the file's text, and its change waits for a person (bridge_held)."""
+        if self.author != "machine":
+            return False
+        if uri not in self.key_files:
+            if self.secrets is None:
+                self.secrets = stored_secrets(self.ctx)
+            text = self.tree.baseline(uri) or "" if self.secrets else ""
+            self.key_files[uri] = any(secret in text for secret in self.secrets)
+        return self.key_files[uri]
 
     # --- the results ---
     def next_patch_index(self) -> int:
@@ -326,6 +346,8 @@ class BridgeTransaction:
               pre_buffer: str, **more: Any) -> None:
         """A failure that new patch text can help with: the block's own text doesn't fit the file. The one place that says
         so: every repair button goes by the field, and the healer by this list."""
+        if self.holds_key(filepath):  # a repair tries texts against the file
+            return
         patch_tel["new_text_helps"] = True
         self.deferred_failures.append({"filepath": filepath, "raw_target_file": raw_target_file, "block": block,
                                        "block_index": block_index, "pre_buffer": pre_buffer, "patch_tel": patch_tel, **more})

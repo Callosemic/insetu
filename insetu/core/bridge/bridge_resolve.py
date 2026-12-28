@@ -317,7 +317,7 @@ def resolve_fuzzy_path(r: BlockResolution) -> None:
     cand_list = []
     for cand in candidates:
         cand_content = tx.tree.read(cand)
-        if cand_content is None or (
+        if cand_content is None or tx.holds_key(cand) or (
             not has_distinctive_anchor_line(cand_content, r.search_str)
             and not has_distinctive_anchor_line(cand_content, r.replace_str)
         ):
@@ -352,7 +352,7 @@ def resolve_deep_search(r: BlockResolution) -> None:
     for _cand_basename, cand_fp in tx.omniscient_cache:
         cand_uri = str(InSetuURI(cand_fp))
         cand_content = tx.tree.read(cand_uri)
-        if cand_content and longest_line in cand_content:
+        if cand_content and longest_line in cand_content and not tx.holds_key(cand_uri):
             ok_search, _, s_status = apply_block_in_memory(cand_content, dict(r.block), silent=True)
             if ok_search and s_status != "idempotent":
                 cand_list.append({"filepath": cand_uri, "score": 1.0, "match_type": "deep_search"})

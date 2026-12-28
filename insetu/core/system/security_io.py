@@ -87,6 +87,11 @@ def collect_workspace_secrets(ctx) -> List[str]:
     return secrets_list
 
 
+def stored_secrets(ctx) -> List[str]:
+    """Every value whose presence makes a file one that holds a secret of insetu's: the session tokens and what `collect_workspace_secrets` lists."""
+    return [*_boot_tokens(), *collect_workspace_secrets(ctx)]
+
+
 def _boot_tokens() -> List[str]:
     tokens = [os.environ.get(env_key, "").strip() for env_key in ("AKASA_BOOT_TOKEN", "INSETU_BOOT_TOKEN")]
     return [token for token in tokens if len(token) >= 8]
@@ -166,6 +171,11 @@ def find_in_document(ctx, find: Callable[[str, str, str], Any], filepath: str, c
         return text
 
     return _each_text(marked, find(filepath, scrubbed, name))
+
+
+def holds_marker(text: str) -> bool:
+    """Whether a text has one of the scrub's markers in it."""
+    return any(marker in text for marker in (_FERNET_MARKER, _BOOT_MARKER, _KEY_MARKER))
 
 
 def markers_over_secrets(ctx, before: Dict[str, str], after: Dict[str, str]) -> Dict[str, str]:

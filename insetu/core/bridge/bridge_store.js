@@ -72,6 +72,11 @@ export const BRIDGE_FLAG_UI_MAP = {
         tooltip: (p) => `Not renamed (repository not pinned): ${(p.skipped_unpinned || []).join(', ')}`,
         intent: 'warning'
     },
+    skipped_held: {
+        label: (p) => `skipped ${(p.skipped_held || []).length} with a stored key`,
+        tooltip: (p) => `Not renamed (the file holds a stored key): ${(p.skipped_held || []).join(', ')}`,
+        intent: 'warning'
+    },
     not_confirmed: {
         label: () => 'not confirmed',
         tooltip: () => "Sent, but akasa didn't confirm the write in time: it may have landed or may still land. Not in the ledger, so Undo won't cover it.",

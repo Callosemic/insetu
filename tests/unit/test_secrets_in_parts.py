@@ -329,6 +329,9 @@ def test_a_failed_patch_quotes_the_file_to_a_person_only(workspace, first, secon
                 file_patch(uri, 'def sign_in():\n    user = "service"\n    key = load()\n    return connect(user, key)', "def sign_in():\n    pass"),
                 file_patch(uri, '    user = "service"', "    user = (")) for patch in bridge_bp.get_context("default").call(
                     "bridge.sync", text=text, active_files=[uri], dry_run=True, repair_mode="off", wait=True)["patches"]]
-        assert [patch["status"] for patch in patches] == ["needs_confirmation", "syntax_error"] and all(patch["error_message"] for patch in patches)
+        if origin == "llm":  # its patch to a file with a secret isn't tried at all (test_key_files_wait.py)
+            assert [patch["status"] for patch in patches] == ["resolved"] * 2
+        else:
+            assert [patch["status"] for patch in patches] == ["needs_confirmation", "syntax_error"] and all(patch["error_message"] for patch in patches)
         quoted = [base64.b64decode(patch[field]).decode("utf-8") for patch in patches for field in ("syntax_error", "actual_anchor") if patch.get(field)]
         assert [SECRET in text for text in quoted] == ([True] * 3 if origin == "ui" else [])

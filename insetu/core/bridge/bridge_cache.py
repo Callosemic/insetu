@@ -109,7 +109,10 @@ def compute_patch_eval_signature(
 # --- Tier 1 ---
 
 def file_signature(tx: BridgeTransaction, group) -> Optional[str]:
-    """The group's FileEvalSig, or None when it may not be cached (the batch or the group moves content between files)."""
+    """The group's FileEvalSig, or None when it may not be cached (the batch or the group moves content between files,
+    or the run leaves no record: a machine can read how much the caches hold)."""
+    if tx.unrecorded:
+        return None
     has_cross_file_directives = tx.cross_file or any(b.get("type") in CROSS_FILE_TYPES for b in group.blocks)
     target_file = group.target_file
     explicit_file_pointer = group.file_level_res.get("selected_uri") or tx.confirmed.get(target_file)

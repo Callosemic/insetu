@@ -177,7 +177,7 @@ def _apply_in_memory(tx, b, cell_res, patch_tel, resolved_path, content):
     patch_eval_sig = bridge_cache.compute_patch_eval_signature(
         resolved_path, input_buf_hash, orig_file_hash, b, cell_res, repair_mode=tx.repair_mode
     )
-    cached_chunk = bridge_cache.cached_chunk(patch_eval_sig)
+    cached_chunk = None if tx.unrecorded else bridge_cache.cached_chunk(patch_eval_sig)
     if cached_chunk is not None:
         for flg in (cached_chunk.get("flags") or []):
             if flg not in patch_tel["flags"]:
@@ -202,7 +202,8 @@ def _apply_in_memory(tx, b, cell_res, patch_tel, resolved_path, content):
     if ok:
         if apply_stat == "sandwich_healed" and "sandwich_healed" not in patch_tel["flags"]:
             patch_tel["flags"].append("sandwich_healed")
-        bridge_cache.store_chunk(patch_eval_sig, new_content, apply_stat, list(patch_tel["flags"]), started)
+        if not tx.unrecorded:
+            bridge_cache.store_chunk(patch_eval_sig, new_content, apply_stat, list(patch_tel["flags"]), started)
     return ok, new_content, apply_stat
 
 

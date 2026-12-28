@@ -20,9 +20,11 @@ from typing import Any, Dict, List, Tuple
 
 from insetu.core.llm.llm_telemetry import get_active_telemetry_session_id
 from insetu.core.protected_changes import REFERENCE_KEY as _PROTECTED_REFERENCE_KEY, SOURCE_KEY as _PROTECTED_SOURCE_KEY
-from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, sync_vfs_barrier
+from insetu.core.protected_changes import handle_protected_write
+from insetu.core.sdk import VFSTransaction, VFSWriteError, execute_vfs_batch, get_current_origin, sync_vfs_barrier
 from insetu.core.utils_core import InSetuURI, compute_vfs_sha256
 from .bridge_check import is_protected, only_waiting
+from .bridge_held import given_to
 from .bridge_resolve import moved_away
 from .bridge_transaction import BridgeTransaction, compile_operations, op_files
 
@@ -93,14 +95,18 @@ def write_batch(tx: BridgeTransaction, ops: List[Dict[str, Any]]) -> Tuple[List[
     landed = [fp for op, ticket in zip(plain, tickets) if ticket not in failed for fp in op_files(op)]
     waiting: List[Dict[str, Any]] = []
     if protected and not failures:
+        # akasa doesn't know a file that holds a stored secret as protected, so the handler is given its change here
+        keyed = [op for op in protected if tx.holds_key(op["filepath"])]
         try:
             with VFSTransaction(tx.workspace_id) as batch:
-                batch.bulk([{**op, **origin_data} for op in protected])
+                batch.bulk([{**op, **origin_data} for op in protected if op not in keyed])
         except PermissionError as refused:  # refused after the plain writes landed: they are recorded, these are not
             failures = [{"filepath": fp, "error": f"Refused: {refused}"} for op in protected for fp in op_files(op)]
         else:
             files_of = {op["filepath"]: op_files(op) for op in protected}
-            for answer in batch.protected:
+            given = [{"filepath": op["filepath"], **given_to(handle_protected_write, {
+                **op, "workspace_id": tx.workspace_id, "origin": get_current_origin(), "data": origin_data})} for op in keyed]
+            for answer in [*batch.protected, *given]:
                 files = files_of.get(answer.get("filepath")) or [answer.get("filepath")]
                 if answer.get("status") == "pending_confirmation":
                     waiting.append(answer)

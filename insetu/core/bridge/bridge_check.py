@@ -15,7 +15,8 @@ from insetu.core.protected_changes import would_refuse
 from insetu.core.sdk import is_protected_vfs_target
 from insetu.core.system.security_io import markers_over_secrets
 from insetu.core.utils_core import InSetuURI
-from .bridge_transaction import BridgeTransaction, compile_operations, op_files
+from .bridge_held import held_operations
+from .bridge_transaction import PROTECTED_CONFIRMATION_FLAG, BridgeTransaction, compile_operations, op_files
 from .confirmations import refuse_session_writes
 from .parser import group_folder_form_reason
 
@@ -26,15 +27,14 @@ _BANNED_CONTROL_PLANE_FILENAMES = frozenset({
     "master_key.txt",
     "attestations.json",
 })
-# Protected files (the recovery path) may be patched or deleted: the change waits for a person's confirmation (S8).
-PROTECTED_CONFIRMATION_FLAG = "protected_needs_confirmation"
 
 
 def is_protected(tx: BridgeTransaction, uri: str) -> bool:
     """akasa's answer for a file, asked once per file and batch, with the workspace: some files are protected from
-    machines only (prompts, routines, extension code), and akasa finds those by it."""
+    machines only (prompts, routines, extension code), and akasa finds those by it. A file that holds a stored secret
+    is one too, to a machine (bridge_held)."""
     if uri not in tx.protected_answers:
-        tx.protected_answers[uri] = is_protected_vfs_target(uri, tx.workspace_id)
+        tx.protected_answers[uri] = is_protected_vfs_target(uri, tx.workspace_id) or tx.holds_key(uri)
     return tx.protected_answers[uri]
 
 
@@ -157,7 +157,7 @@ def close_checks(tx: BridgeTransaction) -> None:
     telemetry = tx.telemetry
     telemetry["patches"].sort(key=lambda p: p.get("patch_index", 0))
     telemetry["author"] = tx.author
-    changed = tx.tree.files_by_patch()
+    changed = {**tx.tree.files_by_patch(), **{id(patch): [uri] for uri, held in tx.held.items() for _block, patch in held}}
     for patch in telemetry["patches"]:
         record_authorship(tx, patch)
         patch["changed_files"] = changed.get(id(patch), [])
@@ -171,7 +171,7 @@ def close_checks(tx: BridgeTransaction) -> None:
 
 def session_rule(tx: BridgeTransaction) -> None:
     """The session's read-only files, before the ledger."""
-    written = [fp for fp, tl in tx.tree.timelines.items() if tl.is_modified]
+    written = [fp for fp, tl in tx.tree.timelines.items() if tl.is_modified] + list(tx.held)
     refusal = refuse_session_writes(tx.telemetry, tx.workspace_id, written, tx.dry_run)
     if refusal:
         tx.refuse(refusal)
@@ -211,7 +211,7 @@ def ask_protected(tx: BridgeTransaction) -> None:
     telemetry = tx.telemetry
     if tx.scratch or telemetry.get("message"):  # nothing lands on the real tree, or an earlier rule already refused the batch
         return
-    protected = [op for op in compile_operations(tx) if any(is_protected(tx, fp) for fp in op_files(op))]
+    protected = [op for op in compile_operations(tx) if any(is_protected(tx, fp) for fp in op_files(op))] + held_operations(tx)
     reasons = would_refuse(tx.workspace_id, protected) if protected else {}
     if not reasons:
         return

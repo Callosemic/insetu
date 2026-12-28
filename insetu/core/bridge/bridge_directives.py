@@ -84,6 +84,10 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
               error_message=f"RELOCATE moves between two files, and FROM and TO are the same file: '{src_uri}'.")
         return
     sym_name = b.get("symbol", "")
+    if tx.holds_key(src_uri) or tx.holds_key(dst_uri):  # refused before the symbol is looked up
+        _fail(tx, patch_tel, resolved_file=src_uri, resolution_type="ast_relocate", flags=["banned_target"], available_actions=["deselect_patch"],
+              error_message=_split_by_protection(tx, src_uri, dst_uri, sym_name))
+        return
     src_content = tx.tree.read(src_uri)
     if src_content is None:
         if not _offer_moved_path(tx, patch_tel, src_uri):
@@ -140,7 +144,7 @@ def _relocate(tx, group, b, b_idx, patch_tel, touched):
 def _split_by_protection(tx, src_uri: str, dst_uri: str, symbol: str) -> str:
     """Why a RELOCATE with a protected end is refused, else "" (ADR 0116). The protected half would wait for a person's
     answer on its own, so until then the symbol is in neither file, or in both. A scratch copy waits for no one."""
-    if tx.scratch or not any(is_protected(tx, uri) for uri in (src_uri, dst_uri)):
+    if (tx.scratch and not any(tx.holds_key(uri) for uri in (src_uri, dst_uri))) or not any(is_protected(tx, uri) for uri in (src_uri, dst_uri)):
         return ""
     protected = dst_uri if is_protected(tx, dst_uri) else src_uri
     return (f"'{protected}' is protected, so its half of this RELOCATE would wait for your confirmation on its own. "
@@ -175,12 +179,15 @@ def _rename(tx, group, b, b_idx, patch_tel, touched):
             listed.add(dst)
             moved_in += [dst] if covers(dst) else []
     scoped_files = list(dict.fromkeys(resolve_scope_files(tx.workspace_id, scope_prefix, allowed_repos=tx.allowed_repos) + moved_in))
-    modified_in_rename = []
+    modified_in_rename, held = [], []
     for s_fp in scoped_files:
         s_fp, refusal = resolve_target(tx, s_fp)
         if refusal:
             _refused(tx, patch_tel, s_fp, "ast_rename", refusal)
             return
+        if tx.holds_key(s_fp):  # left out and named, whether or not the name is in it
+            held += [s_fp] if s_fp not in held else []
+            continue
         s_content = tx.tree.read(s_fp)
         if not s_content or target_sym not in s_content:
             continue
@@ -193,6 +200,9 @@ def _rename(tx, group, b, b_idx, patch_tel, touched):
     if skipped:
         patch_tel["skipped_unpinned"] = skipped
     note = f" Skipped in repositories not pinned: {', '.join(skipped)}." if skipped else ""
+    if held:
+        patch_tel["skipped_held"] = held
+        note += f" Not looked at, since each holds a stored secret: {', '.join(held)}. Send a patch for each, which waits for a person."
     if not modified_in_rename:
         patch_tel.update({
             "resolved_file": scope_prefix,
@@ -208,7 +218,7 @@ def _rename(tx, group, b, b_idx, patch_tel, touched):
         "renamed_count": len(modified_in_rename),
         "status": "resolved",
         "resolution_type": "ast_rename",
-        "flags": ["ast_rename"] + (["skipped_unpinned"] if skipped else []),  # a warning tag, not an error line
+        "flags": ["ast_rename"] + (["skipped_unpinned"] if skipped else []) + (["skipped_held"] if held else []),  # a warning tag, not an error line
     })
     tx.report(patch_tel, "resolved")
 
@@ -224,7 +234,7 @@ def _unpinned_holders(tx, scope_prefix: str, target_sym: str, new_sym: str) -> l
         _uri, refusal = resolve_target(tx, fp)  # judged by what it names (a link to a credential file is one)
         if refusal and refusal[1] != "execution_locked":  # banned, or outside every repository (the control folder): never read
             continue
-        text = tx.tree.read(fp) or ""
+        text = "" if tx.holds_key(fp) else tx.tree.read(fp) or ""
         if target_sym in text and apply_ast_rename_to_content(fp, text, target_sym, new_sym) != text:
             held.append(fp)
     return sorted(held)

@@ -7,10 +7,11 @@ the stages. The stages are surface-neutral: a caller names its surface and the b
 """
 import json
 import traceback
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
+from insetu.core.protected_changes import set_patch_reader
 from insetu.core.utils_core import get_sister_repos, get_workspace_physics
-from . import bridge_apply, bridge_check, bridge_commit, bridge_parse, bridge_resolve
+from . import bridge_apply, bridge_check, bridge_commit, bridge_held, bridge_parse, bridge_resolve
 from .bridge_cache import (  # noqa: F401 - the bridge's public names, kept where callers import them
     bridge_cache_stats,
     clear_bridge_eval_cache,
@@ -22,6 +23,7 @@ from .bridge_check import PROTECTED_CONFIRMATION_FLAG, _is_banned_bridge_target 
 from .bridge_syntax import validate_buffer_syntax  # noqa: F401
 from .bridge_transaction import BridgeTransaction, BridgeWorkingTree, FileTimeline  # noqa: F401
 from .confirmations import machine_confirmation_refusal
+from .parser import parse_blocks
 
 
 def process_sync_transaction(vfs, workspace_id, data, sister_repos, ws_root, return_buffers=False, ctx=None,
@@ -61,7 +63,8 @@ def _run_stages(tx: BridgeTransaction) -> None:
         if refusal:
             bridge_check.refuse_header(tx, group.target_file, refusal)
             continue
-        bridge_apply.apply_group(tx, group)
+        if not bridge_held.hold(tx, group):
+            bridge_apply.apply_group(tx, group)
     bridge_apply.close_batch(tx)
     bridge_check.close_checks(tx)
     bridge_commit.recheck_disk(tx)
@@ -69,6 +72,28 @@ def _run_stages(tx: BridgeTransaction) -> None:
     bridge_check.marker_rule(tx)
     bridge_check.ask_protected(tx)
     bridge_commit.settle(tx)
+    bridge_held.hand_over(tx)
+
+
+def read_waiting_patch(record: Dict[str, Any]) -> Tuple[Optional[str], str, str]:
+    """What a patch that waits for a person does to its file now, as (new text, why it does nothing, what becomes of the
+    stored secret). It runs for the person who opened it, on no real file, and leaves no record of its own."""
+    from insetu.core.bridge.engine_bridge import bridge_bp as _bridge_bp
+    workspace_id, uri = record["workspace_id"], record["filepath"]
+    ctx = bridge_held.Unrecorded(_bridge_bp.get_context(workspace_id))
+    # the person sees the whole new text, so the bridge needn't ask whether they mean it
+    asks = {block.get("id"): {"approved_gate": "EXPANSION_RISK" if str(block.get("search") or "").strip() else "OVERWRITE_EXISTING"}
+            for blocks in parse_blocks(record["patch"]).values() for block in blocks}
+    data = {"text": record["patch"], "dry_run": True, "resolutions": asks}
+    with ctx.vfs as vfs:
+        before = vfs.read(uri) or ""
+        telemetry, buffers, _failures = process_sync_transaction(
+            vfs, workspace_id, data, get_sister_repos(workspace_id), get_workspace_physics(workspace_id)[1],
+            return_buffers=True, ctx=ctx, author="person", scratch=True)
+    return bridge_held.reading(ctx, telemetry, before, buffers.get(uri, before))
+
+
+set_patch_reader(read_waiting_patch)
 
 
 def execute_bridge_sync(workspace_id, data, ctx=None):

@@ -25,6 +25,10 @@ The prompt, routine and workspace extension folders (ctx://prompts, ctx://routin
 INSETU_PROTECTED_VOLUMES) are protected volumes: akasa sends only a machine's or the upkeep's write there to this
 handler, so a person's writes never reach it.
 
+A machine's patch to a file that holds a stored secret waits here too, as its own text, untried (propose_patch, from the
+bridge). It is read against the file when a person lists the changes and again when they confirm (set_patch_reader), so
+what they see is what is written, whatever happened to the file since.
+
 Every step is a line in the protected-change audit log (insetu/core/protected_audit.py).
 """
 import functools
@@ -39,7 +43,7 @@ import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import insetu.core.attestations as _attestations
 import insetu.core.protected_audit as _protected_audit
@@ -89,6 +93,15 @@ PROTECTED_FILE_NOTICE = (
 _CHANGE_ID = re.compile(r"^pc_[0-9a-f]{12}$")
 _LOG = logging.getLogger(__name__)
 _LOCK = threading.RLock()
+
+
+# Reads a waiting patch against its file, given by the bridge: (new text, why it can't be written, what to tell the person).
+_READ_PATCH: Optional[Callable[[Dict[str, Any]], Tuple[Optional[str], str, str]]] = None
+
+
+def set_patch_reader(reader: Callable[[Dict[str, Any]], Tuple[Optional[str], str, str]]) -> None:
+    global _READ_PATCH
+    _READ_PATCH = reader
 
 
 def install() -> None:
@@ -379,7 +392,7 @@ def would_refuse(workspace_id: str, operations: List[Dict[str, Any]]) -> Dict[st
             reason = _nothing_to_delete(workspace_id, filepath, False)[0]
         if reason:
             refused[filepath] = reason
-        elif content != current:
+        elif content != current or op.get("is_patch"):  # a patch's own text says nothing of the file
             new.append((filepath, ABSENT if current is None else content_hash(current), content_hash(content)))
     if new:
         records = _all_records()
@@ -476,10 +489,20 @@ def propose(
     reference: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """Stages a change to a protected file (content None deletes it) and returns the answer the writer gets."""
+    return _stage(workspace_id, filepath, content, is_absolute, {"origin": origin, "source": source, "reference": reference})
+
+
+def propose_patch(workspace_id: str, filepath: str, patch: str, origin: Optional[str], source: str, reference: str) -> Tuple[Dict[str, Any], int]:
+    """Stages a patch by its own text, whether or not it fits the file; the answer is the one every waiting change gets."""
+    return _stage(workspace_id, filepath, patch, False, {"origin": origin, "source": source, "reference": reference}, is_patch=True)
+
+
+def _stage(workspace_id: str, filepath: str, content: Optional[str], is_absolute: bool, proposed_by: Dict[str, Any],
+           is_patch: bool = False) -> Tuple[Dict[str, Any], int]:
     current = _read_text(workspace_id, filepath, is_absolute)
     if content is None and current is None:
         return _refusal(*_nothing_to_delete(workspace_id, filepath, is_absolute))
-    if content is not None and content == current:
+    if content is not None and content == current and not is_patch:  # a patch's own text is never the file's new text
         return {"status": "accepted", "protected": True, "message": f"'{filepath}' is unchanged."}, 202
     base_hash = ABSENT if current is None else content_hash(current)
     result_hash = content_hash(content)
@@ -498,13 +521,13 @@ def propose(
             "action": "delete" if content is None else "save",
             "base_hash": base_hash,
             "result_hash": result_hash,
-            "content": content,
-            "proposed_by": {"origin": origin, "source": source, "reference": reference},
+            **({"patch": content} if is_patch else {"content": content}),
+            "proposed_by": proposed_by,
             "created_at": time.time(),
         }
         _write_control_file(_record_path(record["id"]), json.dumps(record, indent=2))
         _protected_audit.audit("proposed", record)
-    print(f"🛡️ [Protected Changes] {record['action']} of '{filepath}' from '{origin}' waits for confirmation ({record['id']}).")
+    print(f"🛡️ [Protected Changes] {record['action']} of '{filepath}' from '{proposed_by.get('origin')}' waits for confirmation ({record['id']}).")
     _notify()
     return _pending_answer(record), 202
 
@@ -518,10 +541,37 @@ def _pending_answer(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _read_patch(record: Dict[str, Any]) -> Dict[str, Any]:
+    """A waiting patch as the change it makes to the file as it is now; any other record as it is. `problem` says why a
+    patch can't be written, and its content is then the file's own."""
+    if "patch" not in record:
+        return record
+    current = _read_text(record["workspace_id"], record["filepath"], False)
+    if current is None:
+        content, problem, note = "", "The file this patch is for isn't there any more.", ""
+    elif _READ_PATCH is None:
+        content, problem, note = current, "The bridge that reads this patch isn't loaded.", ""
+    else:
+        try:
+            content, problem, note = _READ_PATCH(record)
+        except Exception as exc:  # one patch that can't be read leaves the others in reach
+            _LOG.exception("The waiting patch %s can't be read.", record.get("id"))
+            content, problem, note = current, f"This patch can't be read ({type(exc).__name__}).", ""
+    return {**record, "base_hash": ABSENT if current is None else content_hash(current), "content": content,
+            "result_hash": content_hash(content), "problem": problem, "note": note}
+
+
 def list_pending() -> List[Dict[str, Any]]:
-    """Every pending change, oldest first, with the file as it is now and whether it changed since the proposal."""
+    """Every pending change, oldest first, with the file as it is now and whether it changed since the proposal. A
+    machine is given only what was proposed for a file it may not learn about: what its patch does, and the text and hash
+    of a file that is patched or deleted, are for the person."""
     changes = []
+    person = get_current_origin() in _attestations.HUMAN_ORIGINS
     for record in _all_records():
+        if not person and ("patch" in record or record["action"] == "delete"):
+            changes.append({k: v for k, v in record.items() if k != "base_hash"})
+            continue
+        record = _read_patch(record)
         current = _read_text(record["workspace_id"], record["filepath"], bool(record.get("is_absolute")))
         current_hash = ABSENT if current is None else content_hash(current)
         changes.append({
@@ -553,6 +603,10 @@ def confirm(change_id: str, result_hash: str) -> Tuple[Dict[str, Any], int]:
             return refused
         if not change:
             return {"status": "error", "error": f"No pending change '{change_id}'."}, 404
+        change = _read_patch(change)
+        if change.get("problem"):
+            _protected_audit.audit("confirm_refused", change, reason="the patch doesn't fit the file")
+            return {"status": "error", "error": change["problem"]}, 409
         if not result_hash or result_hash != change["result_hash"]:
             _protected_audit.audit("confirm_refused", change, reason="result hash differs from the proposal")
             return {"status": "error", "error": "This change differs from the one you reviewed. Review it again."}, 409

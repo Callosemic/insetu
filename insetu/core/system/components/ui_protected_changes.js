@@ -106,12 +106,16 @@ export class InSetuProtectedChangesProjection extends InSetuElement {
                         ${change.stale ? html`<sutram-tag text="File changed since" intent="danger"></sutram-tag>` : ''}
                     </sutram-stack>
                     <sutram-label .text=${this._describeProposer(change)}></sutram-label>
+                    ${change.note ? html`<sutram-label intent="warning" .text=${change.note}></sutram-label>` : ''}
+                    ${change.problem ? html`
+                        <sutram-label intent="danger" .text=${`${change.problem} Only Discard is available. To change the patch, copy it into the Bridge.`}></sutram-label>
+                    ` : ''}
                     ${change.stale ? html`
                         <sutram-label intent="danger" .text=${'The file changed after this was proposed. Confirming would overwrite newer work, so only Discard is available.'}></sutram-label>
                     ` : ''}
                     <sutram-stack direction="row" justify="end" align="center" gap="sm" ?wrap=${true}>
                         <sutram-btn ?compact=${true} intent="neutral" icon="x" label="Discard" ?disabled=${busy} @click=${() => this._discard(change)}></sutram-btn>
-                        <sutram-btn ?compact=${true} intent="danger" icon="check" label=${change.action === 'delete' ? 'Confirm Delete' : 'Confirm & Write'} ?disabled=${busy || change.stale} @click=${() => this._confirm(change)}></sutram-btn>
+                        <sutram-btn ?compact=${true} intent="danger" icon="check" label=${change.action === 'delete' ? 'Confirm Delete' : 'Confirm & Write'} ?disabled=${busy || change.stale || Boolean(change.problem)} @click=${() => this._confirm(change)}></sutram-btn>
                     </sutram-stack>
                 </sutram-stack>
             </sutram-surface>
@@ -130,14 +134,16 @@ export class InSetuProtectedChangesProjection extends InSetuElement {
         }
         // One change at a time, with the diff viewer filling the window like the other diff projections: it scrolls
         // itself and keeps its view toggle (side by side, stacked, interleaved) in reach.
+        // An agent's patch that can't be written is shown as it was sent, beside the file.
+        const proposed = change.problem ? change.patch : change.content;
         return html`
             <sutram-view ?flush=${true} ?noScroll=${true}>
                 ${this._renderHeader(change)}
                 <sutram-diff-viewer
                     .searchStr=${change.current_content ?? ''}
-                    .replaceStr=${change.action === 'delete' ? '' : (change.content ?? '')}
+                    .replaceStr=${change.action === 'delete' ? '' : (proposed ?? '')}
                     .leftTitle=${'Now on disk'}
-                    .rightTitle=${change.action === 'delete' ? 'Deleted' : 'Proposed'}>
+                    .rightTitle=${change.action === 'delete' ? 'Deleted' : (change.problem ? 'The patch as sent' : 'Proposed')}>
                 </sutram-diff-viewer>
             </sutram-view>
         `;

@@ -76,6 +76,7 @@ insetu/
 │   │   ├── 0114-gate-fix-round-4-authorship-protected-configuration-and-writers.md # Round 4's ADR: authorship per block, protected prompts and routines, every writer declared, MCP runs no routine, the session lock, the lefto...
 │   │   ├── 0115-one-agent-turn-at-a-time-per-session.md # ADR 0115: one agent turn at a time per session, with stops that belong to a turn and prompts that wait.
 │   │   ├── 0116-the-bridge-asks-first-about-protected-files.md # ADR 0116: the bridge asks whether every protected change in a patch would be taken before it writes any of it.
+│   │   ├── 0117-a-machines-patch-to-a-file-with-a-stored-secret-waits.md # The decision record for patches to files that hold a stored secret.
 │   │   ├── archived/               # Superseded and historical ADR documents.
 │   │   │   ├── 0001-insetu-genesis-and-extension-architecture.md # Original inSetu extraction and extension architecture genesis.
 │   │   │   ├── 0002-workspace-physics-and-extensions.md # Defines the tenant workspace boundaries and extension loading.
@@ -619,6 +620,14 @@ insetu/
 │   │   │   │   ├── def rebase_overlapping_block_in_memory(original_content, current_content, block, silent) # Rebases a patch block that fails to anchor due to previous changes in the same batch.
 │   │   │   │   ├── def word_changes(old, new) # Difflib's opcodes between two lists of spaced words: whole lines are matched first, then the words between them.
 │   │   │   │   └── def apply_json_patch_in_memory(filepath, content, block, silent) # Applies a <<<<<<< JSON_PATCH block (either a dotted/selector key-path dict or RFC 6902 array) to .json, .yaml/.yml, or .md (YAML frontmatter...
+│   │   │   ├── bridge_held.py      # A machine's patch to a file that holds a stored secret waits for a person.
+│   │   │   │   ├── def hold(tx, group) # Takes a group for such a file out of the batch; False when the batch applies it as usual.
+│   │   │   │   ├── def held_operations(tx) # The held patches as `would_refuse` counts them: each takes a place among the pending changes.
+│   │   │   │   ├── def given_to(handler, **kwargs) # The pending changes' answer.
+│   │   │   │   ├── def hand_over(tx) # Puts the held patches among the pending changes once the rest of the batch is written; a dry run says that it would.
+│   │   │   │   ├── def unread(ctx, text) # `text`, or "" when it holds a stored secret and a machine is asking: what a repair may be tried against.
+│   │   │   │   ├── class Unrecorded # A context for a run that leaves nothing behind: a machine can read the error log, and how much the caches hold.
+│   │   │   │   └── def reading(ctx, telemetry, before, after) # What the person is shown of a waiting patch: the file's new text, why it can't be written ("" when it can), and what becomes of the stored s...
 │   │   │   ├── bridge_history.js   # Yomama Sync Bridge ledger receipt history projection (InSetuExtBridgeHistory).
 │   │   │   │   └── class InSetuExtBridgeHistory # Ledger receipt history viewer and transaction revert UI component.
 │   │   │   ├── bridge_parse.py     # The bridge's parse stage and its edge: patch text in, blocks grouped by file; the request's paths made canonical URIs.
@@ -680,6 +689,7 @@ insetu/
 │   │   │   │   └── def op_files(op) # The files an operation changes: its file, a move's destination, a save's old name.
 │   │   │   ├── bridge_vfs.py       # The bridge's entry point: parse -> resolve -> check -> apply -> commit over one transaction object.
 │   │   │   │   ├── def process_sync_transaction(vfs, workspace_id, data, sister_repos, ...) # Executes the five stages of a bridge transaction: parsing, resolving, checking, applying, and committing.
+│   │   │   │   ├── def read_waiting_patch(record) # What a patch that waits for a person does to its file now, as (new text, why it does nothing, what becomes of the stored secret).
 │   │   │   │   └── def execute_bridge_sync(workspace_id, data, ctx) # Executes a full Yomama Bridge dry-run or live commit transaction.
 │   │   │   ├── bridge_window.py    # Stripped-line SequenceMatcher and declaration/symbol window locator for failed Yomama Bridge anchors.
 │   │   │   │   ├── def has_distinctive_anchor_line(content, search_str) # Fast pre-check before running multi-tier apply_block_in_memory on fuzzy candidate files: Returns True if `search_str` is empty (genesis) or...
@@ -1113,6 +1123,7 @@ insetu/
 │   │   │   ├── def boot_audit_summary() # Returns the status and summary of the most recent boot-time audit log integrity check.
 │   │   │   └── def reset_boot_audit() # Forgets the boot check's result, and any check still running (reset_kernel_state).
 │   │   ├── protected_changes.py    # Pending protected changes (S8): a change to a protected file waits here until a person confirms or discards it.
+│   │   │   ├── def set_patch_reader(reader)
 │   │   │   ├── def install()       # Makes the session rule part of akasa's VFS write gate; called once at boot (app.py).
 │   │   │   ├── def configuration_folders(workspace_id) # The folders whose files a machine only proposes, besides the protected volumes (INSETU_PROTECTED_VOLUMES), for every workspace, not...
 │   │   │   ├── def pending_dir()   # <control dir>/pending_changes/, one JSON record per pending change.
@@ -1127,6 +1138,7 @@ insetu/
 │   │   │   ├── def save_from_ui_tool_or_raise(workspace_id, filepath, content, source, ...) # Writes a protected file on UI origin via save_from_ui_tool, raising RuntimeError if held or refused.
 │   │   │   ├── def save_from_editor(workspace_id, filepath, content, is_absolute) # A person's own save from the Files editor: written at once, behind the smoke test and the last-good copy.
 │   │   │   ├── def propose(workspace_id, filepath, content, is_absolute, ...) # Stages a change to a protected file (None deletes it) and returns the pending change record.
+│   │   │   ├── def propose_patch(workspace_id, filepath, patch, origin, ...) # Stages a patch by its own text, whether or not it fits the file; the answer is the one every waiting change gets.
 │   │   │   ├── def list_pending()  # Every pending change, oldest first, with the file as it is now and whether it changed since the proposal.
 │   │   │   ├── def confirm(change_id, result_hash) # Writes a pending change if the result hash matches and the file state has not drifted since proposal.
 │   │   │   └── def discard(change_id) # Drops a pending protected file change record without applying the modification.
@@ -1348,11 +1360,13 @@ insetu/
 │   │   │   │   └── def audit_boot_check_task(ctx, generation) # Background worker running protected_audit.run_boot_check(generation).
 │   │   │   ├── security_io.py      # Child process environment sanitization, outbound HTTP SSRF/byte-cap guard, command attestations, and repeater secret vaulting.
 │   │   │   │   ├── def collect_workspace_secrets(ctx) # Collects decrypted/raw secret values from the tenant secrets.json vault for outbound scrubbing.
+│   │   │   │   ├── def stored_secrets(ctx) # Every value whose presence makes a file one that holds a secret of insetu's: the session tokens and what `collect_workspace_secrets` lists.
 │   │   │   │   ├── def scrub_part(before, part, after, secret_values) # `part` as it reads in the scrubbed whole, given the text on both sides of it: a secret that starts in it is one marker, and nothing is left...
 │   │   │   │   ├── def scrub_outbound_secrets(text, secret_values) # Scrubs insetu's own secrets from strings: stored values, their Fernet ciphertext and boot tokens (S5, S9).
 │   │   │   │   ├── def blank_markers(scrubbed) # A scrubbed text with spaces, just as many, for each marker: what a search may count.
 │   │   │   │   ├── def secret_scrubber(ctx) # Scrubs what goes to a model, or comes back from a failed call: a text, or every text in a list or dict.
 │   │   │   │   ├── def find_in_document(ctx, find, filepath, content, ...) # `find(filepath, content, name)`, a lookup in a file by name.
+│   │   │   │   ├── def holds_marker(text) # Whether a text has one of the scrub's markers in it.
 │   │   │   │   ├── def markers_over_secrets(ctx, before, after) # {file: why} for a write that would put a scrub's marker where the secret it stands for is now.
 │   │   │   │   ├── def get_approved_commands(workspace_id) # Returns the approved command signatures for workspace_id from host.json (P5).
 │   │   │   │   ├── def approve_command(workspace_id, kind, repo, command) # Records a person's approval of one exact command of a kind ('test', 'preview') for a repository.
@@ -2397,6 +2411,15 @@ insetu/
         │   └── class TestImportOrder(unittest.TestCase) # Every core entry point must import cleanly as the FIRST insetu import of a fresh interpreter (sdk <-> utils_core cycle).
         ├── test_js_behavioral_units.py # Behavioral unit tests executing real frontend ES modules (insetu_sdk.js, ui_file_tree.js, fs.js, bridge.js) in Node via js_loader.mjs withou...
         │   └── class TestJsBehavioralUnits(unittest.TestCase) # Executes frontend ES modules in Node.js to verify URI, file tree, manifest, and Bridge state machines.
+        ├── test_key_files_wait.py  # Tests for a machine's patch to a file that holds a stored secret.
+        │   ├── def textedit(uri, body)
+        │   ├── def json_patch(uri, body)
+        │   ├── def told(answer)    # An answer without what is new in every transaction, or that names the patch itself.
+        │   ├── class KeyFileCase(BridgeCase)
+        │   ├── class TestTheMachinesAnswer(KeyFileCase)
+        │   ├── class TestOtherFilesInThePatch(KeyFileCase)
+        │   ├── class TestWhatThePersonSees(KeyFileCase)
+        │   └── class TestEveryoneElse(KeyFileCase)
         ├── test_languages_symbol_lookup.py # Finding a named part of a file, for every language.
         │   ├── def either_way(request) # tree-sitter is an optional install, so what holds with it has to hold without it.
         │   ├── def test_a_javascript_member_comes_from_the_owner_that_was_named(either_way, file, name, lines) # Another class's member of the same name never comes instead.
