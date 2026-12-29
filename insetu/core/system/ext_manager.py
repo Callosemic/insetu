@@ -16,10 +16,12 @@ from insetu.core.sdk import (
     resolve_external_dependency_spec,
 )
 from insetu.core.system.blueprint import system_bp
+from insetu.core.thread_sites import find_thread_sites as _find_thread_sites
 from insetu.core.utils_core import BoundedCache, get_workspace_physics
 
 WORKSPACE_EXTENSION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 WORKSPACE_EXTENSION_MAX_BYTES = 20 * 1024 * 1024
+WORKSPACE_EXTENSION_THREAD_CHECK_MAX_BYTES = 256 * 1024  # of one file; parsing 1 MB takes seconds and hundreds of MB
 _WORKSPACE_EXTENSION_SNAPSHOT_CACHE = BoundedCache("workspace_ext_snapshots", max_entries=64)
 
 
@@ -41,6 +43,33 @@ def get_workspace_extensions_root() -> Path:
     """
     _, ws_root = get_workspace_physics("default")
     return Path(ws_root).joinpath(".insetu", "extensions")
+
+
+def _check_extension_thread_usage(rel: str, data: bytes) -> Optional[str]:
+    """Pre-import AST check: workspace extensions start one-off work with start_thread or start_timer, and a long-lived
+    loop with an explicit clean context. The extension's own tests/ and any vendor/ folder are not checked.
+
+    It reads files nobody has approved yet, at every start of insetu, so no file may raise here or hold up the start: a
+    file that never says "threading", is over WORKSPACE_EXTENSION_THREAD_CHECK_MAX_BYTES or doesn't parse is let through.
+    """
+    parts = Path(rel).parts
+    if parts[0] == "tests" or "vendor" in parts:
+        return None
+    if b"threading" not in data or len(data) > WORKSPACE_EXTENSION_THREAD_CHECK_MAX_BYTES:
+        return None
+    try:
+        tree = ast.parse(data, filename=rel)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    for node, _func_name, context_kind in _find_thread_sites(tree):
+        if isinstance(node, ast.ClassDef):
+            return (f"{rel}:{node.lineno} subclasses threading.Thread/Timer; "
+                    "workspace extensions must use start_thread or start_timer from insetu.core.sdk.")
+        if context_kind != "Context":
+            return (f"{rel}:{node.lineno} starts a raw threading.Thread/Timer; workspace extensions must use start_thread "
+                    "or start_timer from insetu.core.sdk, or, for a loop that serves many callers, "
+                    "target=contextvars.Context().run.")
+    return None
 
 
 def snapshot_workspace_extension(ext_dir: Path, with_contents: bool = False) -> Dict[str, Any]:
@@ -74,6 +103,10 @@ def snapshot_workspace_extension(ext_dir: Path, with_contents: bool = False) -> 
             total += len(data)
             if total > WORKSPACE_EXTENSION_MAX_BYTES:
                 return {"fingerprint": None, "files": {}, "error": f"Larger than {WORKSPACE_EXTENSION_MAX_BYTES // (1024 * 1024)} MB."}
+            if name.endswith(".py"):
+                thread_err = _check_extension_thread_usage(rel, data)
+                if thread_err:
+                    return {"fingerprint": None, "files": {}, "error": thread_err}
             files[rel] = hashlib.sha256(data).hexdigest()
             if with_contents:
                 contents[rel] = data

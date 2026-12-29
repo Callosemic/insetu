@@ -20,7 +20,7 @@ The folder's address is `ctx://extensions`, always there and the same in every w
 3. The browser code of a running extension is served only while its files still match what was loaded. Edit any file and it stops being served until you approve the new version and restart.
 4. A folder with a symbolic link, over 20 MB, without `engine_<name>.py`, or named like a bundled extension or core module is never loaded.
 
-Approving and revoking (`system/extensions/workspace/approve`, `.../revoke`) are human-only: hidden from MCP and banned in routines. An approved extension runs with insetu's full rights, so approve only code you have read. The pre-import AST check (no direct `akasa` imports, no raw `open()` or `urlopen()`) catches common SDK mistakes early; it is not a security boundary.
+Approving and revoking (`system/extensions/workspace/approve`, `.../revoke`) are human-only: hidden from MCP and banned in routines. An approved extension runs with insetu's full rights, so approve only code you have read. The pre-import AST check (no direct `akasa` imports, no raw `open()` or `urlopen()`) catches common SDK mistakes early; it is not a security boundary. The same goes for the thread check, which reads every `.py` file of the extension (but not its top-level `tests/` folder, a `vendor/` folder or a file over 256 KB) and refuses to load an extension that starts a raw `threading.Thread` or `threading.Timer`: use `start_thread` or `start_timer` from the SDK, or, for a loop that serves many callers, `target=contextvars.Context().run`.
 
 ### The Declarative Schema
 Do not hook into `system_boot` to execute `CREATE TABLE`. Pass a `schema` dictionary to the constructor. The OS will automatically handle schema migrations via diffing on boot.

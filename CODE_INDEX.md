@@ -1455,6 +1455,8 @@ insetu/
 │   │   │   └── testing_store.js    # TestingStore state container, run polling coordinator, log follower, and card/comparison formatting helpers.
 │   │   │       ├── function formatComparisonOneLiner(comparison) # Formats newly failing, fixed, and still failing counts into a single summary line.
 │   │   │       └── function formatRunCardModel(run) # Projects a raw test_run record into card title, description, detail, intent, and status flags.
+│   │   ├── thread_sites.py         # The one place that finds threads and timers in code, for the thread rule and the extension check.
+│   │   │   └── def find_thread_sites(tree) # (node, enclosing function name, context kind) for every threading.Thread/Timer construction or subclass, aliases included ('import threading...
 │   │   ├── topology/               # Central SSOT for logical workspace topologies.
 │   │   │   ├── __init__.py         # Module initialization.
 │   │   │   └── engine_topology.py  # Tracks the active layout of repositories and buckets, and resolves repository landmarks from core and extension-registered kinds.
@@ -3093,6 +3095,23 @@ insetu/
         │   ├── def test_text_search_budget_below_one_hit_still_advances_paging(agent_workspace) # I-12: A token_budget smaller than a single hit still returns 1 hit so offset paging always advances.
         │   ├── def test_text_search_has_no_llm_module_imports() # I-20 dependency fix: gather does not declare llm in __depends__, so text_search.py must not import insetu.core.llm.* or read llm's model_cat...
         │   └── def test_text_search_does_not_act_as_secret_oracle(agent_workspace) # Item 4: A line counts only if it still matches after secret scrubbing so searching for a secret confirms nothing.
+        ├── test_thread_sites.py    # Tests verifying THREAD_ORIGIN_MANDATE covers akasa thread sites and workspace extension pre-import checks.
+        │   ├── def test_akasa_unreviewed_thread_is_flagged(tmp_path)
+        │   ├── def test_akasa_unreviewed_timer_and_subclass_are_flagged(tmp_path)
+        │   ├── def test_akasa_reviewed_sites_exist_and_require_explicit_context(tmp_path)
+        │   ├── def test_real_insetu_and_akasa_trees_pass_with_akasa_covered()
+        │   ├── def test_workspace_extension_raw_thread_rejected_before_import(tmp_path)
+        │   ├── def test_workspace_extension_raw_timer_in_helper_rejected_before_import(tmp_path)
+        │   ├── def test_workspace_extension_thread_subclass_rejected_before_import(tmp_path)
+        │   ├── def test_workspace_extension_using_start_thread_and_start_timer_is_allowed(tmp_path)
+        │   ├── def test_workspace_extension_loop_with_a_clean_context_is_allowed(tmp_path)
+        │   ├── def test_workspace_extension_file_python_can_read_is_checked_in_any_encoding(tmp_path)
+        │   ├── def test_workspace_extension_file_too_deep_to_parse_does_not_raise(tmp_path) # Unapproved files are read at boot too: an exception here kept insetu from starting.
+        │   ├── def test_workspace_extension_check_parses_no_file_that_could_hold_up_the_start(tmp_path) # Parsing 1 MB takes seconds and hundreds of MB, and the scan runs before anything is approved.
+        │   ├── def test_workspace_extension_context_variable_is_followed_by_scope(tmp_path)
+        │   ├── def test_a_parameter_hides_an_outer_context_variable(tmp_path)
+        │   ├── def test_workspace_extension_own_tests_and_vendor_folder_are_not_checked(tmp_path)
+        │   └── def test_akasa_kernel_loop_may_not_copy_its_starters_context(tmp_path)
         ├── test_topology_manifest_freshness.py # Tests that incremental topology events honor .gitignore and that manifest caches never keep pre-commit state.
         │   ├── class TestIncrementalEventsHonorGitignore(_WorkspaceCase) # Watcher events for git-ignored files stay out of the ledger, as they do in a full scan.
         │   ├── class TestManifestCachesSeeCommittedState(_WorkspaceCase) # A read that lands between a writer's invalidation and its commit must not pin stale data in the 2 s cache.
