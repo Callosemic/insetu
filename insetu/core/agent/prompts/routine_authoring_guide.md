@@ -18,9 +18,7 @@ includes:
   - ctx://diffs/my_repo_diffs.txt
 show_if_exists:
   - ctx://diffs/my_repo_diffs.txt
-response_path: vfs://my_repo/notes/report_{date}.md
-archive_path: vfs://my_repo/notes/archive/
-output: "{{ nodes.step_two.text }}"
+output: "{{ nodes.generate_patch.text | nodes.step_two.text }}"
 default_epistemic_mode: edit
 mode_sections:
   - edit
@@ -46,6 +44,7 @@ nodes:
     condition: "{{ nodes.step_two.parsed.has_patches }}"
     payload:
       text: "{{ nodes.step_two.text }}"
+      dry_run: true
 ---
 
 ## step_one
@@ -77,9 +76,10 @@ Evaluate verification results without emitting patches.
 * **Parallel Execution:** Nodes whose `parents` lists are satisfied in the same stage execute concurrently.
 * **Fan-Out (`map_over` & `repeat`):** Add `map_over: "{{ nodes.prev.items }}"` to map a node across a list concurrently, or `repeat: 3` to run a parallel K-way ensemble.
 * **Bounded Loops (`type: loop`):** Use `type: loop` with `max_iterations: 3`, `until: "{{ ... }}"`, and a nested `body:` node list for iterative convergence.
+* **`response_path:` & `archive_path:`** Save the routine's response as a document (`response_path: vfs://my_repo/notes/report_{date}.md`, `archive_path: vfs://my_repo/notes/archive/`).
 * **Common `exec` Capabilities:**
   * `topology.overview`, `topology.verify_plan_targets`, `topology.audit_upkeep`
   * `gather.pack_selection`
   * `cartographer.extract`, `cartographer.verify_symbols`, `cartographer.markers` (`cartographer.enrich` is started by a person)
-  * `bridge.sync`, `bridge.turn_diff`, `bridge.commit_message`
+  * `bridge.sync`, `bridge.turn_diff`, `bridge.commit_message`. With `dry_run: true`, `bridge.sync` only checks and repairs the patch. The patch in the routine's `output` is then staged in Chat for a person to Apply, as in the built-in routines; a repaired one is in `{{ nodes.generate_patch.text }}`. Without `dry_run`, the patch is written at once. Don't combine a dry run with `response_path`: the patch then goes into that document and isn't staged.
   * `testing.request`, `agent.ensure_plan_file`

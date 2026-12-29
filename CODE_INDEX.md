@@ -372,19 +372,19 @@ insetu/
 │   │   │   │   └── def approve_routine_uri_fix_payload(ctx, raw_payload) # Applies a human-approved non-canonical URI fix to a routine file through bridge.sync after verifying file hash.
 │   │   │   ├── routines/           # Co-located Git declarative DAG routines (/audit and /closeout).
 │   │   │   │   ├── ask.md          # Answers architectural and codebase questions without mutating files; asks for missing files with one QUERY_CONTEXT probe.
-│   │   │   │   ├── bugfix.md       # Performs root-cause analysis on a bug report or stack trace and applies a minimal, non-regressive Yomama fix.
-│   │   │   │   ├── code.md         # Scouts relevant workspace files, generates surgical Yomama patches, and applies them atomically.
-│   │   │   │   ├── debt_ratchet.md # Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and applies a surgical cleanup patch if needed.
-│   │   │   │   ├── implement.md    # Executes an architectural plan or ticket into concrete Yomama code patches and runs the Debt Ratchet audit.
+│   │   │   │   ├── bugfix.md       # Performs root-cause analysis on a bug report or stack trace and stages a minimal, non-regressive Yomama fix for a person to Apply.
+│   │   │   │   ├── code.md         # Scouts relevant workspace files, generates surgical Yomama patches, and stages them for a person to Apply.
+│   │   │   │   ├── debt_ratchet.md # Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and stages a surgical cleanup patch for a person to Apply if needed.
+│   │   │   │   ├── implement.md    # Executes an architectural plan or ticket into concrete Yomama code patches and stages them for a person to Apply.
 │   │   │   │   ├── map_reduce_audit.md # Declarative Markdown-as-Code routine for parallel map-reduce auditing across attached context files (migrated from map_reduce_audit.yaml per...
-│   │   │   │   ├── plan.md         # Drafts or refines a persistent Markdown architectural plan using Yomama patches and verifies all referenced file targets via Cartographer.
+│   │   │   │   ├── plan.md         # Drafts or refines a persistent Markdown architectural plan using Yomama patches, staged for a person to Apply, and verifies all referenced file targets via Cartographer.
 │   │   │   │   ├── refactor.md     # Executes behavior-preserving structural refactorings using Yomama RELOCATE, RENAME, and SEARCH/REPLACE blocks.
 │   │   │   │   ├── scout_context.md # Scores candidate workspace files in parallel using the fast model tier to prune irrelevant context before synthesis.
 │   │   │   │   ├── symbol_refactor.md # Declarative Markdown-as-Code routine for surgical AST symbol relocation and token-aware renaming across files (migrated from symbol_refactor...
 │   │   │   │   ├── test.md         # Requests a background test run (testing.request) for a person to start from the test run card.
 │   │   │   │   ├── upkeep.md       # Two-stage maintenance routine for documentation/symbol drift, zero-logic God-object modularization, and test suite relevance.
-│   │   │   │   ├── workspace_turn.md # Classifies turn intent, synthesizes response and Yomama patches, and applies code/plan mutations atomically.
-│   │   │   │   └── yomama.md       # Validates and commits Yomama patch blocks, automatically healing failed hunks against live VFS file contents in a bounded loop.
+│   │   │   │   ├── workspace_turn.md # Classifies turn intent, and hands the turn to the matching routine.
+│   │   │   │   └── yomama.md       # Validates and commits the Yomama patch blocks a person sent, healing failed hunks against live VFS file contents; one that deletes or replaces a file is staged instead.
 │   │   │   ├── schemas/            # Zero-dependency formal response schema registry and prompt directives.
 │   │   │   │   ├── __init__.py     # Central formal response schema registry and prompt directive dispatcher.
 │   │   │   │   │   ├── def register_schema(name, directive_fn, validator_fn) # Registers a formal response schema contract.
@@ -663,6 +663,7 @@ insetu/
 │   │   │   │   ├── def heal_keeps_sandwich(original, healed, filepath) # Authorship §3 (round 4): a heal is a match fix, and stays the content's author's, only when it is one exact block in the file the block name...
 │   │   │   │   ├── def middle_likeness(old, new) # How alike two middles are (the owner's design, 12-22): each line trimmed of whitespace at both ends; the characters alike from the front and...
 │   │   │   │   ├── def machine_written(original, healed, filepath) # The ids of the healed blocks the healer wrote (empty when the heal keeps the sandwich).
+│   │   │   │   ├── def deletes_or_replaces(telemetry) # Whether the patch waits for a person because it deletes a file or puts a new one over it.
 │   │   │   │   └── def hold_machine_heals(sync_data, machine_cells, persons_live_call) # The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was evaluated, not written, whole.
 │   │   │   ├── bridge_store.js     # Yomama Sync Bridge state store (BridgeStore) and declarative gate/flag UI metadata maps.
 │   │   │   │   ├── function blankExampleRegions(text) # Blanks the patch protocol's own examples (between its example markers), keeping line numbers, so a pasted context pack that carries the prot...
@@ -2733,6 +2734,27 @@ insetu/
         │   └── class TestRoutineParseCache(unittest.TestCase) # parse_routine_content parses each distinct routine text once and never shares a parsed object between callers.
         ├── test_routine_response_path.py # Tests that routine response_path writes only document files and refuses code targets.
         │   └── class TestRoutineResponsePath(unittest.TestCase) # A routine's response_path writes documents directly; code targets must go through bridge.sync.
+        ├── test_routines_stage_patches.py # Every built-in routine stages a model's patch, and /yomama stops before a delete or a replace.
+        │   ├── def turn(agent_workspace, seed_api_llm_profile) # Runs one real turn of a routine on a file holding `A = 1`, with the model's replies given.
+        │   ├── def test_a_routine_stages_the_models_patch_and_apply_writes_it(turn, routine) # The file stays as it was, the patch is staged beside the reply's words, and Apply writes it.
+        │   ├── def test_auto_stages_the_patch_of_the_routine_it_hands_the_turn_to(turn, intent) # /auto writes nothing either, whichever routine its classifier picks.
+        │   ├── def test_a_repaired_patch_is_the_one_staged(turn, routine) # A patch that missed is repaired in the dry run.
+        │   ├── def test_upkeep_marks_no_description_verified_and_asks_for_no_test_run(turn) # Nothing is written yet, so a stale description stays stale, and there is nothing new to test.
+        │   ├── def test_a_sent_patch_that_only_edits_or_adds_is_applied(turn, routine) # Sending counts as Apply: an edit, a new file, a move to a free name, and a file the patch itself makes and deletes.
+        │   ├── def test_a_sent_patch_that_deletes_a_file_waits_for_apply(turn, routine, edit) # Nothing of it is written, and it is staged as sent, no block repaired; the answer names the file.
+        │   ├── def test_the_answer_never_ends_up_in_a_cut_off_block(turn) # The staged patch is what was sent.
+        │   ├── def test_a_block_that_waits_on_a_delete_is_not_repaired(turn) # An edit of the file that comes after the delete can't match before it.
+        │   ├── def test_a_repair_that_deletes_a_file_waits_too(turn) # The person sent no delete; the model that repaired their patch added one.
+        │   ├── def test_a_patch_that_landed_in_part_is_sent_once_and_not_called_unwritten(turn, breaks) # Its new file is on disk by then, so a second look at the patch would call it a replace.
+        │   ├── def test_a_file_saved_while_a_sent_patch_is_applied_keeps_the_saved_text(turn, agent_workspace) # The bridge refuses to write over it, and nothing sends the patch again.
+        │   ├── def test_a_sent_patch_that_misses_is_repaired_and_applied(turn, sent) # As before, when nothing in it deletes or replaces a file.
+        │   ├── def test_a_delete_that_frees_a_name_for_a_move_waits_with_it(turn, routine) # Together they replace a file.
+        │   ├── def test_a_sent_patch_with_a_block_that_fits_nowhere_still_says_it_failed(turn) # It isn't mistaken for one that waits.
+        │   ├── def test_a_persons_own_routine_is_left_as_it_was(turn) # One without dry_run still writes, a delete included, and a new file on a taken name is reported in the old words.
+        │   ├── def test_a_sent_patch_that_replaces_a_file_waits_for_its_confirmation(turn, routine) # A new file on a taken name is staged, and Apply still asks to confirm the overwrite.
+        │   ├── def test_a_models_delete_is_staged_too(turn, routine) # A routine's patch that deletes a file waits like any other.
+        │   ├── def test_no_built_in_routine_writes_without_apply(path) # Every built-in routine's bridge.sync step is a dry run.
+        │   └── def test_the_check_sees_a_step_that_writes(step, payload) # Also inside a loop, and under the step's other spellings.
         ├── test_run_pins_and_ceiling.py # 1b tests for run-pin soft-ceiling exemption, shared working-set run-pin helper across both assembly paths (/code and /auto), and guards for...
         │   ├── def test_clamp_uris_to_topology_keeps_ctx_run_pins(agent_workspace) # Guard: clamp_uris_to_topology preserves ctx:// run pins alongside tracked vfs:// files.
         │   ├── def test_run_pins_exempt_from_soft_ceiling_slicing(agent_workspace) # Row 6: Both vfs:// code and ctx:// run pins stay at full lens over context_soft_ceiling, while non-pinned scout_hop1 code files slice.

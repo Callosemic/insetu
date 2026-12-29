@@ -23,6 +23,7 @@ from insetu.core.agent.schemas.plan import (
 )
 from insetu.core.agent.schemas import strip_query_context_directives, strip_text_search_directives
 from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
+from insetu.core.bridge.bridge_sandwich import deletes_or_replaces
 from insetu.core.bridge.parser import (
     directive_raw_ends,
     inexact_file_uri_reason,
@@ -560,6 +561,7 @@ def execute_bridge_sync_and_test_gate(
             set_node_state_fn(nid, {"status": "failed", "can_commit": False, "failed_cells": [], "error": err_msg})
         return final_response_text, last_transaction_id
     max_self_heal = 1 if not is_ai_assisted else int(node.get("max_retries", 3) or 3)
+    asks_first = node_payload.get("unattended") is True  # /yomama: a delete waits for the person, as a replace always does
 
     for heal_attempt in range(max_self_heal):
         if callable(is_cancelled_fn) and is_cancelled_fn():
@@ -582,7 +584,7 @@ def execute_bridge_sync_and_test_gate(
             "bridge.sync", text=patch_text, active_files=target_files, dry_run=is_validate_only,
             repair_mode="ai_assisted" if (is_ai_assisted and max_self_heal > 1) else "algorithmic",
             auto_heal=(is_ai_assisted and max_self_heal > 1), max_heal_passes=max(1, max_self_heal - 1),
-            profile_id=active_profile_id, wait=True,
+            profile_id=active_profile_id, unattended=asks_first, wait=True,
         )
         if isinstance(bridge_res, dict) and bridge_res.get("healed_payload"):
             patch_text = bridge_res["healed_payload"]
@@ -662,7 +664,13 @@ def execute_bridge_sync_and_test_gate(
             reasons.insert(0, str(told["message"]))
         err_details = "\n".join(reasons) or "Patch failed verification."
         if not is_validate_only:
-            final_response_text = (final_response_text or patch_text) + f"\n\n⚠️ **Patch Verification Failed After {max_self_heal} Attempts:**\n```\n{err_details}\n```"
+            final_response_text = final_response_text or patch_text
+            if asks_first and not told.get("message") and deletes_or_replaces(told):  # with a message, part of it may be on disk
+                repaired = "as repaired, " if told.get("healed_payload") else ""
+                final_response_text = (f"⚠️ **Nothing was written: {repaired}this patch deletes or replaces a file, so it's staged for you to check and Apply.**\n"
+                                       f"```\n{err_details}\n```\n\n{final_response_text}")  # in front: a cut-off last block would take it in
+            else:
+                final_response_text += f"\n\n⚠️ **Patch Verification Failed After {max_self_heal} Attempts:**\n```\n{err_details}\n```"
         with context_lock:
             set_node_state_fn(nid, {
                 "status": "completed" if is_validate_only else "failed", "can_commit": False,

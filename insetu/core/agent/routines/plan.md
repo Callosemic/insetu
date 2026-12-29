@@ -3,9 +3,9 @@ id: plan
 title: Living Architectural Plan Builder
 default_epistemic_mode: plan
 domain: Core Agent
-description: Drafts or refines a persistent Markdown architectural plan using Yomama patches and verifies all referenced file targets via Cartographer.
+description: Drafts or refines a persistent Markdown architectural plan using Yomama patches, staged for you to Apply, and verifies all referenced file targets via Cartographer.
 slash_command: /plan
-output: "{{ nodes.draft_plan }}"
+output: "{{ nodes.generate_patch.text | nodes.draft_plan.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: ensure_plan
     type: exec
@@ -40,6 +40,7 @@ nodes:
     condition: "{{ nodes.draft_plan.parsed.has_patches }}"
     payload:
       text: "{{ nodes.draft_plan.text }}"
+      dry_run: true
   - id: verify_targets
     type: exec
     capability: topology.verify_plan_targets

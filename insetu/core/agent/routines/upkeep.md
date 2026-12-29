@@ -11,7 +11,7 @@ scopes:
   - modularize
   - tests
   - apply
-output: "{{ nodes.synthesize_upkeep_patches.text | nodes.propose_upkeep_plan.text }}"
+output: "{{ nodes.generate_patch.text | nodes.synthesize_upkeep_patches.text | nodes.propose_upkeep_plan.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: audit_workspace
     type: exec
@@ -59,24 +59,7 @@ nodes:
     condition: "{{ nodes.synthesize_upkeep_patches.parsed.has_patches }}"
     payload:
       text: "{{ nodes.synthesize_upkeep_patches.text }}"
-  - id: verify_updated_symbols
-    type: exec
-    capability: cartographer.verify_symbols
-    parents:
-      - apply_upkeep_patches
-    order: 60
-    condition: "{{ nodes.synthesize_upkeep_patches.parsed.has_patches }}"
-    payload:
-      repo: "{{ inputs.repo }}"
-  - id: verify_test_suite
-    type: exec
-    capability: testing.request
-    parents:
-      - verify_updated_symbols
-    order: 70
-    condition: "{{ nodes.synthesize_upkeep_patches.parsed.has_patches }}"
-    payload:
-      repo: "{{ inputs.repo }}"
+      dry_run: true
 ---
 
 ## propose_upkeep_plan
@@ -103,10 +86,10 @@ Do NOT emit patch blocks in Stage 1. Present a concise, actionable **Upkeep Audi
    - For the top God-object candidate, propose a **Zero-Logic Decomposition Plan** grouping cohesive helper functions/classes to extract into a focused submodule via `<<<<<<< RELOCATE` while keeping re-exports in the original file so external callers never break.
 3. **If Scope is `all` or `tests`:**
    - List any dead/stale test imports to prune and the highest-value untested capabilities to cover.
-4. End by telling the user they can click **Approve & Execute Upkeep** (or run `/upkeep:apply` with any adjustments) to execute Stage 2.
+4. End by telling the user they can run `/upkeep:apply` with any adjustments to have Stage 2 write the patches, which wait for their Apply.
 
 ## synthesize_upkeep_patches
-You are running **Stage 2 (Execution & Verification)** of the `/upkeep` routine (Active Scope: `{{ inputs.scope | all }}`).
+You are running **Stage 2 (Patches)** of the `/upkeep` routine (Active Scope: `{{ inputs.scope | all }}`).
 Operator Instructions / Approved Scope:
 {{ user_prompt }}
 
@@ -117,7 +100,7 @@ Deterministic Telemetry:
 
 Recent Conversation History (including Stage 1 Proposal):
 {{ history_summary }}
-Emit surgical Yomama patches to execute the approved upkeep items:
+Emit surgical Yomama patches for the approved upkeep items. They are staged; nothing is written until the person presses Apply:
 1. **Documentation & `CODE_INDEX.md`:** Prefer `<<<<<<< TEXTEDIT` (`{{-old}}` / `{{+new}}`) or `<<<<<<< SEARCH` / `>>>>>>> REPLACE` on `CODE_INDEX.md` to add descriptions to undescribed entries and update inaccurate stale descriptions. Leave still-accurate stale descriptions unedited and list them at the end of your reply, so a person can verify them (Settings, Cartographer).
 2. **God-Object Modularization (Zero Logic Changes):** Use `<<<<<<< RELOCATE` (`SYMBOL`, `FROM`, `TO`, `>>>>>>> EXECUTE`) to move cohesive symbols byte-for-byte without rewriting function bodies, and use `<<<<<<< SEARCH` / `>>>>>>> REPLACE` to wire imports/re-exports cleanly.
 3. **Test Suite Alignment:** Prune stale imports/assertions and add focused behavioral unit tests for untested capabilities.

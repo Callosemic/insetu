@@ -30,6 +30,7 @@ nodes:
     order: 30
     payload:
       text: "{{ nodes.generate_patch.text }}"
+      dry_run: true
 ---
 
 ## generate_patch

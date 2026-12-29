@@ -18,7 +18,7 @@ What we know is wrong or unfinished, as of insetu 0.39.0 (akasa 0.11, sutram 2.9
 
 | Issue | Effect | Planned fix |
 | :--- | :--- | :--- |
-| When a routine's patch fails, the bridge's repair step writes the repaired patch without anyone reviewing it. | Unattended routines can commit model-repaired edits. Confirm & Commit in chat never repairs. | Agent runs stage edits and write nothing until a person approves (the agent sandbox). |
+| A routine of your own whose `bridge.sync` step has no `dry_run: true` writes the model's patch, and a repaired one, without anyone reviewing it. | Such a routine can commit a model's edits unasked. The built-in routines stage theirs for you to Apply; `/yomama` applies the patch you send, and may repair it. | Agent runs stage edits and write nothing until a person approves (the agent sandbox). |
 | Mounting a folder that is not a git repository runs `git init` in it without asking. | A `.git` directory appears that nobody requested. | Ask first, or post a notice. |
 | Two workspaces mounting the same clone with different index settings each want to rewrite its `CODE_INDEX.md`. | Index churn. A claim file now lets only one workspace write; the root fix is index rules owned by the repository. | Repository-owned index settings. |
 | The Lifeboat applies only `SEARCH`/`REPLACE` blocks and silently skips other Yomama block types. | A patch can look applied in the Lifeboat when part of it was not. | Report every unsupported block and do not report the patch as applied. |

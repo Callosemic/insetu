@@ -6,7 +6,7 @@ mode_sections:
   - edit
   - verify
 domain: Core Agent
-description: Assembles attached workspace context, generates Yomama patches in the thinking tier, and commits with AST verification and self-healing.
+description: Assembles attached workspace context, generates Yomama patches in the thinking tier, checks and repairs them in a dry run, and stages them for you to Apply.
 slash_command: /code
 default_mode: code
 output: "{{ nodes.generate_patch.text }}"

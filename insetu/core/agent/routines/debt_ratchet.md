@@ -3,9 +3,9 @@ id: debt_ratchet
 title: Technical Debt Ratchet
 default_epistemic_mode: edit
 domain: Core Agent
-description: Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and applies a surgical cleanup patch if needed.
+description: Audits newly committed turn diffs for duplicate helpers, dead code, or boundary leaks and stages a surgical cleanup patch for you to Apply if needed.
 slash_command: /ratchet
-output: "{{ nodes.audit_turn_diff.text | {{ nodes.triage_turn_diff.text }} }}"
+output: "{{ nodes.generate_patch.text | nodes.audit_turn_diff.text | nodes.triage_turn_diff.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: collect_turn_diff
     type: exec
@@ -46,6 +46,7 @@ nodes:
     condition: "{{ nodes.audit_turn_diff.parsed.has_patches }}"
     payload:
       text: "{{ nodes.audit_turn_diff.text }}"
+      dry_run: true
 ---
 
 ## triage_turn_diff

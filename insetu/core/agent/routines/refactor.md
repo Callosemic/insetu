@@ -5,7 +5,7 @@ default_epistemic_mode: edit
 domain: Core Agent
 description: Executes behavior-preserving structural refactorings using Yomama RELOCATE, RENAME, and SEARCH/REPLACE blocks.
 slash_command: /refactor
-output: "{{ nodes.synthesize_refactor }}"
+output: "{{ nodes.generate_patch.text | nodes.synthesize_refactor.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: load_overview
     type: exec
@@ -31,6 +31,7 @@ nodes:
     condition: "{{ nodes.synthesize_refactor.parsed.has_patches }}"
     payload:
       text: "{{ nodes.synthesize_refactor.text }}"
+      dry_run: true
 ---
 
 ## synthesize_refactor

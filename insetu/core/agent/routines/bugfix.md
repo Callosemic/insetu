@@ -3,9 +3,9 @@ id: bugfix
 title: Root-Cause Bugfix Pipeline
 default_epistemic_mode: edit
 domain: Core Agent
-description: Performs root-cause analysis on a bug report or stack trace and applies a minimal, non-regressive Yomama fix.
+description: Performs root-cause analysis on a bug report or stack trace and stages a minimal, non-regressive Yomama fix for you to Apply.
 slash_command: /bugfix
-output: "{{ nodes.synthesize_fix }}"
+output: "{{ nodes.generate_patch.text | nodes.synthesize_fix.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: load_overview
     type: exec
@@ -38,6 +38,7 @@ nodes:
     condition: "{{ nodes.synthesize_fix.parsed.has_patches }}"
     payload:
       text: "{{ nodes.synthesize_fix.text }}"
+      dry_run: true
 ---
 
 ## diagnose_root_cause

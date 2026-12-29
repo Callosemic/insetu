@@ -7,7 +7,7 @@ from .parser import LEDGER_CHUNK_TYPES, parse_blocks, serialize_block_chunk, ser
 from .bridge_fuzzy import apply_block_in_memory, apply_json_patch_in_memory
 from .bridge_textedit import apply_textedit_in_memory
 from .bridge_held import unread
-from .bridge_sandwich import hold_machine_heals, machine_written
+from .bridge_sandwich import deletes_or_replaces, hold_machine_heals, machine_written
 from .bridge_window import extract_windowed_buffer_context as _extract_windowed_buffer_context
 from .bridge_vfs import execute_bridge_sync, process_sync_transaction, validate_buffer_syntax as _validate_buffer_syntax
 from .bridge_ast import generate_commit_message_from_ledger
@@ -485,7 +485,7 @@ def _background_bridge_sync(
                 if (not target_cell_id or df["block"].get("id") == target_cell_id)
                 and df["block"].get("id") not in attempted_cell_ids
             ]
-            if not scoped_failures:
+            if not scoped_failures or (unattended and deletes_or_replaces(sync_data)):  # the person decides first, on the patch as it is
                 break
 
             heal_attempt += 1

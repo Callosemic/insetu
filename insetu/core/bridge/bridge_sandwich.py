@@ -310,6 +310,11 @@ def machine_written(original: Dict[str, Any], healed: List[Tuple[str, Dict[str, 
     return set() if heal_keeps_sandwich(original, healed, filepath) else {str(b.get("id")) for _fp, b in healed if b.get("id")}
 
 
+def deletes_or_replaces(telemetry: Dict[str, Any]) -> bool:
+    """Whether the patch waits for a person because it deletes a file or puts a new one over it."""
+    return any((p.get("gate") or {}).get("code") in ("DESTRUCTIVE_DELETE", "OVERWRITE_EXISTING") for p in telemetry.get("patches") or [])
+
+
 def hold_machine_heals(sync_data: Dict[str, Any], machine_cells: set, persons_live_call: bool) -> None:
     """The step-down rule (the owner, 12-22): a person's live call whose heal wrote blocks beyond a match fix was
     evaluated, not written, whole. It says so with its own status, `held_for_review` (never `dry_run_evaluated`, which

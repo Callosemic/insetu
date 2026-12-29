@@ -3,9 +3,9 @@ id: implement
 title: Plan-to-Code Executor
 default_epistemic_mode: edit
 domain: Core Agent
-description: Executes an architectural plan or ticket into concrete Yomama code patches and runs the Debt Ratchet audit.
+description: Executes an architectural plan or ticket into concrete Yomama code patches and stages them for you to Apply.
 slash_command: /implement
-output: "{{ nodes.generate_implementation }}"
+output: "{{ nodes.generate_patch.text | nodes.generate_implementation.text }}"  # generate_patch: where bridge.sync leaves a repaired patch
 nodes:
   - id: verify_plan
     type: exec
@@ -33,6 +33,7 @@ nodes:
     condition: "{{ nodes.generate_implementation.parsed.has_patches }}"
     payload:
       text: "{{ nodes.generate_implementation.text }}"
+      dry_run: true
 ---
 
 ## generate_implementation
