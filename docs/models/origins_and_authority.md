@@ -37,7 +37,7 @@ Every call answers one question: **who started this?** That answer is its origin
 
 - **Capabilities.** Each route says, per method, whether machines may call it. One check, where every call passes, enforces it; the MCP tool list and the routine ban are views of that check, never separate lists.
 - **Configuration.** Settings and the files behind them change only for a person or for insetu's own upkeep. A machine can read them, and later can propose a change you confirm, as with protected files.
-- **Secrets.** akasa holds them. No route ever returns one, and no machine stores, reveals or rotates one. insetu's own code may use a secret to do a job a machine asked for (an LLM call needs its key); using a secret is not handing it out.
+- **Secrets.** akasa holds them. No route ever returns one, and no machine stores, reveals or rotates one. insetu's own code may use a secret to do a job a machine asked for (an LLM call needs its key); using a secret is not handing it out. What is removed from text that leaves inSetu is in `replacing_claiming_and_sending.md` §3.
 
 ## 4. What it is not
 

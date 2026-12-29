@@ -7,7 +7,7 @@ tags: [mental-model, authority, read-only, protected, write-gate, upkeep, invari
 
 # The Order of Write Rules
 
-A write gets one decision, made in a fixed order. Each step can stop it; no exemption comes before a rule and skips it.
+A write gets one decision, made in a fixed order. Each step can stop it; no exemption comes before a rule and skips it. What a write that is allowed may replace or delete is a model of its own (`replacing_claiming_and_sending.md`).
 
 ## 1. The order
 

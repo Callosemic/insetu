@@ -17,7 +17,7 @@ models:
 - **Sprint 1 is done** (reviewed 2026-11-07).
 - **After 1.0:** Sprints 2 to 6, in the experimental lane beside the agent loop.
 - **Order constraints:**
-    - S6.T2 (`git.commit` and `git.push` as routine capabilities, `/yolo`) only after S5's risk classes, with commit and push classed `exec`.
+    - S6.T2 (`git.commit` and `git.push` as routine capabilities) only after S5's risk classes, with commit and push classed `exec`.
     - S6.T3 after S7 (terminal hardening).
     - S6.T4 after S5, built on `fetch_url`.
     - S6.T1 joins the post-diff plan's 4.4 conflict staging rather than adding a second mechanism.
@@ -89,6 +89,6 @@ Finalize in-node scoped capability execution (`max_probes: 2`), sticky vs. one-s
 Close the remaining operational gaps identified against Aider and OpenCode while preserving `inSetu`'s security invariants.
 
 - [ ] [S6.T1] Implement out-of-band edit collision detection (`snapshot_sha256`) between `data` bucket assembly and `bridge.sync` commit so mid-turn manual edits in CodeMirror/IDE are 3-way rebased or held in `VIRTUAL` (`diff:live..virtual`) rather than overwritten. <!-- targets: vfs://insetu/insetu/core/bridge/bridge_vfs.py, vfs://insetu/insetu/core/agent/orchestrator.py, test_contract: vfs://insetu/tests/test_bridge.py -->
-- [ ] [S6.T2] Preserve first-class `/yolo` mode (sticky autonomous loop and `:yolo` routine modifier), expose `git.commit` and `git.push` as DAG `exec` capabilities for milestone routines, and add declarative `intervention: yolo | none | on_failure | review` routine policies for zero-touch execution when all `telemetry` gates pass. <!-- targets: vfs://insetu/insetu/extensions/git/engine_git.py, vfs://insetu/insetu/core/agent/orchestrator.py, vfs://insetu/insetu/core/agent/engine_agent.py, test_contract: vfs://insetu/tests/test_agent_orchestrator.py -->
+- [ ] [S6.T2] Expose `git.commit` and `git.push` as DAG `exec` capabilities for milestone routines, and add declarative `intervention: none | on_failure | review` routine policies for execution without stops when all `telemetry` gates pass and the dial is on yolo (no `/yolo` command, decided 2026-12-29). <!-- targets: vfs://insetu/insetu/extensions/git/engine_git.py, vfs://insetu/insetu/core/agent/orchestrator.py, vfs://insetu/insetu/core/agent/engine_agent.py, test_contract: vfs://insetu/tests/test_agent_orchestrator.py -->
 - [ ] [S6.T3] Add `stdout`/`stderr` buffer export from the `terminal` extension (and human-triggered command execution) into `ctx://telemetry/terminal_last.txt` so active routines and chat turns can mount terminal output in the `telemetry` bucket without exposing `dev.exec` to autonomous LLM invocation. <!-- targets: vfs://insetu/insetu/extensions/terminal/engine_terminal.py, vfs://insetu/insetu/core/agent/context_assemble.py, test_contract: vfs://insetu/tests/test_context_assemble.py -->
 - [ ] [S6.T4] Draft security architecture and threat model for an optional `web.fetch` capability (SSRF private-network blocking, domain allowlisting, HTML-to-Markdown sanitization, and prompt-injection quarantine in `data`). <!-- targets: vfs://insetu/docs/models/agent_orchestrator_and_rag.md, test_contract: vfs://insetu/tests/test_fitness.py -->

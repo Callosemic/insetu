@@ -289,7 +289,7 @@ Outputs from `llm` nodes are treated as **hypotheses** until ratified by a deter
 1. **Everything Deterministic Is a Routine Step (`type: exec`) & No-Intervention Paths:**
     - Any deterministic sequence of operations in `inSetu` exposed as a capability (scouting relevant tests for a diff, auditing symbol drift, assembling blast-radius slices, running tests, committing patches, or executing `git.commit` / `git.push` at a milestone sink) must be composable as standard `type: exec` nodes within a Routine DAG.
     - `exec` nodes execute in-process prior to or between `llm` nodes, reading from and mutating the 6 canonical buckets deterministically.
-    - **Declarative Intervention Policy & `/yolo` Mode (`intervention: yolo | none | on_failure | review`):** Routines may declare no-intervention default execution paths—or be invoked under `/yolo` mode—where all manual staging and confirmation gates are bypassed. Provided deterministic gates (`bridge.sync` anchor/syntax verification, `snapshot_sha256` collision check, and `testing.run` status `passed`) pass, or heal within bounded convergence loops, the DAG advances straight through disk flush without human intervention. The final commit is always a person's (§4.5).
+    - **Declarative Intervention Policy (`intervention: none | on_failure | review`):** A routine may declare where it stops for a person. Whatever it declares, its changes wait for the person to apply them, except under the dial's yolo setting (§4.5), which is the person's yes given in advance and is no command of its own. Under yolo the DAG goes on through disk flush once the deterministic gates pass (`bridge.sync` anchor/syntax verification, `snapshot_sha256` collision check, and `testing.run` status `passed`), or heal within bounded convergence loops. What always stays with the person still waits for them, the final commit included (§4.5).
 
 2. **Frontmatter `includes:` Are Initial Envelope Seeds (No Prebuilt Workflow Contexts):**
     - A Routine's frontmatter `includes:` list is strictly a declarative seed list that populates the initial buckets (`governance`, `hierarchy`, `meta`, `data`) when the Routine is invoked.
@@ -469,10 +469,10 @@ To prevent worker-pool starvation, mid-turn VFS write echoes, and unmounted-volu
 
 All Routines execute within this session ledger and **write** their final turn receipt and any newly patched files back into the session. However, Routines divide into two execution archetypes based on how they **read** from the session and how they leave the composer state:
 
-### 11.1 Sticky Conversational Loop Routines (`/auto`, `/yolo`, `/code`, `/ask`, `/plan`)
-* **Purpose:** Iterative, multi-turn human-AI collaboration where each turn builds on the conversational thread (`/yolo` operating as the zero-gate autonomous variant that auto-commits patches and runs bounded test/repair loops without confirmation pauses).
+### 11.1 Sticky Conversational Loop Routines (`/auto`, `/code`, `/ask`, `/plan`)
+* **Purpose:** Iterative, multi-turn human-AI collaboration where each turn builds on the conversational thread.
 * **Reads Thread History (`use_history: true`):** Ingests the compacted Thread Transcript (4 hot verbatim messages + warm turn receipts including `files_patched` + cold `<session_summary>`) alongside the active Working Set (`data.working_set`).
-* **Sticky Composer Behavior (`sticky: true`):** Remains active as the selected mode across consecutive turns so the developer can iterate naturally over the thread without re-selecting `/yolo`, `/code`, or `/plan`.
+* **Sticky Composer Behavior (`sticky: true`):** Remains active as the selected mode across consecutive turns so the developer can iterate naturally over the thread without re-selecting `/code` or `/plan`.
 
 ### 11.2 One-Shot Task Routines (`/test`, `/wrap`, `/closeout`, `/audit`, `/upkeep`, `/ratchet`)
 * **Purpose:** Focused, self-contained engineering pipelines invoked at milestones during a session.
