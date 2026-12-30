@@ -2016,6 +2016,8 @@ insetu/
     │   │   ├── def collect_unique_files(directories, extensions) # Recursively yields resolved file paths matching provided extensions, excluding vendor/node_modules directories.
     │   │   ├── class FitnessState  # Maintains a global counter of fitness rule violations found during validation.
     │   │   └── def report_violation(rule_name, filepath, line_num, message) # Increments the violation counter and prints a sanitized, workspace-relative diagnostic message.
+    │   ├── rules_core_folders.py   # Fitness rule CORE_MODULE_FOLDER_MANDATE: no new file may sit loose in insetu/core.
+    │   │   └── def check_core_module_folders(repo_root, report, listed) # One message for each loose file that isn't listed, and for each listed file that is gone.
     │   ├── rules_css.py            # CSS linter enforcing intent tokens and banning !important.
     │   │   └── def check_css_files() # Scans CSS files for banned !important flags, permitting specific standard-library utility overrides.
     │   ├── rules_exec_routes.py    # Fitness rule EXEC_ROUTE_RISK_MANDATE: a route that can reach a command (directly, through a same-module helper or through a worker it submit...
@@ -2334,6 +2336,14 @@ insetu/
         │   └── def test_assemble_context_payload_fails_on_cutoff_in_llm_scout(agent_workspace, seed_api_llm_profile) # Tests that context assembly via llm_scout fails if the LLM output is cut off.
         ├── test_context_part_packing.py # Tests that a context block too large for one part is split across consecutive parts nothing else interrupts, within the byte limit.
         │   └── class TestContextPartPacking(unittest.TestCase) # Split blocks read back whole from consecutive parts, within the byte limit.
+        ├── test_core_module_folders.py # Tests for the rule that no new file may sit loose in insetu/core.
+        │   ├── def repo(tmp_path)  # A repository whose insetu/core holds a module folder, its __init__.py and the listed files.
+        │   ├── def test_insetu_has_no_loose_core_file_beyond_the_listed_ones() # Verifies that no undocumented files exist in the insetu/core directory.
+        │   ├── def test_module_folders_listed_files_and_dot_files_pass(repo) # Ensures that documented module files and hidden system files pass folder validation.
+        │   ├── def test_a_new_loose_file_is_reported(repo, name) # Checks that adding an undocumented loose file to insetu/core correctly triggers a report.
+        │   ├── def test_a_listed_file_that_moved_has_to_come_off_the_list(repo) # Validates that moving a listed file results in a report until the list is updated.
+        │   ├── def test_a_violation_is_reported_only_when_asked(repo, monkeypatch) # Confirms that CORE_MODULE_FOLDER_MANDATE violations are only reported when explicitly requested.
+        │   └── def test_the_fitness_run_reports_the_rule(monkeypatch) # Verifies that the fitness test suite triggers folder structure reporting.
         ├── test_dag_fault_quarantine.py # Behavioral unit tests verifying Two-Tier DAG-Aware Fault Quarantine across Tier 2 Core modules and Tier 3 extensions.
         │   └── class TestDagFaultQuarantine(unittest.TestCase) # Verifies that a fault in a non-foundational Core module or Tier 3 extension quarantines only its DAG dependents.
         ├── test_delete_messages_js.py # What the browser says and keeps on screen after a delete, by the server's answer.
@@ -2745,7 +2755,7 @@ insetu/
         │   ├── def test_the_answer_never_ends_up_in_a_cut_off_block(turn) # The staged patch is what was sent.
         │   ├── def test_a_block_that_waits_on_a_delete_is_not_repaired(turn) # An edit of the file that comes after the delete can't match before it.
         │   ├── def test_a_repair_that_deletes_a_file_waits_too(turn) # The person sent no delete; the model that repaired their patch added one.
-        │   ├── def test_a_patch_that_landed_in_part_is_sent_once_and_not_called_unwritten(turn, breaks) # Its new file is on disk by then, so a second look at the patch would call it a replace.
+        │   ├── def test_a_patch_that_landed_in_part_is_sent_once_and_not_called_unwritten(turn, breaks) # Verifies that patches partially written to disk are handled correctly without duplicate execution or erroneous failure messages.
         │   ├── def test_a_file_saved_while_a_sent_patch_is_applied_keeps_the_saved_text(turn, agent_workspace) # The bridge refuses to write over it, and nothing sends the patch again.
         │   ├── def test_a_sent_patch_that_misses_is_repaired_and_applied(turn, sent) # As before, when nothing in it deletes or replaces a file.
         │   ├── def test_a_delete_that_frees_a_name_for_a_move_waits_with_it(turn, routine) # Together they replace a file.
@@ -3118,10 +3128,10 @@ insetu/
         │   ├── def test_text_search_has_no_llm_module_imports() # I-20 dependency fix: gather does not declare llm in __depends__, so text_search.py must not import insetu.core.llm.* or read llm's model_cat...
         │   └── def test_text_search_does_not_act_as_secret_oracle(agent_workspace) # Item 4: A line counts only if it still matches after secret scrubbing so searching for a secret confirms nothing.
         ├── test_thread_sites.py    # Tests verifying THREAD_ORIGIN_MANDATE covers akasa thread sites and workspace extension pre-import checks.
-        │   ├── def test_akasa_unreviewed_thread_is_flagged(tmp_path)
-        │   ├── def test_akasa_unreviewed_timer_and_subclass_are_flagged(tmp_path)
-        │   ├── def test_akasa_reviewed_sites_exist_and_require_explicit_context(tmp_path)
-        │   ├── def test_real_insetu_and_akasa_trees_pass_with_akasa_covered()
+        │   ├── def test_akasa_unreviewed_thread_is_flagged(tmp_path) # Verifies that unauthorized thread creation in akasa site files triggers a THREAD_ORIGIN_MANDATE violation.
+        │   ├── def test_akasa_unreviewed_timer_and_subclass_are_flagged(tmp_path) # Ensures THREAD_ORIGIN_MANDATE flags unreviewed Timer usage and Thread subclassing within akasa site files.
+        │   ├── def test_akasa_reviewed_sites_exist_and_require_explicit_context(tmp_path) # Confirms reviewed akasa thread sites exist and requires them to use explicit contextvars.run calls.
+        │   ├── def test_real_insetu_and_akasa_trees_pass_with_akasa_covered() # Validates that both the insetu and akasa repositories satisfy all THREAD_ORIGIN_MANDATE requirements.
         │   ├── def test_workspace_extension_raw_thread_rejected_before_import(tmp_path)
         │   ├── def test_workspace_extension_raw_timer_in_helper_rejected_before_import(tmp_path)
         │   ├── def test_workspace_extension_thread_subclass_rejected_before_import(tmp_path)
