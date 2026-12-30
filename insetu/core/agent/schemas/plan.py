@@ -10,7 +10,12 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from insetu.core.agent.step_state import EPISTEMIC_MODES, first_open_plan_task
+from insetu.core.agent.plans.step_kinds import (
+    format_invalid_step_kind_error,
+    resolve_step_kind,
+    resolve_step_mode,
+    step_kinds_prompt_text,
+)
 from insetu.core.utils_core import InSetuURI, parse_frontmatter, update_frontmatter
 
 PLAN_TIERS = ("epic", "sprint")
@@ -59,6 +64,19 @@ def normalize_plan_uris(uris: Any, *, strict: bool = True) -> List[str]:
     return out
 
 
+def first_open_plan_task(active_plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Returns the active open task (by active_task_id if incomplete, else the first incomplete task), or None."""
+    if not isinstance(active_plan, dict) or not active_plan.get("tasks"):
+        return None
+    tasks = [t for t in active_plan["tasks"] if isinstance(t, dict)]
+    act_id = active_plan.get("active_task_id")
+    if act_id:
+        match = next((t for t in tasks if t.get("id") == act_id and not t.get("completed")), None)
+        if match is not None:
+            return match
+    return next((t for t in tasks if not t.get("completed")), None)
+
+
 @dataclass
 class PlanTask:
     """Atomic executable task with mandatory targets, read-only files, and test verification contract."""
@@ -69,10 +87,12 @@ class PlanTask:
     targets: List[str] = field(default_factory=list)
     reads: List[str] = field(default_factory=list)
     test_contract: Optional[str] = None
-    kind: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = "edit"
+    kind: str = "edit"
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["mode"] = resolve_step_mode(self.kind)
+        return data
 
 
 @dataclass
@@ -176,8 +196,8 @@ def parse_plan_markdown(raw_text: str) -> Tuple[bool, Optional[PlanDocument], st
             desc = task_m.group("desc").strip()
             meta_tag = task_m.group("meta") or ""
             targets, reads, test_contract, tx_id, parsed_kind = _parse_task_metadata(meta_tag)
-            if parsed_kind is not None and parsed_kind not in EPISTEMIC_MODES:
-                return False, None, f"Task '{t_id}' declared invalid kind {parsed_kind!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
+            if parsed_kind is not None and resolve_step_kind(parsed_kind) is None:
+                return False, None, format_invalid_step_kind_error(t_id, parsed_kind)
 
             tx_match = re.search(r'\(tx_([a-f0-9]+)\)', desc)
             if tx_match and not tx_id:
@@ -197,7 +217,7 @@ def parse_plan_markdown(raw_text: str) -> Tuple[bool, Optional[PlanDocument], st
                 targets=canon_targets,
                 reads=canon_reads,
                 test_contract=test_contract,
-                kind=(parsed_kind if parsed_kind in EPISTEMIC_MODES else "edit"),  # type: ignore[arg-type]
+                kind=(parsed_kind if parsed_kind is not None else "edit"),
             )
             if current_sprint is not None and tier_val == "epic":
                 current_sprint.tasks.append(task)
@@ -262,8 +282,9 @@ def serialize_plan_markdown(plan: PlanDocument) -> str:
     return update_frontmatter("\n".join(body_lines) + "\n", fm_meta)
 
 
-def get_plan_schema_directive() -> str:
+def get_plan_schema_directive(step_kinds_text: Optional[str] = None) -> str:
     """Returns the prompt instruction directive for hierarchical plan generation."""
+    kinds_block = (step_kinds_text or step_kinds_prompt_text()).strip()
     return (
         "Respond with a valid inSetu Architectural Plan using markdown and YAML frontmatter:\n"
         "```markdown\n"
@@ -275,7 +296,7 @@ def get_plan_schema_directive() -> str:
         "## Sprint 1: Focus Area Title\n"
         "- [ ] [S1.T1] Task description <!-- kind: edit, targets: vfs://repo/file.py, reads: vfs://repo/ref.py, test_contract: vfs://repo/tests/test_file.py::test_case -->\n"
         "```\n"
-        "Valid task kinds are strictly: `explore`, `plan`, `edit`, `verify`, `audit`, `explain`. "
+        f"{kinds_block}\n"
         "Declare `targets:` (editable vfs:// files), `reads:` (read-only reference vfs:// files), and `test_contract:` (unit test to verify the change)."
     )
 
@@ -346,9 +367,9 @@ def normalize_active_plan_dict(
             norm_tasks.append(dict(completed_by_id[t_id]))
             continue
         raw_kind = str(rt["kind"] if "kind" in rt and rt["kind"] is not None else "edit").strip().lower()
-        if raw_kind not in EPISTEMIC_MODES:
-            raise ValueError(f"Task '{t_id}' declared invalid kind {raw_kind!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}.")
-        kind_val: Literal["explore", "plan", "edit", "verify", "audit", "explain"] = raw_kind  # type: ignore[assignment]
+        if resolve_step_kind(raw_kind) is None:
+            raise ValueError(format_invalid_step_kind_error(t_id, raw_kind))
+        kind_val = raw_kind
         raw_targets = normalize_plan_uris(rt.get("targets") or rt.get("target_files") or rt.get("files") or [])
         targets = clamp_fn(raw_targets) if callable(clamp_fn) and raw_targets else raw_targets
         raw_reads = normalize_plan_uris(rt.get("reads") or [])
@@ -401,28 +422,35 @@ def format_active_plan_meta_projection(active_plan: Optional[Dict[str, Any]]) ->
     if not isinstance(active_plan, dict) or not active_plan.get("tasks"):
         return ""
     tasks = active_plan["tasks"]
-    if len(tasks) <= 1 and tasks[0].get("kind", "edit") == "edit" and not tasks[0].get("reads"):
+    if len(tasks) <= 1 and resolve_step_mode(tasks[0].get("kind")) == "edit" and not tasks[0].get("reads"):
         return ""
     active_task = first_open_plan_task(active_plan)
     if not active_task:
         return ""
 
+    raw_active_kind = active_task.get("kind")
+    active_kind = "edit" if raw_active_kind is None else str(raw_active_kind).strip().lower()
+    active_info = resolve_step_kind(active_kind)
+    active_mode = resolve_step_mode(raw_active_kind)
+    kind_label = f"kind: {active_kind}" if active_kind else "kind: unknown"
     total = len(tasks)
     active_idx = next((i + 1 for i, t in enumerate(tasks) if t.get("id") == active_task.get("id")), 1)
     lines = [
         "============================================================",
         f"ACTIVE MULTI-STEP EXECUTION PLAN ({active_plan.get('title') or 'Plan'} — Step {active_idx} of {total})",
         "============================================================",
-        f"🎯 CURRENT ACTIVE STEP [{active_task['id']}] (kind: {active_task.get('kind', 'edit')} — EXECUTE ONLY THIS STEP IN THIS TURN):",
+        f"🎯 CURRENT ACTIVE STEP [{active_task['id']}] ({kind_label} — EXECUTE ONLY THIS STEP IN THIS TURN):",
         f"   Description: {active_task.get('description')}",
     ]
+    if active_info is not None and active_info.is_talk:
+        lines.append(f"   Step Kind: {active_kind} ({active_info.kind} / {active_info.side}) — respond in {active_mode} mode.")
     if active_task.get("targets"):
         lines.append(f"   Target Files (Full Lens): {', '.join(active_task['targets'])}")
     if active_task.get("reads"):
         lines.append(f"   Read-Only Files (Full Lens — Do NOT Patch): {', '.join(active_task['reads'])}")
     if active_task.get("test_contract"):
         lines.append(f"   Verification Contract: {active_task['test_contract']}")
-    if active_task.get("kind") == "explore":
+    if active_mode == "explore":
         lines.append(
             "   Exploratory Output Note: After inspecting the codebase, include any newly discovered implementation steps "
             "or refined target files in your response so the plan can be updated for the next turn."
@@ -547,15 +575,13 @@ def reduce_plan_actions(
             explicit_active_id = tid
         elif op in ("add", "update") and tid:
             if act.get("invalid_kind") is not None:
-                raise ValueError(
-                    f"Task '{tid}' declared invalid kind {act['invalid_kind']!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
-                )
+                raise ValueError(format_invalid_step_kind_error(tid, act["invalid_kind"]))
+            clean_k: Optional[str] = None
             if "kind" in act and act["kind"] is not None:
                 raw_k = str(act["kind"]).strip().lower()
-                if raw_k not in EPISTEMIC_MODES:
-                    raise ValueError(
-                        f"Task '{tid}' declared invalid kind {act['kind']!r}. Valid kinds: {', '.join(EPISTEMIC_MODES)}."
-                    )
+                if resolve_step_kind(raw_k) is None:
+                    raise ValueError(format_invalid_step_kind_error(tid, act["kind"]))
+                clean_k = raw_k
             existing_t = next((t for t in tasks if t.get("id") == tid), None)
             if existing_t is not None:
                 if act.get("description"):
@@ -571,8 +597,9 @@ def reduce_plan_actions(
                     existing_t["reads"] = [r for r in normalize_plan_uris(act["reads"]) if r not in cur_t]
                 if act.get("test_contract") is not None:
                     existing_t["test_contract"] = act["test_contract"]
-                if act.get("kind") in EPISTEMIC_MODES:
-                    existing_t["kind"] = act["kind"]
+                if clean_k is not None:
+                    existing_t["kind"] = clean_k
+                    existing_t["mode"] = resolve_step_mode(clean_k)
             else:
                 new_t_list = normalize_plan_uris(act.get("targets"))
                 new_t_set = set(new_t_list)
@@ -584,7 +611,7 @@ def reduce_plan_actions(
                     targets=new_t_list,
                     reads=new_r_list,
                     test_contract=act.get("test_contract"),
-                    kind=act.get("kind") if act.get("kind") in EPISTEMIC_MODES else "edit",
+                    kind=clean_k if clean_k is not None else "edit",
                 ).to_dict()
                 cur_act_id = explicit_active_id or state.get("active_task_id")
                 act_idx = next((i for i, t in enumerate(tasks) if t.get("id") == cur_act_id), -1)

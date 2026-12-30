@@ -2,9 +2,14 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from insetu.core.agent.plans.step_kinds import (
+    EPISTEMIC_MODES,
+    resolve_step_mode,
+    step_kinds_prompt_text,
+)
+from insetu.core.agent.schemas.plan import first_open_plan_task
 from insetu.core.llm.llm_catalog import COGNITIVE_TIERS, validate_tier_name
 
-EPISTEMIC_MODES: Tuple[str, ...] = ("explore", "plan", "edit", "verify", "audit", "explain")
 SCOPE_MODES: Tuple[str, ...] = ("step", "plan", "turn", "dirty", "backlog")
 
 TIER_RANK: Dict[str, int] = {tier_name: idx for idx, tier_name in enumerate(COGNITIVE_TIERS)}
@@ -117,19 +122,6 @@ def resolve_and_check_node_tier(
     return resolved
 
 
-def first_open_plan_task(active_plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Returns the active open task (by active_task_id if incomplete, else the first incomplete task), or None."""
-    if not isinstance(active_plan, dict) or not active_plan.get("tasks"):
-        return None
-    tasks = [t for t in active_plan["tasks"] if isinstance(t, dict)]
-    act_id = active_plan.get("active_task_id")
-    if act_id:
-        match = next((t for t in tasks if t.get("id") == act_id and not t.get("completed")), None)
-        if match is not None:
-            return match
-    return next((t for t in tasks if not t.get("completed")), None)
-
-
 def clamp_mode_for_routine(epistemic_mode: str, routine: Optional[Dict[str, Any]]) -> str:
     """Falls back to the routine's default_epistemic_mode when `epistemic_mode` is outside its declared mode_sections/default."""
     req = required_modes_for_routine(routine)
@@ -161,8 +153,8 @@ def resolve_auto_sub_routine(node: Dict[str, Any], envelope: Any, resolved_key: 
                 return chosen
         open_task = first_open_plan_task(getattr(envelope, "active_plan", None))
         if open_task is not None:
-            t_kind = str(open_task.get("kind") or "edit").strip().lower()
-            chosen = _routine_for_epistemic_mode(t_kind, routine_map)
+            t_mode = resolve_step_mode(open_task.get("kind"))
+            chosen = _routine_for_epistemic_mode(t_mode, routine_map)
             if chosen:
                 return chosen
     return (
@@ -217,8 +209,7 @@ def resolve_step_state(
         tasks = [t for t in active_plan["tasks"] if isinstance(t, dict)]
         act_task = first_open_plan_task(active_plan)
         if act_task is not None:
-            t_kind = str(act_task.get("kind") or "edit").strip().lower()
-            return _settle(t_kind if t_kind in EPISTEMIC_MODES else "edit", "step")
+            return _settle(resolve_step_mode(act_task.get("kind")), "step")
         if tasks and all(bool(t.get("completed")) for t in tasks) and clean_r in ("", "workspace_turn"):
             return _settle("explain", "plan")
 
@@ -291,15 +282,29 @@ def required_modes_for_routine(routine: Optional[Dict[str, Any]]) -> Tuple[str, 
     return ()
 
 
-def format_invalid_kind_feedback(invalid_items: List[Dict[str, Any]]) -> str:
-    """Formats a same-hop refusal note listing invalid TASK_MANAGE kinds and the six valid kinds."""
+def format_invalid_kind_summary(invalid_items: List[Dict[str, Any]]) -> str:
+    """Formats a single-line person-facing refusal naming the step(s), invalid word(s), and that nothing was staged."""
+    parts = [
+        f"Task [{item.get('task_id') or '?'}] declared invalid kind {item.get('invalid_kind', '')!r}"
+        for item in invalid_items
+    ]
+    joined = "; ".join(parts) or "Invalid step kind"
+    return f"INVALID TASK KIND: {joined}; nothing from that reply was staged or applied."
+
+
+def format_invalid_kind_feedback(
+    invalid_items: List[Dict[str, Any]],
+    *,
+    step_kinds_text: Optional[str] = None,
+) -> str:
+    """Formats a model-facing same-hop refusal note listing invalid TASK_MANAGE kinds and the 18 valid step words."""
     lines = ["=== INVALID TASK KIND FEEDBACK ==="]
     for item in invalid_items:
         tid = item.get("task_id") or "?"
         bad = item.get("invalid_kind", "")
         lines.append(f"- Task [{tid}] declared invalid kind {bad!r}; nothing from that reply was staged or applied.")
-    lines.append(f"Valid kinds are strictly: {', '.join(EPISTEMIC_MODES)}.")
-    lines.append("Please re-emit your corrected reply using one of the six valid kinds.")
+    lines.append((step_kinds_text or step_kinds_prompt_text()).strip())
+    lines.append("Please re-emit your corrected reply using one of the 18 valid step kinds.")
     return "\n".join(lines)
 
 

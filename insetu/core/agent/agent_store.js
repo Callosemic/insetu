@@ -12,7 +12,7 @@ export const CORE_MODE_ROUTINES = {
     undo: 'workspace_turn'
 };
 export const ONE_SHOT_ROUTINES = new Set(['test', 'wrap', 'close_session', 'upkeep', 'debt_ratchet', 'yomama', 'undo']);
-export const READ_ONLY_STEP_KINDS = new Set(['explore', 'plan', 'audit', 'explain']);
+export const READ_ONLY_MODES = new Set(['explore', 'plan', 'audit', 'explain']);
 
 export function getFirstOpenPlanTask(plan) {
     const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
@@ -25,9 +25,14 @@ export function getFirstOpenPlanTask(plan) {
     return tasks.find(t => t && !t.completed) || null;
 }
 
-export function resolveDraftStepMode(kind) {
-    const k = String(kind || 'edit').trim().toLowerCase();
-    return READ_ONLY_STEP_KINDS.has(k)
+export function resolveStepMode(task) {
+    const m = String(task?.mode || '').trim().toLowerCase();
+    return m || 'edit';
+}
+
+export function resolveDraftStepMode(mode) {
+    const m = String(mode || 'edit').trim().toLowerCase();
+    return READ_ONLY_MODES.has(m)
         ? { agentMode: 'ask', agentRoutineId: 'ask' }
         : { agentMode: 'code', agentRoutineId: 'code' };
 }

@@ -1611,8 +1611,8 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         raw_tasks = [
             {"id": "T1", "kind": "edit", "description": "2.1 & 2.2 in step1_mod.py", "targets": ["vfs://alpha/step1_mod.py"], "test_contract": "vfs://alpha/tests/test_s1.py"},
             {"id": "T2", "kind": "edit", "description": "2.3 & 2.4 in step2_mod.py", "targets": ["vfs://alpha/step2_mod.py"], "test_contract": "vfs://alpha/tests/test_s2.py"},
-            {"id": "T3", "kind": "verify", "description": "Run full verification pass", "targets": ["vfs://alpha/step1_mod.py", "vfs://alpha/step2_mod.py"]},
-            {"id": "T4", "kind": "verify", "description": "Final audit check", "targets": ["vfs://alpha/step1_mod.py"]},
+            {"id": "T3", "kind": "check", "description": "Run full verification pass", "targets": ["vfs://alpha/step1_mod.py", "vfs://alpha/step2_mod.py"]},
+            {"id": "T4", "kind": "check", "description": "Final audit check", "targets": ["vfs://alpha/step1_mod.py"]},
         ]
         plan_dict = _norm_plan_dict(raw_tasks, title="Hardening 2.1-2.4", is_ephemeral=True)
         self.assertIsNotNone(plan_dict)
@@ -1684,7 +1684,7 @@ class TestAgentOrchestratorAndMcp(unittest.TestCase):
         c_close_exe = ">" * 7 + " EXECUTE"
         mixed_reply = (
             f"{c_open} FILE: vfs://alpha/step1_mod.py\n{c_open} SEARCH\nSTEP_1 = True\n{c_sep}\nSTEP_1 = False\n{c_close_rep}\n\n"
-            f"{c_open} FILE: {plan_uri}\n{c_open} TASK_MANAGE\nCOMPLETE: T3\nADD: T5 | kind: verify | targets: vfs://alpha/step1_mod.py | Extra check\n{c_close_exe}\n\n"
+            f"{c_open} FILE: {plan_uri}\n{c_open} TASK_MANAGE\nCOMPLETE: T3\nADD: T5 | kind: check | targets: vfs://alpha/step1_mod.py | Extra check\n{c_close_exe}\n\n"
             f"{c_open} FILE: {plan_uri}\n{c_open} SEARCH\n- [ ] [T4] Final audit check\n{c_sep}\n- [x] [T4] Final audit check\n{c_close_rep}"
         )
         tm_actions, remaining_patches = _extract_tm(mixed_reply)

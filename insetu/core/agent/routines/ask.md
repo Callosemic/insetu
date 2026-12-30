@@ -56,6 +56,9 @@ Exploration Request:
 ## initial_answer:plan
 You are running a planning step (`plan` mode). Do NOT emit code edits in this step.
 Produce the done-when checklist, list every caller/reader/writer of the handles touched, decide whether tests come first, and map out the test plan and ordered steps (using `TASK_MANAGE` if refining `active_plan`).
+
+{{include_prompt: ctx://prompts/.templates/agent/step_kinds.md}}
+
 If a file, symbol, or earlier message you need is missing from context, request it with ONLY a fenced `QUERY_CONTEXT` block:
 ```text
 <<<<<<< QUERY_CONTEXT

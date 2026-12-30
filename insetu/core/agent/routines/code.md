@@ -100,15 +100,18 @@ Using `User Request`, `Scouted Candidate Files`, and `Attached Plan / Documentat
 1. **Strict 1-to-1 Item Mapping (Honor Scope Limits):** Map each requested item 1-to-1 in order (e.g. if the user asks for `2.1 through 2.4`, `T1` = item `2.1`, `T2` = item `2.2`, `T3` = item `2.3`, `T4` = item `2.4`).
    - If a requested item links to a multi-sprint plan but specifies a scope limit (such as *"Sprint 1 first (`akasa` stamping `X-Akasa-Build-ID`...)"*), scope that task strictly to the specified sprint (`akasa/__init__.py`)—NEVER expand unrequested later sprints in a way that crowds out or replaces the next requested item (`2.4`)!
 2. **Self-Consistent `"targets"`, `"reads"`, and `"kind"`:**
-   - `"kind"` MUST be one of the six valid modes: `explore`, `plan`, `edit`, `verify`, `audit`, `explain`.
+   - `"kind"` MUST be one of the 18 valid step kinds below.
    - `"targets"` lists ONLY the canonical `vfs://<repo>/<path>` files that step edits.
    - `"reads"` lists read-only reference files the step inspects without editing (separate from `"targets"`).
    - Set `"test_contract"` ONLY to a unit test file that directly tests that step's target module (otherwise `""`).
+
+{{include_prompt: ctx://prompts/.templates/agent/step_kinds.md}}
+
 3. **Decide `"status"` (`"need_context"` vs. `"ready"`):**
    - If ANY requested item references another `.md` plan/spec/contract (e.g. `docs/plans/...md`) that is NOT yet in `Attached Plan / Documentation Context`, OR if a task is still missing its target implementation file in `Scouted Candidate Files`: set `"status": "need_context"`, put the unread `.md` or file URI in `"inspect_files"`, and explain what is missing in `"missing_context_notes"` so the next `(scout -> plan)` iteration grabs it!
    - Only when EVERY requested item is in `"tasks"` with complete `"targets"` and all referenced `.md` plans have been read: set `"status": "ready"`, `"inspect_files": []`, and `"missing_context_notes": ""`.
 Respond ONLY with valid JSON:
-{"tasks": [{"id": "T1", "kind": "explore" | "plan" | "edit" | "verify" | "audit" | "explain", "description": "Step summary", "targets": ["vfs://<repo>/<path>"], "reads": ["vfs://<repo>/<ref>"], "test_contract": ""}], "inspect_files": [], "missing_context_notes": "", "status": "need_context" | "ready", "reason": "Brief explanation"}
+{"tasks": [{"id": "T1", "kind": "<step_kind>", "description": "Step summary", "targets": ["vfs://<repo>/<path>"], "reads": ["vfs://<repo>/<ref>"], "test_contract": ""}], "inspect_files": [], "missing_context_notes": "", "status": "need_context" | "ready", "reason": "Brief explanation"}
 
 User Request:
 {{ inputs.user_message }}
@@ -130,9 +133,10 @@ Implement the active edit step using surgical Yomama `<<<<<<< FILE:` blocks (`<<
 - **Concise Implementation Summary First:** Start your response with a brief 2–4 sentence summary explaining what you are changing in this step (and any plan refinements), then provide the Yomama patch blocks at the end.
 - **Read-Only Files (`reads`) Rule:** Files listed under `Read-Only Files` or `READ-ONLY REFERENCE FILES` are read-only for this step. Any patch touching a read-only file in the same reply is refused. If you need to edit a read-only file, ask to move it into `targets` via `<<<<<<< TASK_MANAGE` (`UPDATE: <id> | targets: ...`) and emit the patch after the person approves the promotion.
 - **Continuous Plan Evaluation & Active-Step Execution:**
-  - Valid step kinds are strictly: `explore`, `plan`, `edit`, `verify`, `audit`, `explain`.
   - If an `ACTIVE MULTI-STEP EXECUTION PLAN` banner is present above, implement ONLY the current active step in this turn (do NOT emit `COMPLETE:` for a step whose code patch is still being proposed).
   - **Active-Step `QUERY_CONTEXT` Rule:** Only emit `<<<<<<< QUERY_CONTEXT` if a file or symbol required for the **currently active step** is missing from the attached Context payload—never pre-fetch deferred future steps (`T2+`).
+
+{{include_prompt: ctx://prompts/.templates/agent/step_kinds.md}}
 
 Edit Instruction:
 {{ inputs.user_message }}

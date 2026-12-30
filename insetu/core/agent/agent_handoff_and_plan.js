@@ -4,7 +4,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { AgentStore, formatStagedTaskActionLabel, getFirstOpenPlanTask, resolveDraftStepMode } from '/static/extensions/agent/agent_store.js';
+import { AgentStore, formatStagedTaskActionLabel, getFirstOpenPlanTask, resolveDraftStepMode, resolveStepMode } from '/static/extensions/agent/agent_store.js';
 
 export function estimateFileTokensFromState(filepath, tier, fileTokenMap) {
     if (!filepath) return 0;
@@ -264,7 +264,8 @@ export function queueNextPlanStep(comp, nextTask, { draft = true } = {}) {
     if (!nextTask) return;
     const targets = Array.isArray(nextTask.targets) ? nextTask.targets.filter(Boolean) : [];
     const reads = Array.isArray(nextTask.reads) ? nextTask.reads.filter(Boolean) : [];
-    const draftMode = resolveDraftStepMode(nextTask.kind);
+    const stepMode = resolveStepMode(nextTask);
+    const draftMode = resolveDraftStepMode(stepMode);
     AgentStore.setState(s => {
         const runPins = (s.workingSetRaw || []).filter(w => w && w.run_pin && w.filepath).map(w => w.filepath);
         const nextPinned = Array.from(new Set(targets));
@@ -274,7 +275,7 @@ export function queueNextPlanStep(comp, nextTask, { draft = true } = {}) {
             referenceFiles: nextRefs,
             ...(draft ? {
                 ...draftMode,
-                draftEpistemicMode: String(nextTask.kind || 'edit').trim().toLowerCase(),
+                draftEpistemicMode: stepMode,
                 promptInput: `Execute [${nextTask.id}]: ${nextTask.description}`
             } : {})
         };
@@ -712,7 +713,7 @@ export class InSetuAgentPlanStepper extends InSetuElement {
         const filePath = plan?.plan_filepath || this.activePlanPath || '';
         const pendingCommitTx = plan?.pending_commit_tx || '';
         const stagedActs = Array.isArray(this.stagedTaskActions) ? this.stagedTaskActions : [];
-        const canCompleteNow = Boolean(pendingCommitTx || (activeTask?.kind && activeTask.kind !== 'edit'));
+        const canCompleteNow = Boolean(pendingCommitTx || (activeTask && resolveStepMode(activeTask) !== 'edit'));
 
         return html`
             <sutram-surface variant="inset" intent="highlight" padding="xs" gap="xs">

@@ -49,7 +49,6 @@ from insetu.core.agent.schemas.plan import (
     PlanDocument,
     PlanTask,
     format_active_plan_meta_projection,
-    get_plan_schema_directive,
     normalize_active_plan_dict,
     parse_plan_markdown,
     reduce_plan_actions,
@@ -112,118 +111,12 @@ def _seed_api_llm_profile():
 
 # --- 1. Kinds, Scope Modes, Pills, and Refused-Kind Feedback (Item 1) ---
 
-@pytest.mark.parametrize("kind", EPISTEMIC_MODES)
-def test_all_six_plan_task_kinds_accepted(kind):
-    """Each of the six epistemic kinds is preserved by normalize_active_plan_dict and TASK_MANAGE ADD/UPDATE."""
-    plan = normalize_active_plan_dict([{"id": "T1", "kind": kind, "description": f"Run {kind} step"}])
-    assert plan is not None
-    assert plan["tasks"][0]["kind"] == kind
-
-    c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
-    tm_text = (
-        f"{c_open} TASK_MANAGE\n"
-        f"ADD: T2 | kind: {kind} | Add {kind}\n"
-        f"UPDATE: T1 | kind: {kind} | Update {kind}\n"
-        f"{c_exe}"
-    )
-    acts, _ = extract_task_manage_directives(tm_text)
-    assert len(acts) == 2
-    assert acts[0].get("kind") == kind
-    assert acts[1].get("kind") == kind
-
-
-@pytest.mark.parametrize("bad_kind", ["test", "", "editt"])
-def test_invalid_kind_refused_with_same_hop_note_api(workspace, bad_kind):
-    """An invalid TASK_MANAGE kind is refused with a same-hop note back to the model over API (never coerced to edit)."""
-    (workspace["repo"] / "mod_a.py").write_text("A = 1\n", encoding="utf-8")
-    force_topology_scan("default")
-    _seed_api_llm_profile()
-
-    c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
-    bad_reply = (
-        f"Planning next step.\n"
-        f"{c_open} TASK_MANAGE\n"
-        f"ADD: T2 | kind: {bad_kind} | Run tests\n"
-        f"{c_exe}"
-    )
-    good_reply = (
-        f"Corrected kind.\n"
-        f"{c_open} TASK_MANAGE\n"
-        f"ADD: T2 | kind: verify | Run tests\n"
-        f"{c_exe}"
-    )
-    seen_prompts = []
-
-    def fake_infer(provider, api_key, model, messages, system_prompt, base_url="", **kwargs):
-        seen_prompts.append(messages[-1]["content"])
-        return (bad_reply if len(seen_prompts) == 1 else good_reply), None
-
-    agent_ctx = agent_bp.get_context("default")
-    with patch("insetu.core.llm.engine_llm._run_single_inference", side_effect=fake_infer):
-        res = execute_declarative_routine(
-            agent_ctx,
-            routine_id="code",
-            mode="code",
-            user_prompt="Add a verification step",
-            attached_files=["vfs://alpha/mod_a.py"],
-        )
-
-    assert len(seen_prompts) == 2, f"Expected same-hop retry on invalid kind {bad_kind!r}, got {len(seen_prompts)} call(s)"
-    assert "explore" in seen_prompts[1] and "verify" in seen_prompts[1]
-    staged = res["envelope"].staged_task_actions
-    assert any(a.get("task_id") == "T2" and a.get("kind") == "verify" for a in staged)
-    assert not any(a.get("task_id") == "T2" and a.get("kind") == "edit" for a in staged)
-
-
-@pytest.mark.parametrize("bad_kind", ["test", "", "editt"])
-def test_invalid_kind_refused_in_web_chat_re_pauses_and_stages_nothing(workspace, bad_kind):
-    """Over web chat, a reply with an invalid kind re-pauses the same node with a refusal note and stages nothing (patches included)."""
-    (workspace["repo"] / "mod_a.py").write_text("A = 1\n", encoding="utf-8")
-    force_topology_scan("default")
-    agent_ctx = agent_bp.get_context("default")
-
-    paused = execute_declarative_routine(
-        agent_ctx,
-        routine_id="code",
-        mode="code",
-        user_prompt="Update mod_a.py",
-        attached_files=["vfs://alpha/mod_a.py"],
-        inputs={"transport": "manual"},
-    )
-    assert paused["status"] == "paused_for_user"
-
-    c_open, c_sep, c_rep, c_exe = "<" * 7, "=" * 7, ">" * 7 + " REPLACE", ">" * 7 + " EXECUTE"
-    bad_wc_reply = (
-        f"Here is the plan update and patch.\n"
-        f"{c_open} TASK_MANAGE\n"
-        f"ADD: T2 | kind: {bad_kind} | Run tests\n"
-        f"{c_exe}\n\n"
-        f"{c_open} FILE: vfs://alpha/mod_a.py\n"
-        f"{c_open} SEARCH\nA = 1\n{c_sep}\nA = 2\n{c_rep}"
-    )
-    repaused = execute_declarative_routine(
-        agent_ctx,
-        routine_id="code",
-        mode="code",
-        user_prompt="Update mod_a.py",
-        envelope=RoutineEnvelope.from_checkpoint(paused["checkpoint"]),
-        inputs={"transport": "manual", "handoff_responses": {"generate_patch": bad_wc_reply}},
-    )
-
-    assert repaused["status"] == "paused_for_user"
-    assert repaused["pending_handoff"]["node_id"] == "generate_patch"
-    prompt_out = repaused["pending_handoff"]["compiled_prompt"] + "\n" + str(repaused["envelope"].recalled_messages_text or "")
-    assert "verify" in prompt_out and "audit" in prompt_out
-    assert not repaused.get("unapplied_patches"), "Patches from a reply with a refused kind must not be staged"
-    assert not any(a.get("kind") == "edit" for a in (repaused["envelope"].staged_task_actions or []))
-
-
 def test_task_manage_update_changes_kind_and_refuses_invalid():
-    """TASK_MANAGE UPDATE changes a step's kind to any of the six modes and refuses an unknown kind."""
+    """TASK_MANAGE UPDATE changes a step's kind to another accepted word and refuses an unknown kind."""
     plan = normalize_active_plan_dict([{"id": "T1", "kind": "edit", "description": "Initial"}])
     c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
 
-    for new_kind in ("verify", "plan", "audit", "explain"):
+    for new_kind in ("check", "plan", "challenge", "explain"):
         acts, _ = extract_task_manage_directives(f"{c_open} TASK_MANAGE\nUPDATE: T1 | kind: {new_kind} | Now {new_kind}\n{c_exe}")
         plan, _, _, _ = apply_task_manage_to_plan(plan, acts)
         assert plan["tasks"][0]["kind"] == new_kind
@@ -242,14 +135,14 @@ def test_task_manage_update_changes_kind_and_refuses_invalid():
         ("pill_explain", {"inputs": {"pill": "explain"}}, "explain", "plan"),
         ("pill_whats_next", {"inputs": {"pill": "whats_next"}}, "explain", "backlog"),
         (
-            "active_step_verify_auto",
-            {"mode": "auto", "routine_id": "workspace_turn", "active_plan": {"active_task_id": "T2", "tasks": [{"id": "T1", "kind": "edit", "completed": True}, {"id": "T2", "kind": "verify", "completed": False}]}},
-            "verify",
+            "active_step_check_auto",
+            {"mode": "auto", "routine_id": "workspace_turn", "active_plan": {"active_task_id": "T2", "tasks": [{"id": "T1", "kind": "edit", "completed": True}, {"id": "T2", "kind": "check", "completed": False}]}},
+            "audit",
             "step",
         ),
         (
-            "drafted_verify_step",
-            {"mode": "code", "routine_id": "code", "inputs": {"epistemic_mode": "verify"}, "active_plan": {"active_task_id": "T2", "tasks": [{"id": "T2", "kind": "verify", "completed": False}]}},
+            "requested_verify_mode",
+            {"mode": "code", "routine_id": "code", "inputs": {"epistemic_mode": "verify"}, "active_plan": {"active_task_id": "T2", "tasks": [{"id": "T2", "kind": "check", "completed": False}]}},
             "verify",
             "step",
         ),
@@ -291,7 +184,7 @@ def test_description_and_test_contract_files_land_in_reads_not_targets(workspace
             },
             {
                 "id": "T2",
-                "kind": "verify",
+                "kind": "check",
                 "description": "Run tests",
                 "targets": [],
             },
@@ -325,7 +218,7 @@ def test_step_reads_mount_full_and_marked_read_only(workspace):
             "active_task_id": "T1",
             "tasks": [
                 {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/src/mod_a.py"], "reads": ["vfs://alpha/other/ref_mod.py"], "completed": False},
-                {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": [], "completed": False},
+                {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": [], "completed": False},
             ],
         },
     )
@@ -366,7 +259,7 @@ def test_patch_to_step_read_refused_including_cross_file_op(workspace, patch_kin
                     "reads": ["vfs://alpha/other/ref_mod.py"],
                     "completed": False,
                 },
-                {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": [], "completed": False},
+                {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": [], "completed": False},
             ],
         },
     )
@@ -528,7 +421,7 @@ def test_query_context_file_recorded_in_step_reads_and_survives_turn(workspace):
             "active_task_id": "T1",
             "tasks": [
                 {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/mod_a.py"], "reads": [], "completed": False},
-                {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": [], "completed": False},
+                {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": [], "completed": False},
             ],
         },
     )
@@ -1125,7 +1018,7 @@ def test_plan_source_uri_skips_constitution_doc(workspace):
         pinned_repos=["alpha"],
         scouted_tasks=[
             {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/mod_a.py"], "reads": []},
-            {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": []},
+            {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": []},
         ],
     )
     env.refresh_constitution(["vfs://alpha/docs/01_engineering_standards.md"], "alpha")
@@ -1151,7 +1044,7 @@ def test_global_code_slices_excludes_step_reads(workspace):
         scouted_global_files=["vfs://alpha/helper.py"],
         scouted_tasks=[
             {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/mod_a.py"], "reads": ["vfs://alpha/helper.py"]},
-            {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": []},
+            {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": []},
         ],
     )
     captured_slice_uris = []
@@ -1179,7 +1072,7 @@ def test_out_of_target_warning_fires_when_active_step_has_empty_targets():
         "title": "Plan",
         "active_task_id": "T2",
         "tasks": [
-            {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": ["vfs://alpha/helper.py"], "completed": False},
+            {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": ["vfs://alpha/helper.py"], "completed": False},
         ],
     }
     c_open, c_sep, c_rep = "<" * 7, "=" * 7, ">" * 7 + " REPLACE"
@@ -1239,7 +1132,7 @@ def test_promoted_target_stored_canonically_and_removed_from_reads():
             "plan_during_audit_step",
             "plan",
             "plan",
-            {"active_task_id": "T1", "tasks": [{"id": "T1", "kind": "audit", "completed": False}]},
+            {"active_task_id": "T1", "tasks": [{"id": "T1", "kind": "challenge", "completed": False}]},
             "plan",
             "turn",
         ),
@@ -1405,10 +1298,10 @@ def test_unset_active_task_id_falls_back_to_first_open_task_and_qc_refreshes_ban
         "active_task_id": None,
         "tasks": [
             {"id": "T1", "kind": "edit", "description": "Done step", "targets": ["vfs://alpha/mod_a.py"], "reads": [], "completed": True},
-            {"id": "T2", "kind": "verify", "description": "Open verify step", "targets": [], "reads": [], "completed": False},
+            {"id": "T2", "kind": "check", "description": "Open check step", "targets": [], "reads": [], "completed": False},
         ],
     }
-    assert resolve_step_state(mode="auto", routine_id="workspace_turn", active_plan=plan) == ("verify", "step")
+    assert resolve_step_state(mode="auto", routine_id="workspace_turn", active_plan=plan) == ("audit", "step")
 
     agent_ctx = agent_bp.get_context("default")
     env = RoutineEnvelope(
@@ -1424,36 +1317,6 @@ def test_unset_active_task_id_falls_back_to_first_open_task_and_qc_refreshes_ban
 
 
 # --- Round 3 / Cluster B Red Tests: Kinds, Unified Refusal & Plan Markdown Round-Trip ---
-
-def test_plan_tasks_invalid_kind_refused_without_crashing_and_stages_nothing(workspace):
-    """I-9: An invalid kind in plan_tasks JSON never crashes fetch_context; the node ends refused with a visible message and nothing staged."""
-    (workspace["repo"] / "mod_a.py").write_text("A = 1\n", encoding="utf-8")
-    force_topology_scan("default")
-    _seed_api_llm_profile()
-
-    def _fake_infer(provider, api_key, model, messages, system_prompt, base_url="", **kwargs):
-        prompt = messages[-1]["content"]
-        if "Fast File Scout" in prompt:
-            return json.dumps({"inspect_files": [], "requested_files": ["vfs://alpha/mod_a.py"], "reason": "ok"}), None
-        if "Fast Plan Synthesizer" in prompt:
-            return json.dumps({
-                "tasks": [{"id": "T1", "kind": "bogus_kind", "description": "Update mod_a", "targets": ["vfs://alpha/mod_a.py"]}],
-                "inspect_files": [],
-                "missing_context_notes": "",
-                "status": "ready",
-                "reason": "ok",
-            }), None
-        return "Should not patch after refused plan.", None
-
-    agent_ctx = agent_bp.get_context("default")
-    with patch("insetu.core.llm.engine_llm._run_single_inference", side_effect=_fake_infer):
-        res = execute_declarative_routine(agent_ctx, routine_id="code", mode="code", user_prompt="Update mod_a.py")
-
-    assert res["unapplied_patches"] == ""
-    assert res["envelope"].staged_task_actions == []
-    assert "bogus_kind" in res["response"]
-    assert "verify" in res["response"] and "audit" in res["response"]
-
 
 @pytest.mark.parametrize("transport", ["api", "web_chat"])
 def test_second_consecutive_invalid_kind_refused_with_nothing_staged(workspace, transport):
@@ -1500,7 +1363,10 @@ def test_second_consecutive_invalid_kind_refused_with_nothing_staged(workspace, 
     assert res["unapplied_patches"] == "", f"{transport}: 2nd bad kind reply must not stage patches"
     assert res["envelope"].staged_task_actions == []
     assert (res["envelope"].get_node("generate_patch") or {}).get("status") == "refused"
-    assert "badkind" in res["response"]
+    assert "badkind" in res["response"] and "T2" in res["response"]
+    assert "staged" in res["response"].lower()
+    assert "acknowledge" not in res["response"]
+    assert len(res["response"].strip().splitlines()) == 1
 
 
 def test_web_chat_kind_retry_preserves_recalled_messages_and_clears_feedback(workspace):
@@ -1529,7 +1395,7 @@ def test_web_chat_kind_retry_preserves_recalled_messages_and_clears_feedback(wor
     )
     assert "INVALID TASK KIND FEEDBACK" in repaused["pending_handoff"]["compiled_prompt"]
 
-    good_reply = f"Fixed.\n{c_open} TASK_MANAGE\nADD: T2 | kind: verify | Good\n{c_exe}"
+    good_reply = f"Fixed.\n{c_open} TASK_MANAGE\nADD: T2 | kind: check | Good\n{c_exe}"
     done = execute_declarative_routine(
         agent_ctx, routine_id="code", mode="code", user_prompt="Update mod_a",
         envelope=RoutineEnvelope.from_checkpoint(repaused["checkpoint"]),
@@ -1558,7 +1424,7 @@ def test_api_kind_retry_preserves_query_context_expansion(workspace):
     c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
     qc_reply = f"{c_open} QUERY_CONTEXT\nvfs://alpha/extra.py\n{c_exe}"
     bad_kind_reply = f"{c_open} TASK_MANAGE\nADD: T2 | kind: bogus | Bad\n{c_exe}"
-    good_reply = f"Done.\n{c_open} TASK_MANAGE\nADD: T2 | kind: verify | Good\n{c_exe}"
+    good_reply = f"Done.\n{c_open} TASK_MANAGE\nADD: T2 | kind: check | Good\n{c_exe}"
 
     call_messages = []
 
@@ -1580,7 +1446,7 @@ def test_api_kind_retry_preserves_query_context_expansion(workspace):
     retry_joined = "\n".join(m.get("content", "") for m in call_messages[2])
     assert "EXTRA_SENTINEL = 777" in retry_joined, "API kind retry dropped QUERY_CONTEXT expansion from hop_msgs"
     assert "INVALID TASK KIND FEEDBACK" in retry_joined
-    assert any(a.get("task_id") == "T2" and a.get("kind") == "verify" for a in res["envelope"].staged_task_actions)
+    assert any(a.get("task_id") == "T2" and a.get("kind") == "check" for a in res["envelope"].staged_task_actions)
 
 
 @pytest.mark.parametrize(
@@ -1610,7 +1476,7 @@ def test_plan_markdown_round_trips_kind_and_reads_and_task_manage_checklist():
             PlanTask(
                 id="T1",
                 description="Audit mod_a",
-                kind="audit",
+                kind="check",
                 targets=["vfs://alpha/mod_a.py"],
                 reads=["vfs://alpha/helper.py"],
                 test_contract="vfs://alpha/tests/test_mod_a.py",
@@ -1620,37 +1486,20 @@ def test_plan_markdown_round_trips_kind_and_reads_and_task_manage_checklist():
     md = serialize_plan_markdown(doc)
     ok, parsed, err = parse_plan_markdown(md)
     assert ok and parsed is not None, err
-    assert parsed.tasks[0].kind == "audit"
+    assert parsed.tasks[0].kind == "check"
     assert parsed.tasks[0].reads == ["vfs://alpha/helper.py"]
     assert parsed.tasks[0].targets == ["vfs://alpha/mod_a.py"]
 
     c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
     chk_tm = (
         f"{c_open} TASK_MANAGE\n"
-        f"- [ ] [T2] Verify outputs <!-- kind: verify, targets: vfs://alpha/mod_a.py, reads: vfs://alpha/helper.py -->\n"
+        f"- [ ] [T2] Verify outputs <!-- kind: check, targets: vfs://alpha/mod_a.py, reads: vfs://alpha/helper.py -->\n"
         f"{c_exe}"
     )
     acts, _ = extract_task_manage_directives(chk_tm)
     assert len(acts) == 1
-    assert acts[0].get("kind") == "verify"
+    assert acts[0].get("kind") == "check"
     assert acts[0].get("reads") == ["vfs://alpha/helper.py"]
-
-
-def test_plan_prompts_and_schema_directive_document_six_kinds_and_reads(workspace):
-    """I-42: get_plan_schema_directive and code.md's plan_tasks prompt both document all six kinds and reads."""
-    directive = get_plan_schema_directive()
-    assert "reads" in directive.lower()
-    for k in EPISTEMIC_MODES:
-        assert k in directive, f"get_plan_schema_directive missing kind '{k}'"
-
-    agent_ctx = agent_bp.get_context("default")
-    code_def = load_routine_definition(agent_ctx, "code")
-    loop_node = next(n for n in code_def["nodes"] if n["id"] == "scout_and_plan_loop")
-    plan_node = next(b for b in loop_node["body"] if b["id"] == "plan_tasks")
-    plan_prompt = plan_node.get("prompt") or ""
-    assert "reads" in plan_prompt.lower()
-    for k in EPISTEMIC_MODES:
-        assert k in plan_prompt, f"code.md plan_tasks prompt missing kind '{k}'"
 
 
 # --- Round 4 Red Tests: Sub-Routine Refusal Carryover & Cluster D (Run Pins & Rotation) ---
@@ -1755,7 +1604,7 @@ def test_rotation_edge_cases_empty_targets_and_read_idle_turns_reset(workspace, 
         "active_task_id": "T1",
         "tasks": [
             {"id": "T1", "kind": "edit", "description": "Step 1", "targets": ["vfs://alpha/step1.py"], "reads": [], "completed": False},
-            {"id": "T2", "kind": "verify", "description": "Step 2", "targets": [], "reads": t2_reads, "completed": False},
+            {"id": "T2", "kind": "check", "description": "Step 2", "targets": [], "reads": t2_reads, "completed": False},
         ],
     }
     init_ws = [
@@ -1980,14 +1829,13 @@ def test_rewind_snapshot_preserves_run_pin_flag(workspace):
 # --- Round 5a Red Tests: Tier SSOT, HTTP 400 Routes, All Built-in/Extension Routines, Cost Accounting ---
 
 def test_cognitive_tiers_single_home_in_llm_catalog_and_epistemic_modes_ssot():
-    """I-26: COGNITIVE_TIERS and validate_tier_name live in llm_catalog.py; schemas/plan.py imports EPISTEMIC_MODES (retiring VALID_TASK_KINDS)."""
+    """I-26: COGNITIVE_TIERS and validate_tier_name live in llm_catalog.py; schemas/plan.py keeps no list of kinds of its own."""
     assert hasattr(llm_catalog_mod, "COGNITIVE_TIERS"), "COGNITIVE_TIERS must live in insetu.core.llm.llm_catalog"
     assert hasattr(llm_catalog_mod, "validate_tier_name"), "validate_tier_name must live in insetu.core.llm.llm_catalog"
     assert step_state_mod.COGNITIVE_TIERS is llm_catalog_mod.COGNITIVE_TIERS
     assert step_state_mod.validate_tier_name is llm_catalog_mod.validate_tier_name
     assert engine_llm_mod.COGNITIVE_TIERS is llm_catalog_mod.COGNITIVE_TIERS
-    assert not hasattr(plan_schema_mod, "VALID_TASK_KINDS"), "VALID_TASK_KINDS must be retired in favor of EPISTEMIC_MODES"
-    assert plan_schema_mod.EPISTEMIC_MODES is step_state_mod.EPISTEMIC_MODES
+    assert not hasattr(plan_schema_mod, "VALID_TASK_KINDS"), "schemas/plan.py keeps no list of kinds of its own"
 
 
 @pytest.mark.parametrize("endpoint", ["resolve_target", "complete", "chat/completions"])
@@ -2234,7 +2082,7 @@ def test_code_verify_step_without_targets_skips_scout_and_plan_loop(workspace):
         "active_task_id": "T2",
         "tasks": [
             {"id": "T1", "kind": "edit", "description": "Edit mod_a", "targets": ["vfs://alpha/mod_a.py"], "reads": [], "completed": True},
-            {"id": "T2", "kind": "verify", "description": "Verify test output", "targets": [], "reads": [], "completed": False},
+            {"id": "T2", "kind": "check", "description": "Verify test output", "targets": [], "reads": [], "completed": False},
         ],
     }
     calls = []
@@ -2482,18 +2330,20 @@ def test_plan_ledger_active_task_skips_completed_active_task_id():
 # --- Blind-Review Round Red Tests (Items 2–8) ---
 
 @pytest.mark.parametrize(
-    "case,step_kind,classifier_intent,expected_routine",
+    "case,step_kind,classifier_intent,expected_routine,expected_mode",
     [
-        ("verify_chat", "verify", "CHAT_ONLY", "code"),
-        ("audit_edit", "audit", "EDIT_CODE", "ask"),
-        ("plan_edit", "plan", "EDIT_CODE", "ask"),
-        ("explore_edit", "explore", "EDIT_CODE", "ask"),
-        ("explain_edit", "explain", "EDIT_CODE", "ask"),
-        ("edit_chat", "edit", "CHAT_ONLY", "code"),
+        ("experiment_chat", "experiment", "CHAT_ONLY", "code", "edit"),
+        ("check_edit", "check", "EDIT_CODE", "ask", "audit"),
+        ("plan_edit", "plan", "EDIT_CODE", "ask", "plan"),
+        ("lookup_edit", "lookup", "EDIT_CODE", "ask", "explore"),
+        ("explain_edit", "explain", "EDIT_CODE", "ask", "explain"),
+        ("edit_chat", "edit", "CHAT_ONLY", "code", "edit"),
     ],
 )
-def test_auto_open_step_kind_picks_routine_on_intent_mismatch(workspace, case, step_kind, classifier_intent, expected_routine):
-    """Item 2a: Under /auto with an open plan step, the step's kind picks the routine (edit/verify -> code; explore/plan/audit/explain -> ask), never crashing on intent mismatch."""
+def test_auto_open_step_kind_picks_routine_on_intent_mismatch(
+    workspace, case, step_kind, classifier_intent, expected_routine, expected_mode
+):
+    """Item 2a: Under /auto with an open plan step, the step's kind picks the mode and the routine (edit -> code; explore/plan/audit/explain -> ask), never crashing on intent mismatch."""
     (workspace["repo"] / "mod_a.py").write_text("A = 1\n", encoding="utf-8")
     force_topology_scan("default")
     _seed_api_llm_profile()
@@ -2524,7 +2374,7 @@ def test_auto_open_step_kind_picks_routine_on_intent_mismatch(workspace, case, s
     assert res["status"] == "completed"
     dispatch_state = res["envelope"].get_node("dispatch_routine") or {}
     assert dispatch_state.get("sub_routine") == expected_routine, f"{case}: expected sub_routine='{expected_routine}', got {dispatch_state.get('sub_routine')!r}"
-    assert res["envelope"].epistemic_mode == step_kind
+    assert res["envelope"].epistemic_mode == expected_mode
 
 
 @pytest.mark.parametrize(
@@ -2615,7 +2465,7 @@ def test_first_turn_plan_source_run_pin_mounts_readonly_unless_active_target(wor
         pinned_repos=["alpha"],
         scouted_tasks=[
             {"id": "T1", "kind": "edit", "description": "Step 1", "targets": t1_targets, "reads": []},
-            {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": []},
+            {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": []},
         ],
     )
     env.apply_working_set_delta(add=["vfs://alpha/brief.md"], source="user_pinned")
@@ -2702,7 +2552,7 @@ def test_execute_agent_turn_hydrates_saved_plan_without_active_task_id(workspace
             "active_task_id": None,
             "tasks": [
                 {"id": "T1", "kind": "edit", "description": "Done", "targets": ["vfs://alpha/mod_a.py"], "reads": [], "completed": True},
-                {"id": "T2", "kind": "verify", "description": "Verify", "targets": [], "reads": [], "completed": False},
+                {"id": "T2", "kind": "check", "description": "Verify", "targets": [], "reads": [], "completed": False},
             ],
         }
     agent_ctx.db.execute(
@@ -2735,7 +2585,7 @@ def test_execute_agent_turn_hydrates_saved_plan_without_active_task_id(workspace
     if case == "completed_plan":
         assert (captured_env[0].epistemic_mode, captured_env[0].scope_mode) == ("explain", "plan")
     else:
-        assert (captured_env[0].epistemic_mode, captured_env[0].scope_mode) == ("verify", "step")
+        assert (captured_env[0].epistemic_mode, captured_env[0].scope_mode) == ("audit", "step")
 
 
 @pytest.mark.parametrize("case", ["code_with_code_target", "ask_with_active_plan"])
@@ -2824,8 +2674,11 @@ def test_ingest_reply_refuses_invalid_kind_and_stages_nothing(workspace):
     res = settle_ingested_reply(agent_ctx, session_id=sid, role="assistant", raw_text=raw)
     assert res["unapplied_patches"] == "", "Paste reply with invalid kind must not stage patches"
     assert res["task_manage_actions"] == []
-    assert "bogus" in str(res.get("content") or "")
-    assert "verify" in str(res.get("content") or "")
+    content = str(res.get("content") or "")
+    assert "bogus" in content and "T2" in content
+    assert "staged" in content.lower()
+    assert "acknowledge" not in content
+    assert len(content.strip().splitlines()) == 1
 
 
 def test_plan_uris_canonicalized_at_ingress_and_query_context_comparison(workspace):
@@ -2914,7 +2767,7 @@ def test_settle_completed_turn_does_not_rotate_when_active_task_unchanged(worksp
     s_row = agent_ctx.db.execute("SELECT * FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()
 
     c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"
-    raw_reply = f"Added T2.\n{c_open} TASK_MANAGE\nADD: T2 | kind: verify | targets: vfs://alpha/step2.py | Verify later\n{c_exe}"
+    raw_reply = f"Added T2.\n{c_open} TASK_MANAGE\nADD: T2 | kind: check | targets: vfs://alpha/step2.py | Verify later\n{c_exe}"
     env = RoutineEnvelope(session_id=sid, routine_id="code", active_plan=plan)
     env.apply_working_set_delta(add=["vfs://alpha/step1.py", "vfs://alpha/extra.py"], source="user_pinned")
     settle_completed_turn(

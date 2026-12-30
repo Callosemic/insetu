@@ -12,7 +12,9 @@ from insetu.core.agent import session_ledger
 from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent.session_json import heal_field_in_memory
 from insetu.core.agent.llm_contract import prepare_llm_prompt_and_system
+from insetu.core.agent.plans.step_kinds import STEP_KINDS_PROMPT_URI
 from insetu.core.agent.schemas import get_schema_directive
+from insetu.core.agent.schemas.plan import get_plan_schema_directive
 from insetu.core.agent.step_state import resolve_and_check_node_tier
 from insetu.core.gather.context_assemble import (
     pack_envelope_working_set,
@@ -65,7 +67,13 @@ def build_web_chat_handoff_branch(
         full_proto = resolve_prompt_text(ctx, target_uri="ctx://prompts/.templates/bridge/yomama_patch_protocol.md", interpolate_vars=False)
         directive_block = f"\n\n---\n{full_proto.strip() if full_proto else get_schema_directive('yomama_patch')}"
     elif out_schema and out_schema not in ("freeform", "yomama_patch", "conversational_with_patches"):
-        schema_dir = get_schema_directive(out_schema)
+        if out_schema in ("plan", "insetu_plan"):
+            sk_resolved = resolve_prompt_text(ctx, target_uri=STEP_KINDS_PROMPT_URI, interpolate_vars=False)
+            schema_dir = get_plan_schema_directive(
+                step_kinds_text=sk_resolved.strip() if isinstance(sk_resolved, str) and sk_resolved.strip() else None
+            )
+        else:
+            schema_dir = get_schema_directive(out_schema)
         if schema_dir and schema_dir not in clean_prompt_only:
             directive_block = f"\n\n{schema_dir}"
 

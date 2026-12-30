@@ -17,15 +17,16 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from insetu.core.agent.envelope import RoutineEnvelope, record_trace_step
 from insetu.core.agent.expressions import evaluate_when_condition, vault_if_oversized as _vault_if_oversized
 from insetu.core.agent.plan_ledger import record_query_context_reads
+from insetu.core.agent.plans.step_kinds import STEP_KINDS_PROMPT_URI, resolve_step_kind
 from insetu.core.agent.routine_grammar import is_prose_document_uri
 from insetu.core.agent.routine_loader import resolve_raw_node_prompt
 from insetu.core.agent.schemas import extract_query_context_directives
 from insetu.core.agent.schemas.plan import normalize_plan_uris
 from insetu.core.agent.schemas.task_manage import extract_task_manage_directives
 from insetu.core.agent.step_state import (
-    EPISTEMIC_MODES,
     apply_piggybacked_step_state,
     format_invalid_kind_feedback,
+    format_invalid_kind_summary,
     format_invalid_uri_feedback,
     resolve_and_check_node_tier,
 )
@@ -59,6 +60,12 @@ DEFAULT_AGENT_SYSTEM_PROMPT = "You are the inSetu Workbench agent."
 ROUTINE_CALLER_ORIGIN_PREFIX = "routine"
 
 
+def _resolve_step_kinds_text(ctx) -> Optional[str]:
+    """Reads ctx://prompts/.templates/agent/step_kinds.md through the prompt override cascade."""
+    resolved = resolve_prompt_text(ctx, target_uri=STEP_KINDS_PROMPT_URI, interpolate_vars=False)
+    return resolved.strip() if isinstance(resolved, str) and resolved.strip() else None
+
+
 def _find_invalid_plan_task_kinds(parsed_payload: Any) -> List[Dict[str, Any]]:
     """Returns invalid kind entries from a parsed plan_tasks JSON payload, if any."""
     if not isinstance(parsed_payload, dict):
@@ -72,7 +79,7 @@ def _find_invalid_plan_task_kinds(parsed_payload: Any) -> List[Dict[str, Any]]:
             continue
         if "kind" in rt and rt["kind"] is not None:
             k_val = str(rt["kind"]).strip().lower()
-            if k_val not in EPISTEMIC_MODES:
+            if resolve_step_kind(k_val) is None:
                 bad.append({"task_id": str(rt.get("id") or f"T{idx + 1}"), "invalid_kind": k_val})
     return bad
 
@@ -274,7 +281,7 @@ def execute_llm_dag_node(
     def _refuse_if_invalid_plan_tasks(payload: Any) -> bool:
         bad_kinds = _find_invalid_plan_task_kinds(payload)
         if bad_kinds:
-            msg = format_invalid_kind_feedback(bad_kinds)
+            msg = format_invalid_kind_summary(bad_kinds)
             with context_lock:
                 envelope.transient_feedback = ""
                 envelope.staged_task_actions = []
@@ -384,18 +391,22 @@ def execute_llm_dag_node(
         wc_bad_kinds = [a for a in wc_tm if a.get("invalid_kind") is not None]
         wc_bad_uris = [a for a in wc_tm if a.get("invalid_uri") is not None]
         if wc_bad_kinds or wc_bad_uris:
-            refusal_parts = ([format_invalid_kind_feedback(wc_bad_kinds)] if wc_bad_kinds else []) + (
-                [format_invalid_uri_feedback(wc_bad_uris)] if wc_bad_uris else []
-            )
-            refusal_msg = "\n\n".join(refusal_parts)
             if not envelope.global_vars.get(f"_kind_retry_{nid}"):
+                sk_txt = _resolve_step_kinds_text(ctx) if wc_bad_kinds else None
+                retry_parts = ([format_invalid_kind_feedback(wc_bad_kinds, step_kinds_text=sk_txt)] if wc_bad_kinds else []) + (
+                    [format_invalid_uri_feedback(wc_bad_uris)] if wc_bad_uris else []
+                )
                 with context_lock:
                     envelope.global_vars[f"_kind_retry_{nid}"] = True
-                    envelope.transient_feedback = refusal_msg
+                    envelope.transient_feedback = "\n\n".join(retry_parts)
                     if isinstance(envelope.inputs.get("handoff_responses"), dict):
                         envelope.inputs["handoff_responses"].pop(nid, None)
                     set_node_state_fn(nid, {"status": "paused_for_query_hop", "invalid_kinds": wc_bad_kinds, "invalid_uris": wc_bad_uris})
                 return None, None
+            refusal_parts = ([format_invalid_kind_summary(wc_bad_kinds)] if wc_bad_kinds else []) + (
+                [format_invalid_uri_feedback(wc_bad_uris)] if wc_bad_uris else []
+            )
+            refusal_msg = "\n\n".join(refusal_parts)
             with context_lock:
                 envelope.transient_feedback = ""
                 envelope.staged_task_actions = []
@@ -540,7 +551,8 @@ def execute_llm_dag_node(
         api_bad_kinds = [a for a in api_tm if a.get("invalid_kind") is not None]
         api_bad_uris = [a for a in api_tm if a.get("invalid_uri") is not None]
         if api_bad_kinds or api_bad_uris:
-            feedback_parts = ([format_invalid_kind_feedback(api_bad_kinds)] if api_bad_kinds else []) + (
+            sk_txt = _resolve_step_kinds_text(ctx) if api_bad_kinds else None
+            feedback_parts = ([format_invalid_kind_feedback(api_bad_kinds, step_kinds_text=sk_txt)] if api_bad_kinds else []) + (
                 [format_invalid_uri_feedback(api_bad_uris)] if api_bad_uris else []
             )
             kind_msgs = list(active_msgs) + [
@@ -561,7 +573,7 @@ def execute_llm_dag_node(
             retry_bad_kinds = [a for a in retry_tm if a.get("invalid_kind") is not None]
             retry_bad_uris = [a for a in retry_tm if a.get("invalid_uri") is not None]
             if retry_bad_kinds or retry_bad_uris:
-                refusal_parts = ([format_invalid_kind_feedback(retry_bad_kinds)] if retry_bad_kinds else []) + (
+                refusal_parts = ([format_invalid_kind_summary(retry_bad_kinds)] if retry_bad_kinds else []) + (
                     [format_invalid_uri_feedback(retry_bad_uris)] if retry_bad_uris else []
                 )
                 refusal_msg = "\n\n".join(refusal_parts)

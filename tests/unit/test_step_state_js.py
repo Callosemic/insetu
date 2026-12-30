@@ -10,6 +10,23 @@ from insetu.core.utils_core import execute_binary
 
 LOADER_PATH = (Path(__file__).resolve().parent / "js_loader.mjs").resolve()
 
+_FLATTEN_LIT_JS = """
+const flattenLit = (val) => {
+    if (val === null || val === undefined || val === false) return '';
+    if (typeof val === 'string' || typeof val === 'number') return String(val);
+    if (Array.isArray(val)) return val.map(flattenLit).join('');
+    if (typeof val === 'object' && Array.isArray(val.strings) && Array.isArray(val.values)) {
+        let out = '';
+        for (let i = 0; i < val.strings.length; i++) {
+            out += val.strings[i];
+            if (i < val.values.length) out += flattenLit(val.values[i]);
+        }
+        return out;
+    }
+    return '';
+};
+"""
+
 
 def _run_node_stdout(script: str) -> str:
     if not shutil.which("node"):
@@ -25,56 +42,82 @@ def _run_node_stdout(script: str) -> str:
 
 
 def _run_node_case(script: str, sentinel: str) -> None:
-    if not shutil.which("node"):
-        pytest.skip("Node.js binary is not installed in PATH")
-    res = execute_binary(
-        ["node", "--import", LOADER_PATH.as_posix(), "--input-type=module", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=15.0,
-    )
-    assert res.returncode == 0, f"Node case failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    assert sentinel in res.stdout
+    assert sentinel in _run_node_stdout(script)
 
 
 @pytest.mark.parametrize(
-    "kind,expected_mode,expected_routine",
+    "kind,server_mode,expected_draft_mode,expected_agent_mode,expected_routine",
     [
-        ("explore", "ask", "ask"),
-        ("plan", "ask", "ask"),
-        ("audit", "ask", "ask"),
-        ("explain", "ask", "ask"),
-        ("edit", "code", "code"),
-        ("verify", "code", "code"),
+        ("plan", "plan", "plan", "ask", "ask"),
+        ("explain", "explain", "explain", "ask", "ask"),
+        ("edit", "edit", "edit", "code", "code"),
+        ("inquire", "explore", "explore", "ask", "ask"),
+        ("lookup", "explore", "explore", "ask", "ask"),
+        ("reframe", "plan", "plan", "ask", "ask"),
+        ("experiment", "edit", "edit", "code", "code"),
+        ("interpret", "explain", "explain", "ask", "ask"),
+        ("challenge", "audit", "audit", "ask", "ask"),
+        ("check", "audit", "audit", "ask", "ask"),
+        ("imagine", "explain", "explain", "ask", "ask"),
+        ("propose", "explain", "explain", "ask", "ask"),
+        ("weigh", "explain", "explain", "ask", "ask"),
+        ("grade", "explain", "explain", "ask", "ask"),
+        ("reflect", "explain", "explain", "ask", "ask"),
+        ("improve", "explain", "explain", "ask", "ask"),
+        ("ping", "explain", "explain", "ask", "ask"),
+        ("acknowledge", "explain", "explain", "ask", "ask"),
+        ("inquire", None, "edit", "code", "code"),
     ],
 )
-def test_queue_next_plan_step_mode_for_each_kind(kind, expected_mode, expected_routine):
-    """queueNextPlanStep drafts /ask for plan/explore/audit/explain and /code for edit/verify, never auto-sending."""
+def test_queue_next_plan_step_mode_for_each_kind(
+    kind, server_mode, expected_draft_mode, expected_agent_mode, expected_routine
+):
+    """queueNextPlanStep, InSetuAgentPlanStepper, and agent.js follow the server-provided mode (defaulting to edit when omitted)."""
+    task_obj = {
+        "id": "T2",
+        "kind": kind,
+        "description": "Run step T2",
+        "targets": ["vfs://alpha/mod.py"],
+        "completed": False,
+    }
+    if server_mode is not None:
+        task_obj["mode"] = server_mode
+    expect_non_edit = expected_draft_mode != "edit"
     script = f"""
 import assert from 'node:assert/strict';
 await import('/static/extensions/system/insetu_sdk.js');
 await import('/static/extensions/fs/fs.js');
 const plan = await import('/static/extensions/agent/agent_handoff_and_plan.js');
+const {{ InSetuCoreAgent }} = await import('/static/extensions/agent/agent.js');
 const {{ AgentStore }} = await import('/static/extensions/agent/agent_store.js');
-
+{_FLATTEN_LIT_JS}
 const sent = [];
 const comp = {{
     setStatus() {{}},
     dispatchEvent(e) {{ sent.push(e.type); return true; }}
 }};
+const task = {json.dumps(task_obj)};
 AgentStore.setState({{ agentMode: 'auto', agentRoutineId: 'workspace_turn', promptInput: '', pinnedFiles: [] }});
-plan.queueNextPlanStep(comp, {{
-    id: 'T2',
-    kind: {json.dumps(kind)},
-    description: 'Run step T2',
-    targets: ['vfs://alpha/mod.py']
-}}, {{ draft: true }});
+plan.queueNextPlanStep(comp, task, {{ draft: true }});
 
 const st = AgentStore.getState();
-assert.equal(st.agentMode, {json.dumps(expected_mode)}, 'wrong agentMode for kind=' + {json.dumps(kind)});
-assert.equal(st.agentRoutineId, {json.dumps(expected_routine)}, 'wrong agentRoutineId for kind=' + {json.dumps(kind)});
+assert.equal(st.agentMode, {json.dumps(expected_agent_mode)}, 'wrong agentMode for ' + JSON.stringify(task));
+assert.equal(st.agentRoutineId, {json.dumps(expected_routine)}, 'wrong agentRoutineId for ' + JSON.stringify(task));
+assert.equal(st.draftEpistemicMode, {json.dumps(expected_draft_mode)}, 'wrong draftEpistemicMode for ' + JSON.stringify(task));
 assert.equal(st.promptInput, 'Execute [T2]: Run step T2');
 assert.ok(!sent.includes('insetu-start-next-plan-step'), 'must draft, never auto-send');
+
+const stepper = new plan.InSetuAgentPlanStepper();
+stepper.sessionId = 'ses_mode_js';
+stepper.activePlan = {{ title: 'Plan', active_task_id: 'T2', tasks: [task] }};
+const stepperOut = flattenLit(stepper.render());
+assert.equal(stepperOut.includes('Mark [T2] Complete'), {json.dumps(expect_non_edit)}, 'stepper canCompleteNow mismatch for ' + JSON.stringify(task));
+
+const agentEl = new InSetuCoreAgent();
+agentEl.activeSessionId = 'ses_mode_js';
+agentEl.activePlan = {{ title: 'Plan', active_task_id: 'T2', tasks: [task] }};
+const agentOut = flattenLit(agentEl.render());
+assert.equal(agentOut.includes('<insetu-agent-plan-stepper'), {json.dumps(expect_non_edit)}, 'agent.js standalone stepper mismatch for ' + JSON.stringify(task));
 console.log('DRAFT_KIND_OK');
 """
     _run_node_case(script, "DRAFT_KIND_OK")
@@ -82,26 +125,13 @@ console.log('DRAFT_KIND_OK');
 
 def test_staged_read_to_target_promotion_button_names_file_and_move():
     """A staged read-to-target promotion renders the promoted filename and move on its button instead of 'update: T2'."""
-    script = """
-import assert from 'node:assert/strict';
+    script = (
+        "import assert from 'node:assert/strict';\n"
+        + _FLATTEN_LIT_JS
+        + """
 await import('/static/extensions/system/insetu_sdk.js');
 await import('/static/extensions/fs/fs.js');
 const { InSetuAgentPlanStepper } = await import('/static/extensions/agent/agent_handoff_and_plan.js');
-
-const flattenLit = (val) => {
-    if (val === null || val === undefined || val === false) return '';
-    if (typeof val === 'string' || typeof val === 'number') return String(val);
-    if (Array.isArray(val)) return val.map(flattenLit).join('');
-    if (typeof val === 'object' && Array.isArray(val.strings) && Array.isArray(val.values)) {
-        let out = '';
-        for (let i = 0; i < val.strings.length; i++) {
-            out += val.strings[i];
-            if (i < val.values.length) out += flattenLit(val.values[i]);
-        }
-        return out;
-    }
-    return '';
-};
 
 const el = new InSetuAgentPlanStepper();
 el.sessionId = 'ses_promote';
@@ -127,6 +157,7 @@ assert.ok(/targets/i.test(rendered), 'promotion button must name the move to tar
 assert.ok(!rendered.includes('update: T2'), 'promotion button must not render generic "update: T2": ' + rendered);
 console.log('PROMOTE_BTN_OK');
 """
+    )
     _run_node_case(script, "PROMOTE_BTN_OK")
 
 
@@ -222,8 +253,9 @@ AgentStore.setState({
 });
 plan.queueNextPlanStep(comp, {
     id: 'T2',
-    kind: 'verify',
-    description: 'Verify outputs',
+    kind: 'check',
+    mode: 'audit',
+    description: 'Check outputs',
     targets: [],
     reads: ['vfs://alpha/helper.py']
 }, { draft: true });
@@ -256,9 +288,11 @@ console.log('TRAILING_SLASH_LABEL_OK');
     _run_node_case(script, "TRAILING_SLASH_LABEL_OK")
 
 
-@pytest.mark.parametrize("kind", ["explore", "plan", "audit", "verify"])
-def test_drafted_next_step_carries_kind_browser_to_server(kind):
-    """Item 1: queueNextPlanStep -> InSetuCoreAgent._sendPrompt sends epistemic_mode to agent/prompt, and the server settles to the drafted kind."""
+@pytest.mark.parametrize(
+    "kind,mode", [("inquire", "explore"), ("reframe", "plan"), ("check", "audit"), ("experiment", "edit"), ("weigh", "explain")]
+)
+def test_drafted_next_step_carries_its_mode_browser_to_server(kind, mode):
+    """queueNextPlanStep -> InSetuCoreAgent._sendPrompt sends epistemic_mode to agent/prompt, and the server settles to the same mode."""
     script = f"""
 import assert from 'node:assert/strict';
 await import('/static/extensions/system/insetu_sdk.js');
@@ -272,6 +306,7 @@ AgentStore.setState({{ activeSessionId: 'ses_draft', agentMode: 'auto', agentRou
 plan.queueNextPlanStep(comp, {{
     id: 'T2',
     kind: {json.dumps(kind)},
+    mode: {json.dumps(mode)},
     description: 'Run T2',
     targets: ['vfs://alpha/mod.py']
 }}, {{ draft: true }});
@@ -306,14 +341,14 @@ console.log('PAYLOAD_JSON:' + JSON.stringify(captured.payload));
     out = _run_node_stdout(script)
     json_line = next(ln for ln in out.splitlines() if ln.startswith("PAYLOAD_JSON:"))
     payload = json.loads(json_line[len("PAYLOAD_JSON:"):])
-    assert payload.get("epistemic_mode") == kind, f"agent/prompt payload must carry epistemic_mode={kind!r}, got {payload}"
+    assert payload.get("epistemic_mode") == mode, f"agent/prompt payload must carry epistemic_mode={mode!r}, got {payload}"
     settled_mode, settled_scope = resolve_step_state(
         mode=payload["mode"],
         routine_id=payload["routine_id"],
         active_plan={"active_task_id": "T2", "tasks": [{"id": "T2", "kind": kind, "completed": False}]},
         inputs={"epistemic_mode": payload.get("epistemic_mode")},
     )
-    assert (settled_mode, settled_scope) == (kind, "step")
+    assert (settled_mode, settled_scope) == (mode, "step")
 
 
 def test_drafted_epistemic_mode_cleared_on_mode_change_or_slash():
@@ -350,19 +385,19 @@ const captureSend = async (promptOverride = null) => {
     return sent;
 };
 
-// 1. Drafted verify sends epistemic_mode='verify'
-plan.queueNextPlanStep(comp, { id: 'T2', kind: 'verify', description: 'Verify', targets: [] }, { draft: true });
+// 1. A drafted check step sends epistemic_mode='audit'
+plan.queueNextPlanStep(comp, { id: 'T2', kind: 'check', mode: 'audit', description: 'Check', targets: [] }, { draft: true });
 const beforeClear = await captureSend();
-assert.equal(beforeClear.epistemic_mode, 'verify', 'drafted verify must send epistemic_mode before clearing');
+assert.equal(beforeClear.epistemic_mode, 'audit', 'a drafted check step must send epistemic_mode before clearing');
 
 // 2. Switching mode clears draftEpistemicMode
-plan.queueNextPlanStep(comp, { id: 'T2', kind: 'verify', description: 'Verify', targets: [] }, { draft: true });
+plan.queueNextPlanStep(comp, { id: 'T2', kind: 'check', mode: 'audit', description: 'Check', targets: [] }, { draft: true });
 AgentStore.getState().setModePrefix('code');
 const afterSwitch = await captureSend('Edit something');
 assert.equal(afterSwitch.epistemic_mode, undefined, 'mode switch must clear drafted epistemic_mode');
 
 // 3. Typing a slash command clears draftEpistemicMode
-plan.queueNextPlanStep(comp, { id: 'T2', kind: 'verify', description: 'Verify', targets: [] }, { draft: true });
+plan.queueNextPlanStep(comp, { id: 'T2', kind: 'check', mode: 'audit', description: 'Check', targets: [] }, { draft: true });
 const afterSlash = await captureSend('/ask explain this');
 assert.equal(afterSlash.epistemic_mode, undefined, 'typing a slash command must clear drafted epistemic_mode');
 console.log('DRAFT_CLEAR_OK');
@@ -391,26 +426,13 @@ console.log('ADD_PROMOTE_LABEL_OK');
 
 def test_plan_stepper_skips_completed_active_task_id():
     """Closing Item 2 (JS): InSetuAgentPlanStepper skips a completed active_task_id and displays the first open task."""
-    script = """
-import assert from 'node:assert/strict';
+    script = (
+        "import assert from 'node:assert/strict';\n"
+        + _FLATTEN_LIT_JS
+        + """
 await import('/static/extensions/system/insetu_sdk.js');
 await import('/static/extensions/fs/fs.js');
 const { InSetuAgentPlanStepper } = await import('/static/extensions/agent/agent_handoff_and_plan.js');
-
-const flattenLit = (val) => {
-    if (val === null || val === undefined || val === false) return '';
-    if (typeof val === 'string' || typeof val === 'number') return String(val);
-    if (Array.isArray(val)) return val.map(flattenLit).join('');
-    if (typeof val === 'object' && Array.isArray(val.strings) && Array.isArray(val.values)) {
-        let out = '';
-        for (let i = 0; i < val.strings.length; i++) {
-            out += val.strings[i];
-            if (i < val.values.length) out += flattenLit(val.values[i]);
-        }
-        return out;
-    }
-    return '';
-};
 
 const el = new InSetuAgentPlanStepper();
 el.sessionId = 'ses_stale_js';
@@ -419,7 +441,7 @@ el.activePlan = {
     active_task_id: 'T1',
     tasks: [
         { id: 'T1', kind: 'edit', description: 'Done T1', targets: ['vfs://alpha/a.py'], completed: true },
-        { id: 'T2', kind: 'verify', description: 'Open T2', targets: [], completed: false }
+        { id: 'T2', kind: 'check', mode: 'audit', description: 'Open T2', targets: [], completed: false }
     ]
 };
 const rendered = flattenLit(el.render());
@@ -428,4 +450,5 @@ assert.ok(rendered.includes('Open T2'), 'Plan stepper must render T2 description
 assert.ok(!rendered.includes('Active: T1'), 'Plan stepper must not show completed T1 as active: ' + rendered);
 console.log('STEPPER_SKIP_DONE_OK');
 """
+    )
     _run_node_case(script, "STEPPER_SKIP_DONE_OK")

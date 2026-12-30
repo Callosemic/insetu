@@ -260,7 +260,8 @@ insetu/
 │   │   │   │   └── class InSetuAgentStagedStacks # Component displaying staged patches and quickpacks with actions to commit or inspect in the Bridge.
 │   │   │   ├── agent_store.js      # Agent Harness state store (AgentStore) and routine target URI classifier extracted from agent.js (God-Objects Wave 3.3).
 │   │   │   │   ├── function getFirstOpenPlanTask(plan) # Returns the active open task (by active_task_id if incomplete, else the first incomplete task) or null.
-│   │   │   │   ├── function resolveDraftStepMode(kind) # Maps a step kind to its composer draft mode and routine (/ask for read-only kinds, /code for edit/verify).
+│   │   │   │   ├── function resolveStepMode(task)
+│   │   │   │   ├── function resolveDraftStepMode(mode)
 │   │   │   │   ├── function formatStagedTaskActionLabel(act) # Formats a staged TASK_MANAGE action button label, naming promoted files for read-to-target promotions.
 │   │   │   │   ├── function getAllAgentCommandOptions(routines = []) # Builds the merged list of built-in slash modes and discovered declarative routine command triggers.
 │   │   │   │   ├── function preWarmHandoffContext(handoffWrapper) # Pre-warms full or delta handoff context artifacts into the VFS share cache on pause.
@@ -336,6 +337,14 @@ insetu/
 │   │   │   │   ├── def build_promoted_plan_state(ctx, session_id, plan_obj, repo) # Computes the promoted plan URI, updated plan dictionary, and canonical Markdown body without writing SQL or VFS.
 │   │   │   │   ├── def execute_bridge_sync_and_test_gate(ctx, node, routine, routine_id, ...) # Executes the `bridge.sync` step, handling patch verification, failure reporting, and state commitment.
 │   │   │   │   └── def not_confirmed_in(sub_res) # A sub-routine whose writes akasa didn't confirm: its parent's node says so, so nothing after it runs.
+│   │   │   ├── plans/              # Architectural blueprints and multi-sprint implementation plans.
+│   │   │   │   ├── __init__.py     # Package marker for the agent's plan modules.
+│   │   │   │   └── step_kinds.py   # The words a plan's step may take, with each word's kind, side and mode.
+│   │   │   │       ├── class StepKindInfo # Resolved metadata for a single plan step word.
+│   │   │   │       ├── def resolve_step_kind(word) # Returns the row of the table for a step's word (`kind`, `side`, `mode`, `is_talk`), or None for any other word.
+│   │   │   │       ├── def resolve_step_mode(word) # Resolves a step word to its epistemic mode; omitted (`None`) defaults to `'edit'`, while unknown or dropped words fall back safely to `'expl...
+│   │   │   │       ├── def format_invalid_step_kind_error(task_id, bad_kind) # Formats the canonical ValueError/parse error for an invalid plan step kind.
+│   │   │   │       └── def step_kinds_prompt_text() # Returns the canonical 18-word step-kinds guide from prompts/step_kinds.md.
 │   │   │   ├── prompt_entry.py     # What a prompt asks for, read from its payload, and the session's snapshot when its turn starts (moved from engine_agent.py).
 │   │   │   │   ├── class PromptRead(NamedTuple) # Parses raw prompt input into structured data including commands, routine names, and attachments.
 │   │   │   │   ├── def synthesize_session_title(raw_prompt) # Derives a concise, human-readable conversation title from the first user prompt.
@@ -346,6 +355,7 @@ insetu/
 │   │   │   ├── prompts/            # Management of global prompt templates and macro inclusions.
 │   │   │   │   ├── routine_authoring_guide.md # Authoring guide for declarative Markdown-as-Code (ctx://routines/*.md) wavefront routines.
 │   │   │   │   ├── start_session_protocol.md # Initializes an engineering or editorial session with repository landmarks, architectural directives, and the Yomama Patch Protocol.
+│   │   │   │   ├── step_kinds.md   # Single-source prompt fragment defining the 18 plan step words and their meanings for routines, guides, schema directives, and refusal notes.
 │   │   │   │   └── test_triage_rubric.md # Diagnostic rubric for triaging test suite failures against implementation code.
 │   │   │   ├── routine_check.py    # Routine check: reports every routine whose prompts do not resolve, so a routine pointing at a moved or deleted prompt shows up in Routine St...
 │   │   │   │   ├── def check_routine(ctx, routine) # Reports problems with a loaded routine, including missing prompts or unresolvable prompt URIs.
@@ -407,12 +417,13 @@ insetu/
 │   │   │   │   ├── plan.py         # Hierarchical plan schema and markdown parser for the insetu_plan protocol.
 │   │   │   │   │   ├── def normalize_plan_uri(raw) # Normalizes a single plan target, read, or file URI via InSetuURI.from_external_input (strict at ingress, tolerant for stored reads).
 │   │   │   │   │   ├── def normalize_plan_uris(uris) # Normalizes and deduplicates a list or tuple of plan URI strings (strict at ingress, tolerant for stored reads).
+│   │   │   │   │   ├── def first_open_plan_task(active_plan) # Returns the active open task (by active_task_id if incomplete, else the first incomplete task), or None.
 │   │   │   │   │   ├── class PlanTask # Atomic executable task with mandatory targets, read-only files, and a test verification contract.
 │   │   │   │   │   ├── class PlanSprint # Sequential grouping of atomic tasks within an epic.
 │   │   │   │   │   ├── class PlanDocument # Top-level structured representation of an active plan artifact.
 │   │   │   │   │   ├── def parse_plan_markdown(raw_text) # Parses plan.md YAML frontmatter and markdown task checklists into a PlanDocument.
 │   │   │   │   │   ├── def serialize_plan_markdown(plan) # Serializes a PlanDocument back to canonical markdown with frontmatter.
-│   │   │   │   │   ├── def get_plan_schema_directive() # Returns the prompt instruction directive for hierarchical plan generation.
+│   │   │   │   │   ├── def get_plan_schema_directive(step_kinds_text) # Returns the prompt instruction directive for hierarchical plan generation.
 │   │   │   │   │   ├── def validate_plan_response(raw_text) # Validates LLM plan responses against the hierarchical plan contract, ensuring tasks have metadata.
 │   │   │   │   │   ├── def should_recommend_file_upgrade(tasks, is_ephemeral) # Returns True when an ephemeral plan is complex enough (>= 4 tasks or >= 6 target files or multi-repo) to suggest promoting to a file.
 │   │   │   │   │   ├── def normalize_active_plan_dict(raw_tasks) # Normalizes raw LLM or markdown task dicts into a canonical active_plan ledger, preserving completed tasks from existing_plan.
@@ -517,12 +528,12 @@ insetu/
 │   │   │   ├── step_state.py       # Pure zero-I/O step-state vocabulary, mode-floor enforcement, and deterministic mode/scope settlement.
 │   │   │   │   ├── def node_carries_step_mode(node, routine) # Returns True when a routine's LLM node carries the active step's epistemic mode and enforces its tier floor.
 │   │   │   │   ├── def resolve_and_check_node_tier(node, routine, epistemic_mode, explicit_tier) # Resolves a node's effective tier role and enforces the active mode's floor when the node carries the step's mode.
-│   │   │   │   ├── def first_open_plan_task(active_plan) # Returns the active open task (by active_task_id if incomplete, else the first incomplete task), or None.
 │   │   │   │   ├── def clamp_mode_for_routine(epistemic_mode, routine) # Falls back to the routine's default_epistemic_mode when `epistemic_mode` is outside its declared mode_sections/default.
 │   │   │   │   ├── def resolve_auto_sub_routine(node, envelope, resolved_key) # Selects a sub-routine for a dispatch node by checking explicit modes, task kind, and finally defaults.
 │   │   │   │   ├── def resolve_step_state() # Deterministically resolves epistemic and scope modes from context, pills, routines, and piggybacked output.
 │   │   │   │   ├── def apply_piggybacked_step_state(envelope, parsed_payload, routine) # Stores valid epistemic_mode and scope_mode piggybacked on a fast LLM node's JSON output in dedicated envelope fields (ranked below pills, co...
 │   │   │   │   ├── def required_modes_for_routine(routine) # Returns the modes declared in frontmatter `mode_sections: [...]` (or `default_epistemic_mode`) that a mode-sectioned routine must cover.
+│   │   │   │   ├── def format_invalid_kind_summary(invalid_items) # Formats a single-line person-facing refusal naming the step(s), invalid word(s), and that nothing was staged.
 │   │   │   │   ├── def format_invalid_kind_feedback(invalid_items) # Formats a refusal note listing invalid task kinds and identifying the set of supported epistemic modes.
 │   │   │   │   └── def format_invalid_uri_feedback(invalid_items) # Formats a same-hop refusal note listing invalid TASK_MANAGE URIs.
 │   │   │   ├── turn_settlement.py  # Atomic turn settlement coordinator composing session_ledger SQL writers and plan_ledger pure reductions in one BEGIN IMMEDIATE transaction.
@@ -2882,11 +2893,24 @@ insetu/
         │   └── def test_compact_session_history_falls_back_on_cutoff(agent_workspace, seed_api_llm_profile) # Verifies history compaction falls back to a deterministic digest when an LLM summary call is cut off.
         ├── test_settings_scope_rule.py # Tests that SETTINGS_SCOPE_MANDATE skips nested item_schema and fields sub-fields.
         │   └── class TestSettingsScopeRule(unittest.TestCase) # SETTINGS_SCOPE_MANDATE applies to top-level setting fields only; nested sub-fields inherit their parent's scope.
+        ├── test_step_kinds.py      # Unit tests for the 18 step words, wherever a step's kind is read or taught.
+        │   ├── def test_all_step_kinds_resolve_to_kind_side_and_mode(word, expected_kind, expected_side, expected_mode, ...) # Each of the 18 step words resolves to its kind, side, and mode, and is kept as written by normalize_active_plan_dict and TASK_MANAGE.
+        │   ├── def test_a_word_that_is_no_step_word_is_refused_everywhere(bad_word) # An unknown word, and a word that only names a mode, is refused by the table, a plan's steps, and a plan in Markdown.
+        │   ├── def test_a_session_that_still_holds_a_dropped_word_opens_and_goes_on(dropped_word) # Guard: a plan saved before the words went is not converted, settles safely to explain (/ask) instead of edit, and reading or changing its ot...
+        │   ├── def test_a_step_without_a_word_opens_as_an_edit_and_no_caller_sets_another_default() # A step that names no kind opens in edit mode, and resolve_step_mode takes nothing but the word.
+        │   ├── def test_the_mode_verify_is_still_there_and_no_step_word_opens_in_it() # A routine or a command may still ask for the mode verify, and none of the 18 words leads to it.
+        │   ├── def test_step_kinds_leaf_module_purity() # plans/__init__.py is empty, step_kinds.py imports nothing from insetu outside B1, and schemas/plan.py stops importing step_state.
+        │   ├── def test_step_dict_carries_resolved_mode_without_writing_mode_to_markdown() # A step dict carries its resolved mode after parsing, ADD, and UPDATE, and mode is never written into the plan's Markdown.
+        │   ├── def test_step_state_routines_and_banner_use_kind_table_under_auto(word, expected_mode, expected_routine, expect_talk_label) # /auto resolves a step's kind through the table to its mode, routes to the right sub-routine, and formats the plan banner by mode (labelling...
+        │   ├── def test_plan_banner_goes_by_the_mode_and_not_by_the_word() # A single experiment step needs no banner, as an edit step doesn't; an inquire step gets the exploratory note, as explore mode does.
+        │   ├── def test_invalid_kind_refused_with_same_hop_note_api(agent_workspace, seed_api_llm_profile, bad_kinds) # An invalid TASK_MANAGE kind (or multiple in one reply) is refused with a same-hop note naming every bad step and listing all accepted kinds...
+        │   ├── def test_invalid_kind_refused_in_web_chat_re_pauses_and_stages_nothing(agent_workspace, bad_kind) # Over web chat, a reply with an invalid kind re-pauses the same node with a refusal note listing accepted kinds and stages nothing.
+        │   ├── def test_plan_tasks_invalid_kind_refused_without_staging(agent_workspace, seed_api_llm_profile, bad_kinds) # plan_tasks JSON declaring invalid or dropped step words never crashes fetch_context, stages nothing, and refuses on one short line naming ev...
+        │   ├── def test_user_override_of_step_kinds_reaches_prompts_refusal_and_schema_directive(agent_workspace, seed_api_llm_profile, surface) # A user override at ctx://prompts/.templates/user/step_kinds.md is read by routine includes, API/web-chat refusal notes, and plan/insetu_plan...
+        │   ├── def test_every_prompt_that_describes_steps_teaches_the_18_words(agent_workspace, where) # Each prompt that tells a model or an author how to write a step names all 18 words, and none of the three dropped ones.
+        │   └── def test_the_task_manage_example_uses_step_words() # Every kind in the patch protocol's TASK_MANAGE section is a step word.
         ├── test_step_state.py      # Sprint A2.8 Part 1 (1b failing tests first) covering step kinds, targets vs reads, run pins, mode prompts, tier floors, and same-window delt...
         │   ├── def workspace(agent_workspace) # Reuses the shared isolated single-repo ('alpha') workspace fixture.
-        │   ├── def test_all_six_plan_task_kinds_accepted(kind) # Each of the six epistemic kinds is preserved by normalize_active_plan_dict and TASK_MANAGE ADD/UPDATE.
-        │   ├── def test_invalid_kind_refused_with_same_hop_note_api(workspace, bad_kind) # An invalid TASK_MANAGE kind is refused with a same-hop note back to the model over API (never coerced to edit).
-        │   ├── def test_invalid_kind_refused_in_web_chat_re_pauses_and_stages_nothing(workspace, bad_kind) # Over web chat, a reply with an invalid kind re-pauses the same node with a refusal note and stages nothing (patches included).
         │   ├── def test_task_manage_update_changes_kind_and_refuses_invalid() # TASK_MANAGE UPDATE changes a step's kind to any of the six modes and refuses an unknown kind.
         │   ├── def test_step_state_settled_deterministically_from_commands_pills_and_plan(case_name, kwargs, expected_mode, expected_scope) # Commands, pills, active step kind, and completed plans settle (epistemic_mode, scope_mode) deterministically with zero LLM calls.
         │   ├── def test_description_and_test_contract_files_land_in_reads_not_targets(workspace) # Files named in a step's description or test_contract go to reads, never targets.
@@ -2929,13 +2953,11 @@ insetu/
         │   ├── def test_fast_nodes_piggyback_epistemic_mode_and_scope_mode(workspace) # I-47b: classify_intent piggybacks epistemic_mode and scope_mode onto RoutineEnvelope without an extra LLM call.
         │   ├── def test_resolve_and_check_node_tier_refuses_unknown_mode() # I-61: resolve_and_check_node_tier refuses an unknown epistemic_mode instead of coercing to edit.
         │   ├── def test_unset_active_task_id_falls_back_to_first_open_task_and_qc_refreshes_banner(workspace) # I-41: Unset active_task_id falls back to the first open task in resolve_step_state and resolve_envelope_query_directives, and QUERY_CONTEXT...
-        │   ├── def test_plan_tasks_invalid_kind_refused_without_crashing_and_stages_nothing(workspace) # I-9: An invalid kind in plan_tasks JSON never crashes fetch_context; the node ends refused with a visible message and nothing staged.
         │   ├── def test_second_consecutive_invalid_kind_refused_with_nothing_staged(workspace, transport) # I-10: A second consecutive reply with an invalid kind ends refused with a visible message and stages nothing (patches included).
         │   ├── def test_web_chat_kind_retry_preserves_recalled_messages_and_clears_feedback(workspace) # I-11a: Web-chat kind retry preserves recalled_messages_text, shows feedback on re-pause, and clears feedback after the retry.
         │   ├── def test_api_kind_retry_preserves_query_context_expansion(workspace) # I-11b: On API, a kind retry after a QUERY_CONTEXT hop preserves the expanded file content in the retry messages.
         │   ├── def test_reduce_plan_actions_raises_on_invalid_kind(case, action) # I-33: reduce_plan_actions raises ValueError on an invalid kind instead of silently skipping or coercing.
         │   ├── def test_plan_markdown_round_trips_kind_and_reads_and_task_manage_checklist() # Verifies plan markdown serialization round-trips and TASK_MANAGE checklist directive parsing.
-        │   ├── def test_plan_prompts_and_schema_directive_document_six_kinds_and_reads(workspace) # I-42: get_plan_schema_directive and code.md's plan_tasks prompt both document all six kinds and reads.
         │   ├── def test_auto_subroutine_refusal_surfaces_message_and_stages_nothing(workspace) # Carryover: /auto routing to code carries a child node refusal up with non-empty ⛔ message, refused=True, and nothing staged.
         │   ├── def test_reconcile_working_set_inserts_missing_run_pin_and_persists_run_pin_flag(workspace) # I-6, I-7: reconcile_working_set_ttl inserts a missing run pin, and settle_completed_turn persists run_pin=True on working_set_json rows.
         │   ├── def test_rotation_edge_cases_empty_targets_and_read_idle_turns_reset(workspace, case) # I-29: Advancing to a step with empty targets demotes prior targets (even if reads is also empty) and resets idle_turns on active reads.
@@ -2982,12 +3004,12 @@ insetu/
         │   ├── def test_a_sub_routines_unconfirmed_sync_stops_its_parent(workspace) # The second recheck (Fable 3): a nested routine's node read `completed` unless the child was refused, so the parent's next sync ran after the...
         │   └── def test_a_loop_body_stops_after_a_sync_that_was_not_confirmed(workspace) # The third recheck (Fable 3): inside a loop's body, later waves still ran after a sync akasa didn't confirm.
         ├── test_step_state_js.py   # Pytest-style Node behavioral tests (one process per case) for Sprint A2.8 Part 1 next-step drafting and read-to-target promotion buttons.
-        │   ├── def test_queue_next_plan_step_mode_for_each_kind(kind, expected_mode, expected_routine) # queueNextPlanStep drafts /ask for plan/explore/audit/explain and /code for edit/verify, never auto-sending.
+        │   ├── def test_queue_next_plan_step_mode_for_each_kind(kind, server_mode, expected_draft_mode, expected_agent_mode, ...) # queueNextPlanStep, InSetuAgentPlanStepper, and agent.js follow the server-provided mode (defaulting to edit when omitted).
         │   ├── def test_staged_read_to_target_promotion_button_names_file_and_move() # A staged read-to-target promotion renders the promoted filename and move on its button instead of 'update: T2'.
         │   ├── def test_applying_one_staged_action_keeps_remaining_staged_actions() # I-49: Applying one staged task action drives the real agent.js listener and keeps remaining staged actions.
         │   ├── def test_queue_next_plan_step_preserves_run_pins_clears_stale_targets_and_sets_reads() # I-8: queueNextPlanStep keeps run_pin files, clears stale prior targets when nextTask.targets is empty, and populates referenceFiles from nex...
         │   ├── def test_format_staged_task_action_label_handles_trailing_slash_with_insetu_uri() # I-43: formatStagedTaskActionLabel uses InSetuURI so URIs with a trailing slash do not yield an empty name.
-        │   ├── def test_drafted_next_step_carries_kind_browser_to_server(kind) # Item 1: queueNextPlanStep -> InSetuCoreAgent._sendPrompt sends epistemic_mode to agent/prompt, and the server settles to the drafted kind.
+        │   ├── def test_drafted_next_step_carries_its_mode_browser_to_server(kind, mode) # queueNextPlanStep -> InSetuCoreAgent._sendPrompt sends epistemic_mode to agent/prompt, and the server settles to the same mode.
         │   ├── def test_drafted_epistemic_mode_cleared_on_mode_change_or_slash() # Item 1: Switching the composer mode or typing a slash command clears the drafted epistemic_mode.
         │   ├── def test_format_staged_task_action_label_add_with_promote_reads() # Item 6: formatStagedTaskActionLabel renders the promotion label for an ADD that promotes reads.
         │   └── def test_plan_stepper_skips_completed_active_task_id() # Closing Item 2 (JS): InSetuAgentPlanStepper skips a completed active_task_id and displays the first open task.

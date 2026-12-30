@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from insetu.core.agent.envelope import RoutineEnvelope
 from insetu.core.agent.session_errors import SessionActionError
-from insetu.core.agent.step_state import first_open_plan_task, format_invalid_kind_feedback
+from insetu.core.agent.step_state import first_open_plan_task, format_invalid_kind_summary
 from insetu.core.agent.schemas.plan import (
     build_promoted_plan_markdown,
     format_active_plan_meta_projection,
@@ -354,7 +354,7 @@ def evaluate_ingested_reply_directives(
         raise ValueError("; ".join(str(a["invalid_uri"]) for a in invalid_uris))
     invalid_kinds = [dict(a) for a in extracted_all if a.get("invalid_kind") is not None]
     if invalid_kinds:
-        return [], [], "", f"⛔ {format_invalid_kind_feedback(invalid_kinds)}", [], "", ""
+        return [], [], "", f"⛔ {format_invalid_kind_summary(invalid_kinds)}", [], "", ""
     plan_arg = active_plan if (isinstance(active_plan, dict) and active_plan.get("tasks")) else None
     ops_to_apply, staged_for_ui, cleaned_patch_text = partition_turn_task_directives(
         raw_text, auto_complete=auto_complete, active_plan=plan_arg

@@ -489,6 +489,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 - *Tests:* each driver with a finished, a cut-off, a refused, a dropped and an unknown ending (fails: all five come back as good and are recorded `ok`); an `error` event halfway through an OpenAI-format stream (fails: the partial text comes back as good); a cut-off reply to a call with an output schema makes one request (fails: three); every caller of `llm.complete`, from the caller search, treats a cut-off reply as it treats an HTTP error (fails: uses the partial text). *Guards:* a finished reply comes back unchanged on each driver; a server that gives no reason but sends `[DONE]` is still accepted.
 
 **P1.S2. The step words.** Depends on nothing, and can land on today's plan format.
+**Done 2026-12-30.**
 - *Files:* a new `insetu/core/agent/plans/step_kinds.py`; `step_state.py`, `schemas/plan.py`, `schemas/task_manage.py`, `llm_contract.py`, `agent.js`, `agent_store.js`, `agent_handoff_and_plan.js`, the prompts that name step words (`routines/code.md`, `routines/ask.md`, `prompts/routine_authoring_guide.md`, the `TASK_MANAGE` section of `yomama_patch_protocol.md`); tests in a new `test_step_kinds.py` and in `test_step_state_js.py`.
 - **One table turns a step's word into its kind, its side and its mode,** and every reader of a step's kind goes through it. The plan keeps the word as written. `EPISTEMIC_MODES` stays as the list of modes and moves to the new module, which closes that follow-up from Part 1.
 
@@ -563,6 +564,13 @@ Standing rules from Part 1: new tests go in files named for the domain they test
     - Code works it out when it takes the change. It shows it in the chat with the reply, and on the button when the change waits for the person *(Claude)*. 1a settles where in the reply it goes, because `orchestrator.py` and `turn_settlement.py` are nearly full (F11).
 - **The `plan_tasks` JSON uses the same step fields,** so a step has one set of names wherever a model writes one *(Claude)*.
 - **A block is taken whole or not at all.** What can't be read is refused in the same hop with its line, nothing of that reply is staged, and the note says what to correct. That holds for today's lines with `|` too, which are no longer read, and for a block that was cut off.
+- **A `plan_tasks` answer with a word that is no step word goes back to the planner once,** in the same hop *(user)*. *Test:* the second answer is used when it is right (fails: the turn ends at the first refusal).
+- **Left to this step by the reviews of P1.S2** *(Claude; 1a says which of them it takes)*:
+  - A model's reply is checked in four places of `execute_llm_dag_node`, each a little differently. One check after every reply would end that. A refused fast plan leaves the files it named among the candidates, and a step id with a line break makes the person's short line two lines.
+  - The refusal of a wrong file address still shows the person the model's note. A pasted reply with one is refused by the server, and the browser drops the reason, puts the raw patches in the Bridge and says "Staged". The buttons for staged steps drop a refusal the same way.
+  - The 18 meanings are looked up in `llm_contract.py` and again in `handoff_contract.py`, and a web-chat prompt after a refusal holds them twice.
+  - `CHECK:` is an old way to write `COMPLETE:`, and `check` is a step word now.
+  - In a step that explores, the banner asks for new steps, and the prompt doesn't say in what form.
 - **Pasting may not change the block's meaning.** 1a reads what the paste cleaning does to indentation inside a block, and to a block without its end line.
 - Until the plan has its own file (P1.S5), one function turns a step's fields into the steps the session holds today, and P1.S5 takes it out again *(Claude)*. The old reader and writer of Markdown plans aren't changed.
 - `routines/ask.md` stops asking whether tests come first.
@@ -579,6 +587,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
   - Until they answer, the plan or the edit waits in the session's queue like any edit that isn't saved yet, and the work goes on *(user)*. A name that came in by a hand edit gets the same notice, since it is already in the file.
   - A repository outside the workspace isn't recognised, and the notice doesn't claim otherwise.
 - **Its own id:** each plan gets one in its `id` field when it is first saved, so the session's link and the records still point to it after a rename or a move *(user)*. The id says nothing about the plan, because it can show up in another repository's plan *(Claude)*.
+- **Left to this step by the reviews of P1.S2** *(Claude)*: `kind: unknown` in the plan banner has no use once the new reader is in. In a web chat, a plan that a routine asks for with `output_schema: plan` ends the turn with an error when a word is wrong, and gets no second try. Over an API, that prompt doesn't describe the plan's form.
 - **Which plans:** a plan with one step stays in its session. One with more becomes a file when the turn that made it settles *(user)*. So **Upgrade to Plan File**, `promote_to_file`, `recommend_file_upgrade` and `is_ephemeral` go.
 - **What the session holds** for a plan with a file is a link, by the plan's id, and nothing of the plan itself *(user)*. The columns `active_plan_path` and `active_plan_json` both go. The link gets a column of its own, `active_plan_id`. Beside it are:
   - **the place in the plan,** in a column of its own *(Claude)*: the active step's id, and the Apply that waits for its test report (`pending_commit_tx` and its step). All of these sit inside `active_plan_json` today;
@@ -638,6 +647,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 - **A session holds one plan at a time.** Attaching another one detaches the first in the same transaction, after its queued edits are tried once more. It is refused for the same three reasons. When the plan it would replace has no file, it asks first, because the session has the only copy *(Claude)*. A newly attached plan starts at its first step that isn't completed. That is all that piece 2 needs from this piece for working on two plans in one chat.
 - **`/plan`** writes nothing by itself *(user)*. With a plan attached, its patch to that plan is checked and staged, and the person applies it. With none attached, its reply is a whole plan, as one YAML block, offered with a button that attaches it the way pasted text is. `agent.ensure_plan_file` goes.
 - **On screen:** the plan's steps with the unsettled ones marked and their reasons, a button that settles a step, an "Attach a plan" control that takes a paste or a pick from the list, Detach and Open, and, with run 10, the warning about naming another repository with its three answers and the question which repository an id stands for. 1a settles where the control sits when a session has no plan.
+- **A step keeps its mode while it is open** *(Claude, left by the reviews of P1.S2)*. Today the mode goes out with the first message only, so a second one in the same reading step is a plain chat answer. The mode is also lost when a drafted step is refused on sending or handed back, and "Mark complete" keeps the last step's mode.
 - *Tests:* a pasted plan is saved, attached and checked in one call; an unreadable one saves nothing and names the line; an id copied from another plan is replaced; a sprint document's address is refused; attaching elsewhere detaches the first session; detaching, there or here, is refused while a turn runs, a pasted reply is awaited or an Apply waits for its test report; a detach with an edit that can't be saved asks before dropping it; attaching over a one-step plan asks first; attaching a second plan to a session detaches the first one, whose queued edits are in its file; an MCP client, a routine and an agent are each refused; `/plan` with a plan attached, with none, and stopped halfway changes no file until the person acts (fails: it writes during the turn); in the browser, an unsettled step shows its reason and drafts in plan mode. *Guard:* the stepper's current actions.
 
 **P1.S8. The stamp and the loop record** *(user, through the telemetry proposal; the details are Claude's)*. Depends on P1.S6 and P1.S7.
@@ -843,7 +853,8 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 
 **A2.8 follow-ups (deferred from Part 1's reviews, 2026-12-12):**
 - One node-walker for `validate_routine_definition` and `check_routine` (loop-body `mode_prompts`, `default_epistemic_mode` and `mode_sections` values; the static floor check waits for the tier model).
-- `plan_tasks` JSON with an invalid kind gets the same-hop retry; nodes with `repeat > 1` check kinds too.
+- Nodes with `repeat > 1` check kinds too.
+- `/code` on a new request edits in its first turn, even when the plan's first step only looks. It belongs to piece 2, where the plan comes before the build.
 - A refused loop is traced as refused, not "completed / Converged".
 - A paused web-chat turn saves this turn's sent hashes, not the previous turn's.
 - Out-of-target warnings and read-only refusals show in the UI when a reply has no prose.

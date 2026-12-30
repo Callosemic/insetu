@@ -1,0 +1,19 @@
+Valid step kinds are strictly the 18 words below (only `experiment` and `edit` may change files; all others are read-only):
+- `inquire`: look into an open question and find out what is there
+- `lookup`: answer one fixed question
+- `reframe`: rework the request itself
+- `plan`: put the work for a fixed request in order
+- `experiment`: try a change whose outcome isn't known (may change files)
+- `edit`: make a known change (may change files)
+- `interpret`: read what something could mean
+- `explain`: say what something means, once that is settled
+- `challenge`: question the premises
+- `check`: test something against a fixed standard
+- `imagine`: picture possible goals
+- `propose`: offer candidates for a fixed goal
+- `weigh`: settle which criteria matter
+- `grade`: rate options on fixed criteria
+- `reflect`: mirror the person's thinking back
+- `improve`: sharpen the person's thinking or make it workable, keeping its meaning
+- `ping`: check whether the other side is there
+- `acknowledge`: confirm the connection, and little more

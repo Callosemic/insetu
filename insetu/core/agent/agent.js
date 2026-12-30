@@ -1,7 +1,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, getFirstOpenPlanTask } from '/static/extensions/agent/agent_store.js';
+import { AgentStore, ONE_SHOT_ROUTINES, classifyRoutineTargetUri, getAllAgentCommandOptions, getFirstOpenPlanTask, resolveStepMode } from '/static/extensions/agent/agent_store.js';
 import { InSetuAgentRoutineProjection, InSetuCoreAgentRoutines } from '/static/extensions/agent/agent_routine_studio.js';
 import {
     InSetuAgentContextHud, InSetuAgentExecutionTrace, InSetuAgentHandoffPanel, InSetuAgentPlanStepper,
@@ -504,7 +504,7 @@ export class InSetuCoreAgent extends InSetuElement {
                         const needsStandaloneStepper = Boolean(
                             this.activePlan?.pending_commit_tx
                             || (this.stagedTaskActions && this.stagedTaskActions.length > 0)
-                            || (!traceVisible && (this.activePlanPath || this.activePlan?.recommend_file_upgrade || (activeTaskObj?.kind && activeTaskObj.kind !== 'edit')))
+                            || (!traceVisible && (this.activePlanPath || this.activePlan?.recommend_file_upgrade || (activeTaskObj && resolveStepMode(activeTaskObj) !== 'edit')))
                         );
                         return needsStandaloneStepper ? html`
                             <insetu-agent-plan-stepper

@@ -55,6 +55,7 @@ Synthesize the final response and Yomama patches based on `{{ nodes.step_one.tex
 
 ## step_two:verify
 Evaluate verification results without emitting patches.
+```
 
 ### 1b. Epistemic Modes, Mode Sections & Tier Floors
 * **`default_epistemic_mode:`** Declares the routine's default epistemic mode (`explore`, `plan`, `edit`, `verify`, `audit`, `explain`). Any routine that runs `bridge.sync` should declare `default_epistemic_mode: edit`.
@@ -65,7 +66,9 @@ Evaluate verification results without emitting patches.
   * `plan`, `edit` → floor `thinking`
   * `verify`, `explain` → floor `standard`
   * `audit` → floor `frontier`
-```
+* **Plan Step Kinds (18 Words):**
+
+{{include_prompt: ctx://prompts/.templates/agent/step_kinds.md}}
 
 ### 2. Colon-Scoped Slash Commands (`/routine:scope` & `/user:routine:scope`)
 * **Declared Scopes (`scopes:`):** Routines can declare a `scopes:` list in frontmatter (e.g., `[all, docs, modularize, tests, apply]`).

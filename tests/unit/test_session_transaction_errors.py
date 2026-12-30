@@ -902,7 +902,7 @@ def test_apply_task_actions_raises_and_rolls_back_on_missing_task_or_unknown_op(
             agent_ctx,
             session_id=sid,
             action="apply_task_actions",
-            task_actions=[{"op": "add", "task_id": "T2", "kind": "verify", "description": "Temp"}, bad_op],
+            task_actions=[{"op": "add", "task_id": "T2", "kind": "check", "description": "Temp"}, bad_op],
         )
     assert exc_info.value.status_code == expected_status
     saved = json.loads(agent_ctx.db.execute("SELECT active_plan_json FROM chat_sessions WHERE session_id=?", (sid,)).fetchone()["active_plan_json"])

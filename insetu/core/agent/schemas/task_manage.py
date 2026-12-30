@@ -8,7 +8,7 @@ Pure directive parser extracting `<<<<<<< TASK_MANAGE` blocks and pure Markdown 
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from insetu.core.agent.step_state import EPISTEMIC_MODES
+from insetu.core.agent.plans.step_kinds import resolve_step_kind
 from insetu.core.bridge.parser import blank_example_regions
 from insetu.core.bridge.pasted_text import close_cuts, find_blocks, mark_blocks
 from .plan import (
@@ -105,7 +105,7 @@ def extract_task_manage_directives(
                     "file": target_file,
                 }
                 if has_kind_seg:
-                    if kind_v in EPISTEMIC_MODES:
+                    if kind_v is not None and resolve_step_kind(kind_v) is not None:
                         act_entry["kind"] = kind_v
                     else:
                         act_entry["invalid_kind"] = kind_v if kind_v is not None else ""
@@ -161,7 +161,7 @@ def extract_task_manage_directives(
                             chk_entry["invalid_uri"] = chk_uri_err
                         if parsed_kind is None:
                             chk_entry["kind"] = "edit"
-                        elif parsed_kind in EPISTEMIC_MODES:
+                        elif resolve_step_kind(parsed_kind) is not None:
                             chk_entry["kind"] = parsed_kind
                         else:
                             chk_entry["invalid_kind"] = parsed_kind

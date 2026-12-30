@@ -249,7 +249,7 @@ def test_expand_scouted_records_run_pins_on_targetless_and_completed_plans(agent
         plan = {
             "title": "Verify Plan",
             "active_task_id": "T1",
-            "tasks": [{"id": "T1", "kind": "verify", "description": "Check results", "targets": [], "reads": [], "completed": False}],
+            "tasks": [{"id": "T1", "kind": "check", "description": "Check results", "targets": [], "reads": [], "completed": False}],
         }
     else:
         plan = {

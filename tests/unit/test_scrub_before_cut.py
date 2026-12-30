@@ -142,7 +142,7 @@ def test_titles_made_from_a_prompt_hold_no_piece_of_a_secret(workspace):
     assert title.startswith("Deploy it")
     assert piece_in(title) == ""
 
-    env = RoutineEnvelope(session_id="ses_title", pinned_repos=["alpha"], scouted_tasks=[{"id": "T1", "kind": "verify", "description": "Run tests", "targets": []}])
+    env = RoutineEnvelope(session_id="ses_title", pinned_repos=["alpha"], scouted_tasks=[{"id": "T1", "kind": "edit", "description": "Run tests", "targets": []}])
     found = expand_scouted_working_set_targets(
         agent_ctx, env, user_prompt=straddling(48, "Deploy it"), all_sister_repos=["alpha"], primary_repo_name="alpha",
         is_prose_fn=lambda uri: False, discover_const_fn=lambda *a, **k: [],

@@ -82,7 +82,7 @@ Mark T1 complete, refine T2 targets, and add follow-up verification task
 <<<<<<< TASK_MANAGE
 COMPLETE: T1
 UPDATE: T2 | kind: edit | targets: vfs://repo/mod.py | Refined description for T2
-ADD: T2a | kind: verify | targets: vfs://repo/tests/test_mod.py | Verify edge case coverage
+ADD: T2a | kind: check | reads: vfs://repo/tests/test_mod.py | Check edge case coverage
 >>>>>>> EXECUTE
 ```
 
