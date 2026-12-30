@@ -2504,6 +2504,10 @@ insetu/
         │   ├── def test_the_words_beside_a_recording_hold_no_stored_key(workspace, seed_api_llm_profile) # Confirms transcription requests containing secrets are scrubbed before being sent.
         │   ├── def test_parts_of_a_message_are_scrubbed_too(workspace, seed_api_llm_profile) # A message's content can be a list of parts; numbers and nothing at all go as they are.
         │   ├── def test_only_insetus_own_secrets_are_scrubbed(text, scrubbed) # Nothing is guessed from where it stands; and a text a caller has scrubbed already isn't changed on its way to the model.
+        │   ├── def test_a_web_chat_prompt_holds_no_stored_key(workspace, says, asked)
+        │   ├── def test_nothing_joins_a_web_chat_prompt_after_the_scrub(workspace, schema, refused, monkeypatch) # With all its parts in it, the prompt that the chat page gets, from the turn and on a reload, is an answer of the scrub to the character.
+        │   ├── def test_a_key_replaced_while_the_turn_runs_stays_out_as_the_new_one_does(workspace, monkeypatch)
+        │   ├── def test_the_chat_page_hands_over_the_prompt_as_it_got_it() # What the page's prompt menu gets, for its Copy, Download and Share, is the branch's own prompt to the character.
         │   ├── def test_a_compiled_context_holds_no_stored_key(conf) # Whole blocks are scrubbed, so a key where a large file is split leaves no piece.
         │   ├── def test_an_mcp_answer_holds_no_stored_key(conf, method, params, secret) # Validates that MCP tool responses scrub sensitive keys from their output payloads.
         │   ├── def test_a_failed_call_says_why_without_the_key(workspace, seed_api_llm_profile, driver, route) # Checks that error messages for failed calls omit the secret even when the error contains it.

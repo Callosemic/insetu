@@ -1,13 +1,16 @@
-"""No stored key goes to a model, by a call, a context or MCP, and the marker a model sees in its place is never written over the key."""
+"""No stored key goes to a model, by a call, a context, a web chat or MCP, and the marker a model sees in its place is never written over the key."""
 
 import io
 import json
+import time
 from unittest.mock import patch
 import urllib.error
 
 from flask import Flask
 import pytest
 
+from insetu.core.agent import handoff_contract
+from insetu.core.agent.engine_agent import _execute_agent_turn, agent_bp
 from insetu.core.bridge.engine_bridge import bridge_bp
 from insetu.core.fs.engine_fs import fs_bp
 from insetu.core.gather.engine_gather import gather_bp
@@ -15,13 +18,14 @@ from insetu.core.llm.engine_llm import llm_bp
 from insetu.core.mcp.engine_mcp import handle_mcp_jsonrpc, mcp_bp
 from insetu.core.sdk import SettingsManager, execution_frame, sync_vfs_barrier
 from insetu.core.system import security_io
+from insetu.core.testing.run_ledger import insert_run_record
 from insetu.core.topology.engine_topology import force_topology_scan
 from tests.unit.bridge_harness import MARK, directive, file_patch
 from tests.unit.bridge_screen import node
 from tests.unit.person_entry import as_person
 from tests.unit.test_offline_refused_moves_js import _page
-from tests.unit.test_scrub_before_cut import _SECRET_SCHEMA, SECRET, piece_in, workspace  # noqa: F401 (the fixture)
-from tests.unit.workspace_fixtures import make_sse_response
+from tests.unit.test_scrub_before_cut import _SECRET_SCHEMA, _testing_ctx, SECRET, piece_in, workspace  # noqa: F401 (the fixture)
+from tests.unit.workspace_fixtures import make_sse_response, seed_chat_session
 
 MARKER = "[REDACTED_WORKSPACE_SECRET]"
 FILE = "vfs://alpha/conf.py"
@@ -168,6 +172,106 @@ def test_only_insetus_own_secrets_are_scrubbed(text, scrubbed):
     """Nothing is guessed from where it stands; and a text a caller has scrubbed already isn't changed on its way to the model."""
     once = security_io.scrub_outbound_secrets(text, [SECRET])
     assert (once, security_io.scrub_outbound_secrets(once, [SECRET])) == (scrubbed, scrubbed)
+
+
+# --- What a web chat gets ---
+
+_HANDOFF_ROUTINE = """---
+id: handoff_probe
+transport: manual
+nodes:
+  - id: reply
+    type: llm
+    tier: thinking
+    output_schema: %s
+    prompt: "{{ user_prompt }}"
+---
+"""
+_BAD_REPLY = f"{MARK} TASK_MANAGE\nADD: T2 | kind: %s | targets: %s | Next\n{'>' * 7} EXECUTE"
+
+
+def _handoff(schema: str, reply: str = "", own_prompts=None, prompt: str = "Do it", failure: str = "") -> dict:
+    """The branch a web-chat step hands over, as the turn answers it: at its first pause, or after `reply` was pasted
+    and refused. `own_prompts` are the person's own copies of built-in prompts, `failure` is a test run's message."""
+    ctx = agent_bp.get_context("default")
+    for name, text in (own_prompts or {}).items():
+        ctx.vfs.save(f"ctx://prompts/.templates/user/{name}", text)
+    ctx.vfs.save("ctx://routines/handoff_probe.md", _HANDOFF_ROUTINE % schema)
+    sync_vfs_barrier("default")
+    seed_chat_session(ctx, "ses_web")
+    turn = {"session_id": "ses_web", "user_prompt": prompt, "routine_id": "handoff_probe"}
+    if reply:
+        _execute_agent_turn(ctx, **turn)
+        turn["extra_inputs"] = {"is_handoff_resume": True, "handoff_responses": {"reply": reply}}
+    if failure:
+        result = {"status": "failed", "failed_count": 1, "failures": [{"test_id": "t::one", "message": failure}]}
+        insert_run_record(_testing_ctx(), {"run_id": "r_1", "repo": "alpha", "session_id": "ses_web", "status": "failed",
+                                           "result_json": json.dumps(result), "finished_at": time.time()})
+    paused = _execute_agent_turn(ctx, **turn)["artifact"]
+    assert paused["status"] == "paused_for_user", paused
+    return paused["pending_handoff"]
+
+
+@pytest.mark.parametrize("says, asked", [
+    ("My own rules", {"schema": "yomama_patch", "own_prompts": {"yomama_patch_protocol.md": f"## Yomama Patch Protocol\nMy own rules {SECRET}."}}),
+    ("My own words", {"schema": "plan", "own_prompts": {"step_kinds.md": f"My own words {SECRET}."}}),
+    ("INVALID TASK KIND FEEDBACK", {"schema": "freeform", "own_prompts": {"step_kinds.md": f"My own words {SECRET}."}, "reply": _BAD_REPLY % ("bogus", "vfs://alpha/a.py")}),
+    ("INVALID TASK URI FEEDBACK", {"schema": "freeform", "reply": _BAD_REPLY % ("edit", f"vfs://alpha/../{SECRET}.py")}),
+    ("t::one", {"schema": "freeform", "failure": f"Key {SECRET} was refused"}),
+    ("I ask", {"schema": "freeform", "prompt": f"I ask {SECRET}."}),
+], ids=["own_patch_protocol", "own_step_words", "refused_word", "refused_address", "test_run", "the_persons_words"])
+def test_a_web_chat_prompt_holds_no_stored_key(workspace, says, asked):  # noqa: F811
+    branch = _handoff(**asked)
+    assert says in branch["prompt_text"] and MARKER in branch["prompt_text"], branch["prompt_text"]
+    assert piece_in(branch) == ""  # in none of its fields
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["first_prompt", "after_a_refused_reply"])
+@pytest.mark.parametrize("schema", ["conversational_with_patches", "plan"])
+def test_nothing_joins_a_web_chat_prompt_after_the_scrub(workspace, schema, refused, monkeypatch):  # noqa: F811
+    """With all its parts in it, the prompt that the chat page gets, from the turn and on a reload, is an answer of the
+    scrub to the character. A part that is put in after it, whatever it holds, fails here."""
+    answers, scrub = [], security_io.scrub_part  # every scrub goes through it
+    monkeypatch.setattr(security_io, "scrub_part", lambda *args: answers.append(scrub(*args)) or answers[-1])
+    reply = "- [ ] [T1] A step <!-- kind: edit, targets: vfs://alpha/a.py, test_contract: vfs://alpha/test_a.py -->\n" + _BAD_REPLY % ("bogus", "vfs://alpha/a.py")
+    branch = _handoff(schema, reply=reply if refused else "", prompt="I ask", failure="Key was refused")
+    app = Flask(__name__)
+    as_person(app)
+    app.register_blueprint(agent_bp.bp)
+    reloaded = app.test_client().get("/api/default/agent/messages/ses_web").get_json()["checkpoint"]["pending_handoff"]
+    form = "## Yomama Patch Protocol" if schema == "conversational_with_patches" else "Architectural Plan"
+    assert all(part in branch["prompt_text"] for part in ("I ask", "t::one", form)), branch["prompt_text"]
+    assert ("INVALID TASK KIND FEEDBACK" in branch["prompt_text"]) == refused
+    for handed in (branch, *branch["branches"], reloaded, *reloaded["branches"]):
+        assert handed["prompt_text"] in answers
+        assert handed["compiled_prompt"] == handed["prompt_text"]
+
+
+def test_a_key_replaced_while_the_turn_runs_stays_out_as_the_new_one_does(workspace, monkeypatch):  # noqa: F811
+    new_key = "Hs4NwQe81kZt6RyUb2Xo"
+
+    def protocol(ctx, **_asked):
+        with execution_frame(workspace_id="default", origin="cli"):  # the person, meanwhile
+            SettingsManager("dev", "default", schema=_SECRET_SCHEMA).set("api_key", new_key)
+            sync_vfs_barrier("default")
+        return f"## Yomama Patch Protocol\nOld {SECRET}, new {new_key}."
+
+    monkeypatch.setattr(handoff_contract, "resolve_prompt_text", protocol)
+    assert f"Old {MARKER}, new {MARKER}." in _handoff("yomama_patch")["prompt_text"]
+
+
+def test_the_chat_page_hands_over_the_prompt_as_it_got_it():
+    """What the page's prompt menu gets, for its Copy, Download and Share, is the branch's own prompt to the character."""
+    offered = node("""
+const { InSetuAgentHandoffPanel } = await import('/static/extensions/agent/agent_handoff_and_plan.js');
+const offered = [], panel = new InSetuAgentHandoffPanel();
+Object.defineProperty(panel, 'utils', { value: { getDropdownEntityActions: (type, data) => { if (type === 'text_blob') offered.push(data.textContent); return []; } } });
+const branches = ['one', 'two'].map(id => ({ node_id: id, prompt_text: `Prompt ${id}`, compiled_prompt: 'other', system_prompt: 'system', user_message: 'message' }));
+Object.assign(panel, { pendingHandoff: { pending_handoff: { ...branches[0], branches } } });
+for (const at of [0, 1]) { panel.handoffBranchIdx = at; panel.render(); }
+console.log(JSON.stringify(offered));
+""")
+    assert offered == ["Prompt one", "Prompt two"]
 
 
 # --- What a person or an outside agent takes to a model ---
