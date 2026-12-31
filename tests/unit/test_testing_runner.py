@@ -969,7 +969,7 @@ def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_wo
     """Decision 1a: #53 gate calls testing.request without failing in non-strict mode, and refuses strict mode before commit."""
     import threading as _threading
     from insetu.core.agent.envelope import RoutineEnvelope as _RoutineEnvelope
-    from insetu.core.agent.plan_ledger import execute_bridge_sync_and_test_gate as _exec_gate
+    from insetu.core.agent.plan_ledger import SENT_PATCH_ROUTINE as _SENT_PATCH_ROUTINE, execute_bridge_sync_and_test_gate as _exec_gate
 
     patch_text = "<<<<<<< FILE: vfs://alpha/tests/test_ok.py\n<<<<<<< SEARCH\nassert True\n=======\nassert 1 == 1\n>>>>>>> REPLACE"
     calls = []
@@ -991,9 +991,9 @@ def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_wo
                 return {"status": "requested", "run_id": "run_req_1"}
             return {}
 
-    env = _RoutineEnvelope(session_id="s1")
+    env = _RoutineEnvelope(session_id="s1", user_prompt=patch_text)
     _exec_gate(
-        _FakeCtx(), {"id": "apply"}, {"id": "code"}, "code", env, _threading.Lock(),
+        _FakeCtx(), {"id": "apply"}, {"id": "yomama", "filepath": _SENT_PATCH_ROUTINE}, "yomama", env, _threading.Lock(),
         cur_step=1, total_nodes=1, user_prompt="", has_raw_patches=False, is_ai_assisted=False,
         active_profile_id=None, primary_repo_name="alpha", run_tests_val=True, strict_test_val=False,
         history_messages=[], final_response_text=patch_text, last_transaction_id=None,
@@ -1007,7 +1007,7 @@ def test_plan_ledger_gate_requests_without_failing_and_refuses_strict(testing_wo
     calls.clear()
     states.clear()
     _exec_gate(
-        _FakeCtx(), {"id": "apply"}, {"id": "code"}, "code", env, _threading.Lock(),
+        _FakeCtx(), {"id": "apply"}, {"id": "yomama", "filepath": _SENT_PATCH_ROUTINE}, "yomama", env, _threading.Lock(),
         cur_step=1, total_nodes=1, user_prompt="", has_raw_patches=False, is_ai_assisted=True,
         active_profile_id=None, primary_repo_name="alpha", run_tests_val=True, strict_test_val=True,
         history_messages=[], final_response_text=patch_text, last_transaction_id=None,

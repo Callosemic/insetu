@@ -508,6 +508,30 @@ def build_promoted_plan_state(
     return plan_uri, updated_plan, markdown_body
 
 
+# The one routine that writes without a press on Apply, and only the text the person sent (replacing_claiming_and_sending.md §1).
+SENT_PATCH_ROUTINE = "ctx://routines/.templates/agent/yomama.md"
+
+
+def _is_what_was_sent(patch_text: str, envelope: RoutineEnvelope) -> bool:
+    """Whether a patch is the person's own text, whichever way it reached the step."""
+    sent = (envelope.user_prompt, (envelope.inputs or {}).get("patch_text"))
+    return any(patch_text.strip() in extract_task_manage_directives(str(text))[1] for text in sent if text)
+
+
+def held_patches(envelope: RoutineEnvelope) -> List[str]:
+    """The latest patch of each step that asked to write it and may not, so it has to reach the person's Apply."""
+    return [text for ns in envelope.nodes.values() if isinstance(ns, dict) for text in ns.get("held_patches") or []]
+
+
+def with_held_patches(envelope: RoutineEnvelope, reply: str) -> Tuple[str, bool]:
+    """(the reply with each held patch it doesn't show, whether a step held one)."""
+    held = held_patches(envelope)
+    for patch_text in held:
+        if patch_text not in reply:
+            reply = f"{reply}\n\n{patch_text}".strip()
+    return reply, bool(held)
+
+
 def execute_bridge_sync_and_test_gate(
     ctx,
     node: Dict[str, Any],
@@ -534,8 +558,10 @@ def execute_bridge_sync_and_test_gate(
     set_node_state_fn: Callable[[str, Dict[str, Any]], Dict[str, Any]],
 ) -> Tuple[str, Optional[str]]:
     """
-    Executes the `bridge.sync` verification/commit step. With `run_tests_on_code`, a live commit files a
-    `testing.request` for a person to start; `strict_test_enforcement` is refused before writing until P18.
+    Executes the `bridge.sync` verification/commit step. Only the built-in /yomama writes, and only what the person
+    sent; in any other routine a step is a dry run, and one that asked to write holds its patch for the person's Apply.
+    With `run_tests_on_code`, a live commit files a `testing.request` for a person to start; `strict_test_enforcement`
+    is refused before writing until P18.
     Returns `(updated_final_response_text, updated_last_transaction_id)`.
     """
     nid = node["id"]
@@ -555,6 +581,8 @@ def execute_bridge_sync_and_test_gate(
 
     raw_dry_flag = node_payload.get("validate_only") if "validate_only" in node_payload else node_payload.get("dry_run")
     is_validate_only = (raw_dry_flag.strip().lower() in ("true", "1", "yes")) if isinstance(raw_dry_flag, str) else bool(raw_dry_flag)
+    held = not is_validate_only and not (routine.get("filepath") == SENT_PATCH_ROUTINE and _is_what_was_sent(patch_text, envelope))
+    is_validate_only = is_validate_only or held
     if not is_validate_only and strict_test_val:
         err_msg = "Strict test enforcement waits on P18 (agent-started test runs); commit refused before writing."
         with context_lock:
@@ -626,9 +654,9 @@ def execute_bridge_sync_and_test_gate(
                         final_response_text += f"\n\n🛡️ **Not written yet; these wait for your confirmation: {', '.join(sorted(waiting))}**"
                 node_state = {
                     "status": "completed", "can_commit": True, "failed_cells": [],
-                    "transaction_id": last_transaction_id, "committed_files": [tf for tf in target_files if tf not in waiting],
+                    "transaction_id": last_transaction_id, "committed_files": [] if held else [tf for tf in target_files if tf not in waiting],
                     "bridge_telemetry": bridge_res, "test_diagnostics": test_diag_res,
-                    "out_of_target_warnings": out_of_target_warnings,
+                    "out_of_target_warnings": out_of_target_warnings, "held_patches": [patch_text.strip()] if held else [],
                 }
                 if requested_test_run_id:
                     node_state["test_run_id"] = requested_test_run_id
@@ -675,6 +703,7 @@ def execute_bridge_sync_and_test_gate(
             set_node_state_fn(nid, {
                 "status": "completed" if is_validate_only else "failed", "can_commit": False,
                 "failed_cells": failed_cells_list, "error": err_details, "bridge_telemetry": bridge_res,
+                "held_patches": [patch_text.strip()] if held else [],
             })
         break
     return final_response_text, last_transaction_id

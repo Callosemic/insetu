@@ -338,7 +338,7 @@ def parse_blocks(text: str, header_spellings: Optional[Dict[str, List[str]]] = N
     lost_searches, under_header = lost_search_lines(marks), False
     start_line_idx = 0
     for idx, cand_line in enumerate(marks):
-        if _MARKER_FILE_RE.match(cand_line) or _MARKER_OPEN_RE.match(cand_line):
+        if _MARKER_FILE_RE.match(cand_line) or _MARKER_ID_RE.match(cand_line) or _MARKER_OPEN_RE.match(cand_line):
             start_line_idx = idx
             break
     else:

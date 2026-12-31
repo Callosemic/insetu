@@ -1,7 +1,7 @@
 import { html } from 'lit';
 import { InSetuElement } from '/static/extensions/system/insetu_element.js';
 import { sharedStyles } from '/static/extensions/system/insetu_sdk.js';
-import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore, needsNewText, touchedFiles } from '/static/extensions/bridge/bridge_store.js';
+import { BRIDGE_BASE_LAYOUT_SLOTS, BRIDGE_FLAG_UI_MAP, BRIDGE_GATE_UI_MAP, BridgeStore, cellText, namesItsFile, needsNewText, touchedFiles } from '/static/extensions/bridge/bridge_store.js';
 import { InSetuBridgeDiffProjection, InSetuBridgeEditProjection } from '/static/extensions/bridge/bridge_projections.js';
 import { InSetuExtBridgeHistory } from '/static/extensions/bridge/bridge_history.js';
 
@@ -58,7 +58,8 @@ export class InSetuExtBridge extends InSetuElement {
             return;
         }
         Array.from(new Set(cells.map(c => c.file))).forEach(file => {
-            if (this._fileVerificationCache[file] === false && !this._rejectedAutoSwaps.has(file)) {
+            // A block that names its file itself (a delete, a move) is only pointed elsewhere by the person.
+            if (this._fileVerificationCache[file] === false && !this._rejectedAutoSwaps.has(file) && !cells.some(c => c.file === file && namesItsFile(c.content))) {
                 const cands = this._findCandidateFilesForMissingTarget(file, cells.filter(c => c.file === file));
                 if (cands.length === 1) {
                     const newPath = cands[0];
@@ -170,14 +171,7 @@ export class InSetuExtBridge extends InSetuElement {
                     const cellId = m.filepath.replace('yomama://', '');
                     const buffer = window.inSetu.stores.Fs?.getState()?.activeBuffers[m.filepath];
                     if (buffer && buffer.content) {
-                        const text = buffer.content;
-                        const fileMatch = text.match(/^<<<<<<< FILE:\s*(.+)$/m);
-                        const rawNewFile = fileMatch ? fileMatch[1].trim() : BridgeStore.getState().editCellOriginalFile;
-                        const newFile = window.inSetu?.vfs?.normalizeVfsURI ? window.inSetu.vfs.normalizeVfsURI(rawNewFile) : rawNewFile;
-                        const rawContent = text.replace(/^<<<<<<< FILE:.*\n?/m, '').trim();
-
-                        BridgeStore.getState().updateCellFile(cellId, newFile);
-                        BridgeStore.getState().updateCellContent(cellId, rawContent);
+                        BridgeStore.getState().updateCellText(cellId, buffer.content);
 
                         if (window.inSetu.ui?.setGlobalStatus) {
                             window.inSetu.ui.setGlobalStatus("✅ Patch chunk updated", 2000);
@@ -292,14 +286,7 @@ export class InSetuExtBridge extends InSetuElement {
                             BridgeStore.setState({ viewMode: 'console', telemetry: tel });
                         }
 
-                        // State Parity: Auto-sync frontend paths when backend resolves a fuzzy/pinned path
-                        if (tel.patches) {
-                            tel.patches.forEach(p => {
-                                if (p.cell_id && p.resolved_file && p.original_file !== p.resolved_file) {
-                                    BridgeStore.getState().updateCellFile(p.cell_id, p.resolved_file);
-                                }
-                            });
-                        }
+                        BridgeStore.getState().takeResolvedPaths(tel);
                         if (tel.can_commit && tel.mode === 'live') {
                             const curEditId = BridgeStore.getState().editCellId;
                             if (curEditId) {
@@ -363,12 +350,12 @@ export class InSetuExtBridge extends InSetuElement {
         const cleanCells = (bState.cells || []).filter(c => c.active && (cleanCellIds.has(c.id) || cleanFiles.has(c.file)));
         if (cleanCells.length === 0) return;
 
-        const compiledCleanText = cleanCells.map(c => `<<<<<<< FILE: ${c.file}\n<<<<<<< ID: ${c.id}\n${c.content}`).join('\n\n');
+        const compiledCleanText = cleanCells.map(cellText).join('\n\n');
         const activeProfileId = window.inSetu?.stores?.Agent?.getState()?.activeProfileId || undefined;
 
         const runCleanCommit = this.api.bindJobAction('bridge/sync', {
             text: compiledCleanText,
-            active_files: Array.from(cleanFiles),
+            active_files: Array.from(new Set([...cleanFiles, ...cleanCells.map(c => c.file)])),
             dry_run: false,
             auto_heal: false,
             profile_id: activeProfileId,

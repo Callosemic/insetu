@@ -9,7 +9,7 @@ import base64
 import difflib
 import json
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from insetu.core.utils_core import compute_vfs_sha256
 from . import bridge_cache
@@ -89,6 +89,15 @@ def report_unreached(tx: BridgeTransaction) -> None:
                 tel = _new_patch_tel(tx, FileGroup(raw_target_file, raw_target_file, blocks, {}), block)
                 tx.report({**tel, "resolved_file": raw_target_file, "status": "resolved"})
     tx.telemetry["summary"]["total_patches"] = len(patches)
+
+
+def report_left_out(tx: BridgeTransaction, raw_target_file: str, blocks: List[Dict[str, Any]]) -> None:
+    """Blocks for a file the request's `active_files` doesn't name: each one fails, so nothing is written and the answer says why."""
+    for block in blocks:
+        tel = _new_patch_tel(tx, FileGroup(raw_target_file, raw_target_file, blocks, {}), block)
+        tx.count("total_patches")
+        tx.report({**tel, "resolved_file": raw_target_file, "status": "failed", "available_actions": ["deselect_patch"], "error_message": block.get("error") or (
+            f"Not applied: the request's 'active_files' doesn't name '{raw_target_file}'. Add it, or take this block out of the patch.")}, "failed")
 
 
 def close_batch(tx: BridgeTransaction) -> None:

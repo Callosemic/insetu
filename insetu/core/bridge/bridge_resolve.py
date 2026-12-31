@@ -136,7 +136,7 @@ class FileGroup:
 
 
 def resolve_group(tx: BridgeTransaction, raw_target_file: str, blocks: List[Dict[str, Any]]) -> Optional[FileGroup]:
-    """The group's file, or None when the active-files filter leaves it out (or it has no blocks)."""
+    """The group's file, or None when the request's active files don't name it (or it has no blocks)."""
     if not blocks:
         return None
     ident, why = identify(tx, raw_target_file)

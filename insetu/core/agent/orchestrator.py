@@ -37,7 +37,7 @@ from insetu.core.agent.handoff_contract import (
     collect_wavefront_handoff_branches,
 )
 from insetu.core.agent.llm_contract import execute_llm_dag_node
-from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate, not_confirmed_in, register_session_readonly_for
+from insetu.core.agent.plan_ledger import apply_gather_plan_discoveries, execute_bridge_sync_and_test_gate, held_patches, not_confirmed_in, register_session_readonly_for, with_held_patches
 from insetu.core.session_writes import open_write_session
 from insetu.core.agent.routine_grammar import (
     compile_node_wavefronts as _compile_node_wavefronts,
@@ -418,7 +418,7 @@ def _execute_declarative_routine_body(
                 _set_node_state(nid, {
                     "status": "refused" if sub_res.get("refused") else ("not_confirmed" if not_confirmed_in(sub_res) else "completed"),
                     "sub_routine": target_sub_routine, "response": final_response_text,
-                    "transaction_id": last_transaction_id,
+                    "transaction_id": last_transaction_id, "held_patches": held_patches(child_env),
                     "refused_readonly": bool(sub_res.get("refused_readonly")), "refused_inexact_uri": bool(sub_res.get("refused_inexact_uri")),
                     "out_of_target_warnings": list(sub_res.get("out_of_target_warnings") or []),
                     "error": sub_res.get("refusal_error") or sub_res.get("refused_readonly_error") or sub_res.get("refused_inexact_uri_error") or "",
@@ -747,6 +747,7 @@ def _execute_declarative_routine_body(
     # Root-Boundary Reply Splitting: Separate conversational prose from raw Yomama patch blocks
     # strictly at the root egress (_depth == 0) so nested sub-routines always compose raw text.
     unapplied_patches = ""
+    final_response_text, holds_a_patch = with_held_patches(envelope, final_response_text)
     display_response_text = final_response_text
     refused_ro_err = next(
         (str(ns.get("error") or "Patch refused: touches read-only file(s).") for ns in envelope.nodes.values() if isinstance(ns, dict) and ns.get("refused_readonly")),
@@ -769,7 +770,7 @@ def _execute_declarative_routine_body(
         prose_only = strip_yomama_blocks_keep_prose(final_response_text)
         total_chunks = sum(len(blks) for blks in parsed_final_blocks.values())
         file_count = len(parsed_final_blocks)
-        if committed_files:
+        if committed_files and not holds_a_patch:
             receipt_summary = f"✅ Applied {total_chunks} patch(es) across {len(committed_files)} file(s)."
             display_response_text = f"{prose_only}\n\n{receipt_summary}".strip() if prose_only else receipt_summary
         else:

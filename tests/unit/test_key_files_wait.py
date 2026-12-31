@@ -415,11 +415,12 @@ class TestEveryoneElse(KeyFileCase):
         answer = self.sync(file_patch(PLAIN, "x = load_key()", "x = 2") + "\n" + file_patch(URI, "no such line", "y = 1"), origin="llm")
         states, committed, envelope, ctx = {}, [], MagicMock(), MagicMock()
         envelope.get_node.return_value, envelope.active_plan, envelope.readonly_files = {}, None, []
+        envelope.user_prompt = file_patch(PLAIN, "x = load_key()", "x = 2") + "\n" + file_patch(URI, "no such line", "y = 1")
         ctx.call.return_value = answer
         text = file_patch(PLAIN, "x = load_key()", "x = 2") + "\n" + file_patch(URI, "no such line", "y = 1")
         known = dict(ctx=ctx, node={"id": "commit", "args": {"text": text}}, envelope=envelope, context_lock=threading.RLock(),
                      set_node_state_fn=lambda nid, st: states.__setitem__(nid, st), turn_transaction_ids=[], committed_files=committed,
-                     final_response_text="", user_prompt="", has_raw_patches=False, routine={}, routine_id="r", history_messages=[],
+                     final_response_text="", user_prompt=text, has_raw_patches=True, routine={"filepath": plan_ledger.SENT_PATCH_ROUTINE}, routine_id="yomama", history_messages=[],
                      last_transaction_id=None, is_ai_assisted=False, strict_test_val=False, run_tests_val=False, cur_step=1, total_nodes=1,
                      primary_repo_name="alpha", active_profile_id=None, is_cancelled_fn=None)
         params = inspect.signature(plan_ledger.execute_bridge_sync_and_test_gate).parameters

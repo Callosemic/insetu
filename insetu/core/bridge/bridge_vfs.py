@@ -58,6 +58,7 @@ def _run_stages(tx: BridgeTransaction) -> None:
     for raw_target_file, blocks in tx.groups:
         group = bridge_resolve.resolve_group(tx, raw_target_file, blocks)
         if group is None:
+            bridge_apply.report_left_out(tx, raw_target_file, blocks)
             continue
         refusal = bridge_check.header_refusal(tx, group)
         if refusal:

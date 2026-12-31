@@ -89,13 +89,7 @@ export class InSetuBridgeEditProjection extends InSetuElement {
         if (!this.editCellId) return;
         const buffer = window.inSetu.stores.Fs?.getState()?.activeBuffers[`yomama://${this.editCellId}`];
         if (buffer) {
-            const text = buffer.content;
-            const fileMatch = text.match(/^<<<<<<< FILE:\s*(.+)$/m);
-            const rawNewFile = fileMatch ? fileMatch[1].trim() : this.editCellOriginalFile;
-            const newFile = window.inSetu?.vfs?.normalizeVfsURI ? window.inSetu.vfs.normalizeVfsURI(rawNewFile) : rawNewFile;
-            const rawContent = text.replace(/^<<<<<<< FILE:.*\n?/m, '').trim();
-            BridgeStore.getState().updateCellFile(this.editCellId, newFile);
-            BridgeStore.getState().updateCellContent(this.editCellId, rawContent);
+            BridgeStore.getState().updateCellText(this.editCellId, buffer.content);
         }
     }
     _navigateChunk(direction) {

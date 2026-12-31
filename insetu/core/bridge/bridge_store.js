@@ -118,6 +118,49 @@ export const BRIDGE_FLAG_UI_MAP = {
     execution_locked: { label: () => 'Execution Locked', intent: 'danger' }
 };
 
+/** The line where a cell's directive names its own file, as [its index, the match], or null when it leaves that to the
+ *  block's FILE header. By the parser's rules (parser.py, _flush_directive_block): keys in any case, the last of a
+ *  repeated key; MOVE takes FROM then FILE, ARCHIVE and DELETE FILE then FROM, RELOCATE FROM, RENAME SCOPE; a key with no
+ *  value counts as unwritten. */
+const ownFileLine = (lines) => {
+    const open = /^[ \t]*(?:<[ \t]*){3,}(COMMENT|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TEXTEDIT|JSON_PATCH|SEARCH(?:\s+REGEX)?)\b[ \t]*\r?$/;
+    const at = lines.findIndex(l => open.test(l) && l.match(open)[1] !== 'COMMENT');  // the cell's own block, as the parser marks it
+    const kind = at < 0 ? '' : lines[at].match(open)[1];
+    const keys = { MOVE_FILE: ['FROM', 'FILE'], ARCHIVE_FILE: ['FILE', 'FROM'], DELETE_FILE: ['FILE', 'FROM'], RELOCATE: ['FROM'], RENAME: ['SCOPE'] }[kind] || [];
+    const body = (i) => i > at && !lines.slice(at + 1, i + 1).some(l => /^[ \t]*(?:>[ \t]*){1,}(?:REPLACE|EXECUTE)[ \t]*\r?$/.test(l));
+    for (const key of keys) {
+        const re = new RegExp(`^([ \\t]*${key}[ \\t]*:[ \\t]*)([^\\r]*)(\\r?)$`, 'i');
+        const i = lines.findLastIndex((l, n) => body(n) && re.test(l));
+        if (i >= 0 && lines[i].match(re)[2].trim()) return [i, lines[i].match(re)];
+    }
+    return null;
+};
+
+/** A path as a URI. One with a scheme stays as written: a RENAME's SCOPE can be a bare vfs://, and the bridge judges the rest. */
+const asUri = (path) => (path.includes('://') || !window.inSetu?.vfs?.normalizeVfsURI ? path : window.inSetu.vfs.normalizeVfsURI(path));
+
+/** The file a block changes: the one its directive names, else its FILE header's. */
+const blockFile = (content, header) => {
+    const own = ownFileLine((content || '').split('\n'))?.[1][2].trim();
+    return own ? asUri(own) : header;
+};
+
+/** Whether a block names its file itself, whatever its FILE header says. */
+export const namesItsFile = (content) => ownFileLine((content || '').split('\n')) !== null;
+
+/** A cell as it is sent. A block that names its file itself gets no FILE header: a RENAME over everything has no file to put there. */
+export const cellText = (cell) => `${namesItsFile(cell.content) ? '' : `<<<<<<< FILE: ${cell.file}\n`}<<<<<<< ID: ${cell.id}\n${cell.content}`;
+
+/** The cell with its block pointed at another file, where the patch wrote it: the directive's own line, else the FILE header. */
+const pointedAt = (cell, file) => {
+    const lines = (cell.content || '').split('\n');
+    const own = ownFileLine(lines);
+    if (!own) return { ...cell, file };
+    const [i, [, head, , cr]] = own;
+    lines[i] = head + file + cr;
+    return { ...cell, file, content: lines.join('\n') };
+};
+
 /** Whether new patch text can help a failed patch: the bridge says so where the failure is made, and every repair button goes by it. */
 export const needsNewText = (patch) => patch?.new_text_helps === true;
 
@@ -218,11 +261,16 @@ export const BridgeStore = createExtensionStore('Bridge', {
         let fileRawLines = [];
         let foundChunksInFile = false;
 
+        const takeId = () => {  // two patches in one text can each number their blocks from zero
+            const id = pendingCellId;
+            pendingCellId = null;
+            return id && !newCells.some(c => c.id === id) ? id : `cell_${Date.now()}_${cellIdx++}`;
+        };
+
         const flushFileFallback = () => {
             if (currentFile && !foundChunksInFile && fileRawLines.length > 0) {
                 const content = fileRawLines.join('\n').trim();
-                if (content) newCells.push({ id: pendingCellId || `cell_${Date.now()}_${cellIdx++}`, file: currentFile, content, active: true });
-                pendingCellId = null;
+                if (content) newCells.push({ id: takeId(), file: currentFile, content, active: true });
             }
         };
 
@@ -299,17 +347,9 @@ export const BridgeStore = createExtensionStore('Bridge', {
                 if (isReplace || (isExecute && !chunkKind.startsWith('<<<<<<< SEARCH'))) {
                     chunkLines.push(isExecute ? '>>>>>>> EXECUTE' : '>>>>>>> REPLACE');
                     const chunkText = chunkLines.join('\n');
-                    let resolvedFile = currentFile;
-                    if (isExecute && !resolvedFile) {
-                        const fromMatch = chunkText.match(/^\s*FROM:\s*(.+)$/im);
-                        const fileMatch = chunkText.match(/^\s*FILE:\s*(.+)$/im);
-                        const scopeMatch = chunkText.match(/^\s*SCOPE:\s*(.+)$/im);
-                        const rawTarget = (fromMatch ? fromMatch[1] : (fileMatch ? fileMatch[1] : (scopeMatch ? scopeMatch[1] : 'vfs://'))).trim();
-                        resolvedFile = window.inSetu?.vfs?.normalizeVfsURI ? window.inSetu.vfs.normalizeVfsURI(rawTarget) : rawTarget;
-                    }
+                    const resolvedFile = blockFile(chunkText, currentFile || (isExecute ? 'vfs://' : null));
                     if (resolvedFile) {
-                        newCells.push({ id: pendingCellId || `cell_${Date.now()}_${cellIdx++}`, file: resolvedFile, content: chunkText, active: true });
-                        pendingCellId = null;
+                        newCells.push({ id: takeId(), file: resolvedFile, content: chunkText, active: true });
                         foundChunksInFile = true;
                     }
                     isInsideChunk = false;
@@ -320,9 +360,11 @@ export const BridgeStore = createExtensionStore('Bridge', {
             }
         }
 
-        if (isInsideChunk && currentFile) {
-            newCells.push({ id: pendingCellId || `cell_${Date.now()}_${cellIdx++}`, file: currentFile, content: chunkLines.join('\n') + '\n>>>>>>> REPLACE', active: true });
-            pendingCellId = null;
+        // A directive cut off at the end may have lost part of its path: it stays open, so the bridge refuses it.
+        const cutDirective = /(RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE)$/.test(chunkKind);
+        if (isInsideChunk && (currentFile || cutDirective)) {
+            const chunkText = chunkLines.join('\n') + (cutDirective ? '' : '\n>>>>>>> REPLACE');
+            newCells.push({ id: takeId(), file: blockFile(chunkText, currentFile || 'vfs://'), content: chunkText, active: true });
             foundChunksInFile = true;
         }
         flushFileFallback();
@@ -366,6 +408,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
         }
         return newCells.length;
     },
+    touchedFiles,
     hasRepairable: (telemetry) => (telemetry?.patches || []).some(needsNewText),
     recomputeOptimisticTelemetry: () => {
         const state = BridgeStore.getState();
@@ -448,34 +491,35 @@ export const BridgeStore = createExtensionStore('Bridge', {
         return anchorMap.size;
     },
     updateCellFile: (id, file) => {
-        BridgeStore.setState(state => ({ cells: state.cells.map(c => c.id === id ? { ...c, file } : c) }));
+        BridgeStore.setState(state => ({ cells: state.cells.map(c => c.id === id ? pointedAt(c, file) : c) }));
+    },
+    takeResolvedPaths: (telemetry) => {  // State Parity: a FILE header the bridge resolved to another path (fuzzy or pinned)
+        (telemetry?.patches || []).forEach(p => {
+            const cell = BridgeStore.getState().cells.find(c => c.id === p.cell_id);
+            if (cell && !namesItsFile(cell.content) && p.resolved_file && p.original_file !== p.resolved_file) {
+                BridgeStore.getState().updateCellFile(p.cell_id, p.resolved_file);
+            }
+        });
+    },
+    updateCellText: (id, text) => {  // the patch editor's whole text: a FILE line, then the block
+        const cell = BridgeStore.getState().cells.find(c => c.id === id);
+        if (!cell) return;
+        const header = text.match(/^<<<<<<< FILE:\s*(.+)$/m)?.[1].trim();
+        const file = header ? asUri(header) : cell.file;
+        const content = text.replace(/^<<<<<<< FILE:.*\n?/m, '').trim();
+        BridgeStore.getState().updateCellContent(id, content);
+        BridgeStore.setState(state => ({
+            cells: state.cells.map(c => c.id !== id ? c : (file !== cell.file ? pointedAt(c, file) : { ...c, file: blockFile(content, file) }))
+        }));
     },
     candidateAction: (c) => (c?.match_type === 'moved_path' ? 'use-moved-path' : 'confirm-candidate'),  // a moved path is rewritten, not chosen
     useMovedPath: (id, newPath) => {
         // What is written is meant (ADR 0113 §2): a person approves a moved path by rewriting it where the patch wrote
-        // it: the directive's own source line, read as the parser reads it (keys in any case, the last of a repeated key;
-        // MOVE takes FROM then FILE, ARCHIVE and DELETE FILE then FROM, RELOCATE FROM, RENAME SCOPE; a key with no value
-        // counts as unwritten), else the block's FILE header. COMMENT lines and a SEARCH's text are never touched.
-        const cell = BridgeStore.getState().cells.find(c => c.id === id);
-        if (!cell) return;
-        const lines = (cell.content || '').split('\n');
-        const open = /^[ \t]*(?:<[ \t]*){3,}(COMMENT|RELOCATE|RENAME|MOVE_FILE|ARCHIVE_FILE|DELETE_FILE|TEXTEDIT|JSON_PATCH|SEARCH(?:\s+REGEX)?)\b[ \t]*\r?$/;
-        const at = lines.findIndex(l => open.test(l) && l.match(open)[1] !== 'COMMENT');  // the cell's own block, as the parser marks it
-        const kind = at < 0 ? '' : lines[at].match(open)[1];
-        const keys = { MOVE_FILE: ['FROM', 'FILE'], ARCHIVE_FILE: ['FILE', 'FROM'], DELETE_FILE: ['FILE', 'FROM'], RELOCATE: ['FROM'], RENAME: ['SCOPE'] }[kind] || [];
-        const body = (i) => i > at && !lines.slice(at + 1, i + 1).some(l => /^[ \t]*(?:>[ \t]*){1,}(?:REPLACE|EXECUTE)[ \t]*\r?$/.test(l));
-        for (const key of keys) {
-            const re = new RegExp(`^([ \\t]*${key}[ \\t]*:[ \\t]*)([^\\r]*)(\\r?)$`, 'i');
-            const i = lines.findLastIndex((l, n) => body(n) && re.test(l));
-            if (i < 0 || !lines[i].match(re)[2].trim()) continue;
-            lines[i] = lines[i].replace(re, (_m, head, _old, cr) => head + newPath + cr);
-            const content = lines.join('\n');
-            return BridgeStore.setState(state => ({ cells: state.cells.map(c => c.id === id ? { ...c, content } : c) }));
-        }
+        // it: the directive's own source line, else the block's FILE header. COMMENT lines and a SEARCH's text are never touched.
         BridgeStore.getState().updateCellFile(id, newPath);
     },
     updateGroupFile: (oldFile, newFile) => {
-        BridgeStore.setState(state => ({ cells: state.cells.map(c => c.file === oldFile ? { ...c, file: newFile } : c) }));
+        BridgeStore.setState(state => ({ cells: state.cells.map(c => c.file === oldFile ? pointedAt(c, newFile) : c) }));
     },
     toggleGroupActive: (file, isActive) => {
         BridgeStore.setState(state => ({ cells: state.cells.map(c => c.file === file ? { ...c, active: isActive } : c) }));
@@ -622,7 +666,7 @@ export const BridgeStore = createExtensionStore('Bridge', {
     getCompiledPayload: () => {
         const state = BridgeStore.getState();
         const activeCells = state.cells.filter(c => c.active);
-        return activeCells.map(c => `<<<<<<< FILE: ${c.file}\n<<<<<<< ID: ${c.id}\n${c.content}`).join('\n\n');
+        return activeCells.map(cellText).join('\n\n');
     },
     getActiveFiles: () => {
         return Array.from(new Set(BridgeStore.getState().cells.filter(c => c.active).map(c => c.file)));

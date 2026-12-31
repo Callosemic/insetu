@@ -615,12 +615,12 @@ BridgeStore.setState({ cells: [
 for (const id of ['d', 'm', 'r', 'a', 's']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
 const by = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
 assert.match(by.d.content, /^FILE: vfs:\\/\\/alpha\\/n1\\.py$/m);
-assert.equal(by.d.file, 'vfs://alpha/x.py');
+assert.equal(by.d.file, 'vfs://alpha/n1.py', 'the stack shows the file the block names');
 assert.match(by.m.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
 assert.match(by.m.content, /^TO: vfs:\\/\\/alpha\\/n2\\.py$/m);
-assert.equal(by.m.file, 'vfs://alpha/x.py');
+assert.equal(by.m.file, 'vfs://alpha/n1.py');
 assert.match(by.r.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
-assert.equal(by.r.file, 'vfs://alpha/n.py', 'RELOCATE wrote its FROM: the header stays');
+assert.equal(by.r.file, 'vfs://alpha/n1.py');
 assert.equal(by.a.file, 'vfs://alpha/n1.py', 'ARCHIVE took its source from the header');
 assert.equal(by.s.file, 'vfs://alpha/n1.py');
 assert.match(by.s.content, /^FROM: vfs:\\/\\/alpha\\/n\\.py$/m, 'a SEARCH text is never rewritten');
@@ -663,7 +663,7 @@ BridgeStore.setState({ cells: [
 for (const id of ['e1', 'e2', 'e3', 'e4', 'e5', 'e6']) BridgeStore.getState().useMovedPath(id, 'vfs://alpha/n1.py');
 const e = Object.fromEntries(BridgeStore.getState().cells.map(c => [c.id, c]));
 assert.match(e.e1.content, /^SCOPE: vfs:\\/\\/alpha\\/n1\\.py$/m, 'RENAME reads SCOPE before the header');
-assert.equal(e.e1.file, 'vfs://alpha/x.py');
+assert.equal(e.e1.file, 'vfs://alpha/n1.py');
 assert.match(e.e2.content, /^FROM: vfs:\\/\\/alpha\\/q\\.py$/m, 'the parser keeps the last of a repeated key');
 assert.match(e.e2.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m);
 assert.match(e.e3.content, /^FROM: vfs:\\/\\/alpha\\/n1\\.py$/m, 'a marker with two spaces is still the block');

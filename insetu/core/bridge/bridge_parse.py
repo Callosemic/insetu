@@ -30,7 +30,7 @@ def parse_transaction(tx: BridgeTransaction) -> None:
         spellings.setdefault(canon, []).append(raw)
     tx.header_spellings = spellings
     tx.flat_blocks = flatten_parsed_blocks(tx.parsed)
-    tx.active_uris = {_canonical(af) for af in tx.active_files if af}
+    tx.active_uris = {af if af == "vfs://" else _canonical(af) for af in tx.active_files if af}  # a RENAME over everything names no file
     tx.confirmed = {k: _canonical(v) if v else v for k, v in tx.confirmed.items()}
     tx.resolutions = {k: ({**v, "selected_uri": _canonical(v["selected_uri"])} if isinstance(v, dict) and v.get("selected_uri") else v)
                       for k, v in tx.resolutions.items()}

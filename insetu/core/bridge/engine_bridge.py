@@ -210,7 +210,7 @@ class BridgeSyncPayload(TypedDict, total=False):
     "<<<<<<< FILE: vfs://<repo>/<path/to/file.ext>\n"
     "<<<<<<< SEARCH\n[exact lines to match]\n=======\n[new lines to insert]\n>>>>>>> REPLACE\n\n"
     "Name each file by its exact URI: an inexact header asks a person to choose, and only a person sends 'confirmed_candidates' "
-    "or a 'selected_uri'. Leave SEARCH blank for a genesis file. Also provide 'active_files', the file URIs you modify."
+    "or a 'selected_uri'. Leave SEARCH blank for a genesis file. 'active_files', if given, names every file URI you modify."
 ))
 def bridge_sync(ctx):
     """Receives Yomama payloads from the UI and dispatches the sync."""

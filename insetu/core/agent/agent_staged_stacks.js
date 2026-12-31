@@ -507,18 +507,19 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                     onComplete: async (sData) => {
                                         const tel = sData?.artifact;
                                         if (tel?.can_commit && tel?.mode === 'live') {
+                                            const changed = bStore.touchedFiles(tel);
                                             let recData = null;
                                             if (submitSessionId && tel.transaction_id) {
                                                 recData = await this.api.postJson('agent/record_transaction', {
                                                     session_id: submitSessionId,
                                                     transaction_id: tel.transaction_id,
-                                                    committed_files: activeFiles
+                                                    committed_files: changed
                                                 }).catch(() => null);
                                             }
                                             bStore.clearPayload();
                                             bStore.fetchHistory();
                                             AgentStore.setState(s => ({
-                                                lastTurnCommittedFiles: activeFiles,
+                                                lastTurnCommittedFiles: changed,
                                                 activePlan: recData?.active_plan !== undefined ? recData.active_plan : s.activePlan
                                             }));
                                             const appliedPlan = recData?.active_plan;
@@ -528,7 +529,7 @@ export class InSetuAgentStagedStacks extends InSetuElement {
                                             } else if (stillActive?.test_contract && appliedPlan?.pending_commit_tx) {
                                                 this.setStatus(`✅ Applied. [${stillActive.id}] stays open until its tests are reported: run ${stillActive.test_contract} and paste the result.`, 6000);
                                             } else {
-                                                this.setStatus(`✅ Applied ${activeFiles.length} file(s)!`, 2500);
+                                                this.setStatus(`✅ Applied ${changed.length} file(s)!`, 2500);
                                             }
                                         } else if (isAiAssisted && bStore.repairMode !== 'off' && bStore.hasRepairable(tel) && !['not_confirmed', 'held_for_review'].includes(tel?.status)) {  // refused, sent, or held for the person: never repaired and resent
                                             this.setStatus('✨ Running dry-run AI repair on failed patch(es) for review...', null);

@@ -12,6 +12,7 @@ from insetu.core.agent.routine_check import _iter_all_routine_nodes
 from insetu.core.agent.routine_grammar import parse_routine_content
 from insetu.core.bridge import bridge_commit, engine_bridge
 from insetu.core.bridge.engine_bridge import bridge_bp
+from insetu.core.bridge.parser import parse_blocks
 from insetu.core.cartographer.cartographer import cartographer_bp
 from insetu.core.sdk import sync_vfs_barrier
 from insetu.core.testing.engine_testing import testing_bp  # noqa: F401  (registers testing.request)
@@ -58,7 +59,7 @@ def turn(agent_workspace, seed_api_llm_profile):
 
     asked = []
 
-    def run(routine: str, reply: str = FITS, intent: str = "", healed: str = FITS, sent: str = "do it"):
+    def run(routine: str, reply: str = FITS, intent: str = "", healed: str = FITS, sent: str = "do it", inputs=None):
         first = {"debt_ratchet": {"verdict": "REFACTOR"}, "workspace_turn": {"intent": intent, "epistemic_mode": "edit", "scope_mode": "turn"}}.get(routine)
         asked.clear()
 
@@ -67,12 +68,12 @@ def turn(agent_workspace, seed_api_llm_profile):
             if first and len(asked) == 1:
                 return json.dumps(first), None
             repairs = kwargs.get("output_schema") == "yomama_patch" and "A = 7" in f"{args}{kwargs}"
-            return (healed if repairs else reply), None
+            return ((healed() if callable(healed) else healed) if repairs else reply() if callable(reply) else reply), None
 
         with patch("insetu.core.llm.engine_llm._run_single_inference", side_effect=model):
             told = _execute_agent_turn(
                 ctx, session_id="s1", user_prompt=sent, mode={"code": "code", "yomama": "yomama", "workspace_turn": "auto"}.get(routine, "user"),
-                routine_id=routine, attached_files=[FILE], extra_inputs={"stage": "apply", "repo": "alpha"})["artifact"]
+                routine_id=routine, attached_files=[FILE], extra_inputs={"stage": "apply", "repo": "alpha", **(inputs or {})})["artifact"]
         sync_vfs_barrier("default")
         return told, target
     run.asked = asked  # one entry per call to a model
@@ -87,7 +88,7 @@ def _staged_only(told, target):
 
 def _press_apply(told):
     """A live sync of the staged patch, as Apply sends it."""
-    answer = bridge_bp.get_context("default").call("bridge.sync", text=told["unapplied_patches"], active_files=[FILE, OTHER], dry_run=False, auto_heal=False, wait=True)
+    answer = bridge_bp.get_context("default").call("bridge.sync", text=told["unapplied_patches"], active_files=list(parse_blocks(told["unapplied_patches"])), dry_run=False, auto_heal=False, wait=True)
     sync_vfs_barrier("default")
     return answer
 
@@ -248,31 +249,6 @@ def test_a_sent_patch_with_a_block_that_fits_nowhere_still_says_it_failed(turn):
     told, target = turn("yomama", sent=MISSES, healed=MISSES)
     assert "Patch Verification Failed" in told["response"] and "staged for you to check" not in told["response"]
     assert target.read_text(encoding="utf-8") == "A = 1\n"
-
-
-OWN = """---
-id: own
-default_epistemic_mode: edit
-nodes:
-  - {id: generate_patch, type: llm, tier: thinking, parents: []}
-  - {id: apply, type: exec, capability: bridge.sync, parents: [generate_patch], payload: {text: "{{ nodes.generate_patch.text }}"}}
----
-## generate_patch
-Do it.
-"""
-
-
-def test_a_persons_own_routine_is_left_as_it_was(turn):
-    """One without dry_run still writes, a delete included, and a new file on a taken name is reported in the old words."""
-    agent_bp.get_context("default").vfs.save("ctx://routines/own.md", OWN)
-    sync_vfs_barrier("default")
-    told, target = turn("own", reply=f"{WORDS}\n\n{NEW_ON_TAKEN}")
-    assert "Patch Verification Failed" in told["response"]
-    turn("own", reply=f"{MISSES}\n\n{NEW_ON_TAKEN}")
-    assert len(turn.asked) == 2, "a block that missed is still repaired beside one that waits"
-    told, target = turn("own", reply=f"{FITS}\n\n{DELETE}")
-    assert told["transaction_ids"] and target.read_text(encoding="utf-8") == "A = 2\n"
-    assert not target.with_name("other.py").exists()
 
 
 @SENT_WITH

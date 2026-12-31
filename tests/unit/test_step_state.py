@@ -27,6 +27,7 @@ from insetu.core.agent.plan_ledger import (
     apply_gather_plan_discoveries,
     apply_task_manage_to_plan,
     check_patch_against_step_scope,
+    SENT_PATCH_ROUTINE,
     execute_bridge_sync_and_test_gate,
     partition_turn_task_directives,
     record_query_context_reads,
@@ -2994,6 +2995,7 @@ def test_a_step_whose_writes_were_not_confirmed_says_so(workspace):
     )
     c_open, c_sep, c_rep = "<" * 7, "=" * 7, ">" * 7 + " REPLACE"
     patch_txt = f"{c_open} FILE: vfs://alpha/mod_a.py\n{c_open} SEARCH\nA = 1\n{c_sep}\nA = 2\n{c_rep}"
+    env.user_prompt = patch_txt  # the one routine that writes, with what the person sent
     env.set_node("generate_patch", {"status": "completed", "text": patch_txt})
     message = "Not confirmed: the writes were sent, but akasa didn't confirm them within 30 s."
     answer = {"status": "not_confirmed", "can_commit": False, "message": message, "error": message,
@@ -3001,8 +3003,8 @@ def test_a_step_whose_writes_were_not_confirmed_says_so(workspace):
               "patches": [{"status": "resolved", "resolved_file": "vfs://alpha/mod_a.py", "flags": ["not_confirmed"]}]}
     with patch.object(agent_ctx, "call", lambda name, **_k: answer if name == "bridge.sync" else {}):
         text, tx_id = execute_bridge_sync_and_test_gate(
-            agent_ctx, {"id": "apply_and_verify", "payload": {"dry_run": False}}, {"id": "code"}, "code", env, threading.RLock(),
-            cur_step=1, total_nodes=1, user_prompt="Edit", has_raw_patches=False, is_ai_assisted=False,
+            agent_ctx, {"id": "apply_and_verify", "payload": {"dry_run": False}}, {"id": "yomama", "filepath": SENT_PATCH_ROUTINE}, "yomama", env, threading.RLock(),
+            cur_step=1, total_nodes=1, user_prompt=patch_txt, has_raw_patches=False, is_ai_assisted=False,
             active_profile_id=None, primary_repo_name="alpha", run_tests_val=False, strict_test_val=False,
             history_messages=None, final_response_text=patch_txt, last_transaction_id=None,
             turn_transaction_ids=[], committed_files=[], is_cancelled_fn=None, set_node_state_fn=env.set_node,
