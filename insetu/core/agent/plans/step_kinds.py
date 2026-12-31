@@ -35,7 +35,7 @@ _STEP_KIND_ROWS: Tuple[StepKindInfo, ...] = (
     StepKindInfo("weigh", "weigh", "open", "explain", True),
     StepKindInfo("grade", "weigh", "fixed", "explain", True),
     StepKindInfo("reflect", "reflect", "open", "explain", True),
-    StepKindInfo("improve", "reflect", "fixed", "explain", True),
+    StepKindInfo("sharpen", "reflect", "fixed", "explain", True),
     StepKindInfo("ping", "ping", "open", "explain", True),
     StepKindInfo("acknowledge", "ping", "fixed", "explain", True),
 )

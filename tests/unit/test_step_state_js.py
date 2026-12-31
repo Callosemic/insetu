@@ -63,7 +63,7 @@ def _run_node_case(script: str, sentinel: str) -> None:
         ("weigh", "explain", "explain", "ask", "ask"),
         ("grade", "explain", "explain", "ask", "ask"),
         ("reflect", "explain", "explain", "ask", "ask"),
-        ("improve", "explain", "explain", "ask", "ask"),
+        ("sharpen", "explain", "explain", "ask", "ask"),
         ("ping", "explain", "explain", "ask", "ask"),
         ("acknowledge", "explain", "explain", "ask", "ask"),
         ("inquire", None, "edit", "code", "code"),

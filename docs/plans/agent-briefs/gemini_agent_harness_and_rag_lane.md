@@ -500,7 +500,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
   | experiment / edit | `edit` |
   | interpret / explain | `explain` |
   | challenge / check | `audit` |
-  | imagine / propose, weigh / grade, reflect / improve, ping / acknowledge | `explain`, with the kind named in the prompt |
+  | imagine / propose, weigh / grade, reflect / sharpen, ping / acknowledge | `explain`, with the kind named in the prompt |
 
   The first five have step behaviour, and the rest go to a model as labelled talk *(user)*. Any other word is refused in the same hop, as today, and the note lists the 18.
 - **`explore`, `audit` and `verify` are no longer step words** *(user)*. The first two only repeated `inquire` and `check`. Verifying is a mechanism, as gathering is, and neither always runs *(user)*. The modes keep their names, and a routine or a command may still ask for the mode `verify`. No step opens in it.
@@ -744,7 +744,7 @@ Standing rules from Part 1: new tests go in files named for the domain they test
 - **Three gaps in today's signals are closed** (from the session's list of items): a code file named in the prompt is found, a match outside the pinned repositories is reported, and pins belong to the plan.
 - **A question that comes up later waits for the next window** *(user, tentative)*. The work goes on with the most cautious reading, marked as assumed. The windows are: right after the ask, plan approval, a stop in the build, and landing. Until piece 3, the fast tier's own clarifications keep their careful default, and the plan lists each one.
 - **A suspected bug is confirmed first** *(user)*: the person gets a short, plausible chain of cause and effect, then says to fix it now or keep it for later.
-- **One role holds the plan and talks to the person** *(user)*. It starts fresh from the plan on record, never writes code and never reviews its own plan.
+- **The chat agent talks to the person, and the planner holds the plan** *(user)*. In practice the top-level planner and the chat agent are one *(user)*. That one starts fresh from the plan on record, never writes code and never reviews its own plan.
 - **The planning step returns a filled-out plan** to the spec and writes no code. It is written down to structure and thought through down to code, and leaves out how the planner would write the fix *(user)*. Before it is offered, it is held against what the person asked for. It holds:
   - the goal and the done when, in one place. When a document has its own done when, the plan's is derived from it and points to it, and the document isn't touched;
   - every caller, reader and writer of what changes, with a reason for each one left out;

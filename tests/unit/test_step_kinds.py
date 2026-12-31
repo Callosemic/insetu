@@ -51,18 +51,19 @@ _ALL_STEP_KINDS = [
     ("weigh", "weigh", "open", "explain", True),
     ("grade", "weigh", "fixed", "explain", True),
     ("reflect", "reflect", "open", "explain", True),
-    ("improve", "reflect", "fixed", "explain", True),
+    ("sharpen", "reflect", "fixed", "explain", True),
     ("ping", "ping", "open", "explain", True),
     ("acknowledge", "ping", "fixed", "explain", True),
 ]
 _STEP_WORDS = [row[0] for row in _ALL_STEP_KINDS]
 _MODE_ONLY_WORDS = ["explore", "audit", "verify"]
 _STEP_KINDS_INCLUDE = "{{include_prompt: ctx://prompts/.templates/agent/step_kinds.md}}"
-# Approved meanings for the 16 stable words (`plan` and `improve` may still change wording).
+# The meaning each of the 18 words has to keep in every prompt.
 _REQUIRED_MEANING_SNIPPETS = {
     "inquire": "look into an open question",
     "lookup": "answer one fixed question",
     "reframe": "rework the request itself",
+    "plan": "work out the steps for a request that's been settled",
     "experiment": "try a change whose outcome isn't known",
     "edit": "make a known change",
     "interpret": "read what something could mean",
@@ -74,6 +75,7 @@ _REQUIRED_MEANING_SNIPPETS = {
     "weigh": "settle which criteria matter",
     "grade": "rate options on fixed criteria",
     "reflect": "mirror the person's thinking back",
+    "sharpen": "make what's been said or brought in clearer or workable, keeping its meaning",
     "ping": "check whether the other side is there",
     "acknowledge": "confirm the connection",
 }
@@ -110,10 +112,9 @@ def _assert_teaches_the_step_words(text: str, where: str) -> None:
             assert "may change files" in desc.lower(), f"{where} must mark {word!r} as '(may change files)'"
         else:
             assert "may change files" not in desc.lower(), f"{where} wrongly marks read-only {word!r} as changing files"
-        if word in _REQUIRED_MEANING_SNIPPETS:
-            assert _REQUIRED_MEANING_SNIPPETS[word] in desc.lower(), (
-                f"{where} missing approved meaning for {word!r}: {desc!r}"
-            )
+        assert _REQUIRED_MEANING_SNIPPETS[word] in desc.lower(), (
+            f"{where} missing approved meaning for {word!r}: {desc!r}"
+        )
 
 
 @pytest.mark.parametrize("word,expected_kind,expected_side,expected_mode,expected_talk", _ALL_STEP_KINDS)
@@ -146,7 +147,7 @@ def test_all_step_kinds_resolve_to_kind_side_and_mode(
     assert acts[1].get("kind") == word
 
 
-@pytest.mark.parametrize("bad_word", ["bogus", "", "test", *_MODE_ONLY_WORDS])
+@pytest.mark.parametrize("bad_word", ["bogus", "", "test", "improve", *_MODE_ONLY_WORDS])
 def test_a_word_that_is_no_step_word_is_refused_everywhere(bad_word):
     """An unknown word, and a word that only names a mode, is refused by the table, a plan's steps, and a plan in Markdown (naming the step id)."""
     assert resolve_step_kind(bad_word) is None
@@ -481,7 +482,7 @@ def test_user_override_of_step_kinds_reaches_prompts_refusal_and_schema_directiv
 
     sentinel = "USER_OVERRIDE_PLAN_SENTINEL"
     builtin_md = (REPO_ROOT / "insetu" / "core" / "agent" / "prompts" / "step_kinds.md").read_text(encoding="utf-8")
-    agent_ctx.vfs.save("ctx://prompts/.templates/user/step_kinds.md", builtin_md.replace("put the work for a fixed request in order", sentinel))
+    agent_ctx.vfs.save("ctx://prompts/.templates/user/step_kinds.md", builtin_md.replace(_REQUIRED_MEANING_SNIPPETS["plan"], sentinel))
     sync_vfs_barrier("default")
 
     c_open, c_exe = "<" * 7, ">" * 7 + " EXECUTE"

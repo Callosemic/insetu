@@ -1,13 +1,13 @@
 ---
 title: "Mental Model: Frames"
-description: "A frame is a way of standing towards the work, defined by its orientations to knowledge, the subject and the object. Frames come in pairs across one switch: the goal or standard open or fixed. Grain, rigor and the moving cut decide which side a step takes."
+description: "Frames are labels for pieces of text between actors, to operationalize them. Inside a plan, a frame is a way of standing towards the work. It is defined by its orientations to knowledge, the subject and the object. Frames come in pairs across one switch: the goal or standard open or fixed. Grain, rigor and the moving cut decide which side a step takes."
 domain: "Agent Architecture"
 tags: [mental-model, frames, epistemics, grain, rigor, standards, review, hebbian]
 ---
 
 # Mental Model: Frames
 
-A frame is a way of standing towards the work. Every step works in a frame, and the same frame means the same thing whether the interaction role uses it or a plan step does. *(Settled 2026-12-18.)*
+Frames are labels for pieces of text between actors, to operationalize them. Inside a plan, a frame is a way of standing towards the work. *(Settled 2026-12-30.)* Every step works in a frame, and the same frame means the same thing whether the interaction role uses it or a plan step does. *(Settled 2026-12-18.)* A frame sets the orientation. The acts it takes differ by domain, and a plan is a nestable domain with its own internally consistent rules for action (§3). *(Settled 2026-12-30.)*
 
 ---
 
@@ -15,10 +15,10 @@ A frame is a way of standing towards the work. Every step works in a frame, and 
 
 - A frame is defined by three orientations:
   - to **knowledge**: what kind of knowing the step seeks or uses;
-  - to the **subject**: what is being asked of the person;
+  - to the **subject**: what is being asked of them;
   - to the **object**: what is acted on, if anything is.
 - Two frames are distinct if they differ on at least one orientation.
-- The **subject is always the user.** Agents, auditors and tools are co-actors, not subjects.
+- **There is only ever one subject: the user outside, the planner inside a plan.** Everyone else is a co-actor, not a subject. The planner surfaces to the user, or to the stand-in, as needed (`agent_orchestrator_and_rag.md` §4.5).
 - **Actors are not part of a frame.** They are a separate dimension of a step: a step is frame, domain, actors, goal (with rigor) and grain. A frame may be defined by its orientation to the subject, never by who carries it out.
 - **Frames are frames whatever layer they act at.** A frame used in the interaction role and the same frame used in a plan step are one frame. The layer is a property of the use.
 - **Gather and verify are not frames.** They are deterministic mechanisms that a frame calls on. Choosing what to gather, or what to expect, is judgment and belongs to the frame. **Gather** builds the basis a frame works from. **Verify** runs what can be tested in the result and compares it with what was expected.
@@ -36,12 +36,14 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 | interpret: reads possible meanings | explain: conveys a settled meaning |
 | inquire: open discovery | lookup: answers a fixed question (runs on gather alone) |
 | experiment: tries, outcome unknown | edit: makes a known change (commit is the concept that settled it) |
-| reframe: reshapes the request | plan: orders work for a fixed request *(tentative)* |
-| reflect: mirrors the user's thinking | improve: sharpens or operationalizes the user's thinking, keeping its meaning *(name open)* |
+| reframe: reshapes the request | plan: makes the plan from the settled framing |
+| reflect: mirrors the user's thinking | sharpen: makes what's been said or brought in clearer or workable, keeping its meaning |
 | ping: checks for or probes the connection ("you there?") | acknowledge: confirms the connection, with little meaning beyond that ("got it") |
 
-- Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers the person).
+- Eighteen frames in nine pairs, nine on each side. Lookup is a frame that always collapses to using gather: gather is the mechanism, lookup the stance of answering a fixed question, with its own orientation to the subject (it answers whoever asked).
+- **The pairs help imagine frames we wouldn't think of.** They suggest a possibility but don't prove that each one is needed in every place.
 - The frame that reshapes the request is named **reframe**, so it doesn't clash with "frame" itself.
+- **Reframe and plan are more metatextual than the rest.** Plan is its own frame, the one that makes the plans. Reframe is the open side, because it can move the work from one interpretive frame to another. Plan is the fixed side, because it works inside the framing that's been settled.
 - A check can run on verify alone, as a lookup runs on gather alone. Audit is the name for a check that takes judgment.
 - A ping always gets an answer; an acknowledgement can end the exchange.
 - **The nine pairs are nine kinds, each open or fixed.** A step or a message carries its kind (the pair) and its side.
@@ -49,8 +51,10 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 
 ## 3. Layer
 
+- **A plan is a sub-universe that deploys frames.** The interpretive layers and the chat agent's direct contact with the user are the outside space for it.
+- **An issue inside a nested plan bubbles up one layer at a time.** At each layer the planner judges whether to settle it or pass it on, unless a set trigger passes it straight through. Every plan on the way records it.
 - The plan filter picks the layer: a use with a side effect or a deliverable runs as an insetuPlan; otherwise it stays in the interaction role. Everything has a frame, and some frames just sometimes act as non-plan interactions.
-- None of the frames has been used yet, so the layers are hypotheses about where each frame seems primarily to belong, not a categorical ontology; any frame may turn out to work at both layers. Worked out from the pairs table: reflect and reframe seem to belong primarily in the interaction role (their object is the user or the request); experiment, edit and plan primarily as plans; the rest at either layer.
+- Where each frame primarily belongs is still a hypothesis: reflect and reframe in the interaction role (their object is the user or the request); experiment, edit and plan as plans; the rest at either layer.
 - The weighting is still useful: it should help the decision model choose a layer.
 - **A message can carry several frames.**
   - The most active part decides the layer: anything in it that changes or delivers something gets a plan.
@@ -58,6 +62,36 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
   - When the parts bear on the same thing, the open side goes first: a challenge, a reframe or an inquiry comes before the edit it could change.
   - Parts that don't bear on each other both run.
   - When it can't tell, it answers before it acts.
+- **All 18 frames exist inside a plan too.** What differs is what each one does there, and whether code or a model carries it.
+
+### What each frame does, inside and outside a plan
+
+For code. The outside column stays the same for every domain. Prose and databases get their own inside column when plans reach them.
+
+The last column is a hypothesis we build towards, not a description of what's built. Building the coding loop may change it.
+
+| Frame | Outside, in the chat | Inside a code plan | Carried inside by |
+|---|---|---|---|
+| inquire | looks into something the user wonders about | scouts the code before the plan is settled | a model chooses, code gathers |
+| lookup | answers a fixed question | fetches a file, a function or a search result | code |
+| reframe | reshapes the request with the user | finds that the request itself is wrong, stops, and surfaces | a model |
+| plan | makes the plan from the settled framing | writes the plan, and changes it when issues come in | a model; code may unsettle a step, never settle one |
+| experiment | tries an idea out with the user | runs something to see what happens, with or without a hypothesis | a model writes it, code runs it |
+| edit | offers an edit as a plan | changes the step's targets | a model writes it, code applies it; code alone for a rename or a move |
+| interpret | reads what the user may mean | reads what a surprising test result may mean | a model; code catches exact repeats |
+| explain | answers, or walks the user through something | reports what a step did, or why something was refused | code for a refusal, a model for a report |
+| challenge | questions what the request rests on | reviews the plan or the change blind, standards included | a model |
+| check | tests a claim against a fixed standard | runs the tests and rules, and compares them with what was expected | code first, a model when it takes judgment |
+| imagine | pictures what this could become | pictures what done could look like, before the plan says it (?) | a model |
+| propose | offers ways to reach the user's goal | offers the ways out when a step stops | a model |
+| weigh | works out what matters to the user in a choice | settles what decides between the ways out (?) | a model |
+| grade | rates options on the user's criteria | ranks candidates or findings on fixed criteria | code when the criteria are numbers, a model for severity |
+| reflect | mirrors the user's thinking | says a step back before starting on it (?) | a model |
+| sharpen | makes what's been said or brought in clearer or workable | turns a loosely raised issue into one the planner can act on (?) | a model |
+| ping | "you there?" | a callback that has to be answered | code |
+| acknowledge | "got it" | the answer coming back, and the record of it | code |
+
+A question mark marks a guess. Building the coding loop shows whether it's needed. If it isn't, it stays as it is, or becomes "unused".
 
 ## 4. Challenge and check
 
@@ -110,7 +144,7 @@ Every frame is one side of a pair. Both sides share a kind of thinking; they dif
 ## 8. Open
 
 - Orientations for each of the eighteen frames.
-- Reframe and plan as a pair; the name improve.
+- Which triggers pass an issue in a nested plan straight through (§3).
 - Whether tolerance can differ by grain level within one step.
 - Whether the moving cut picks the side for every pair, not only review and propose.
 - **Gaps as vectors:** a gap between a model and the code means different things depending on which side leads and whether it is closing. If the model is the north star the code reaches towards, a gap is work not yet done and says nothing against the model; if the model describes the code and the code has moved on, the gap means the model is stale. Trend matters too: closing, widening or static. How inSetu knows which side leads is open (a model declaring its stance, perhaps per section; a plan naming the model as its basis; the trend itself).

@@ -2,7 +2,7 @@ Valid step kinds are strictly the 18 words below (only `experiment` and `edit` m
 - `inquire`: look into an open question and find out what is there
 - `lookup`: answer one fixed question
 - `reframe`: rework the request itself
-- `plan`: put the work for a fixed request in order
+- `plan`: work out the steps for a request that's been settled
 - `experiment`: try a change whose outcome isn't known (may change files)
 - `edit`: make a known change (may change files)
 - `interpret`: read what something could mean
@@ -14,6 +14,6 @@ Valid step kinds are strictly the 18 words below (only `experiment` and `edit` m
 - `weigh`: settle which criteria matter
 - `grade`: rate options on fixed criteria
 - `reflect`: mirror the person's thinking back
-- `improve`: sharpen the person's thinking or make it workable, keeping its meaning
+- `sharpen`: make what's been said or brought in clearer or workable, keeping its meaning
 - `ping`: check whether the other side is there
 - `acknowledge`: confirm the connection, and little more
